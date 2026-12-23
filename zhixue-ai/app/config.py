@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     rag_chunk_overlap: int = 50
     rag_hybrid_vector: float = 0.7
     rag_embed_model: str = "BAAI/bge-small-zh-v1.5"
+    # Hub ID 固定到 mapping-70 实验 commit；显式本地目录路径不经过此 revision 校验。
+    rag_embed_revision: str = "7999e1d3359715c523056ef9478215996d62a620"
 
     # 大模型（模型名配置驱动：改模型只改 .env，不改业务代码）
     llm_model_main: str = "deepseek-chat"

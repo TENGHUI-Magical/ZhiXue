@@ -128,6 +128,57 @@ def test_missing_bge_model_falls_back_without_loading(tmp_path, monkeypatch):
     monkeypatch.setattr(vector_index, "_MODEL", False)
 
 
+def test_bge_model_is_found_in_legacy_huggingface_cache(tmp_path, monkeypatch):
+    repo = tmp_path / "models--BAAI--bge-small-zh-v1.5"
+    snapshot = repo / "snapshots" / "frozen-revision"
+    (snapshot / "1_Pooling").mkdir(parents=True)
+    (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("frozen-revision", encoding="utf-8")
+    monkeypatch.setattr(settings, "rag_embed_model", "BAAI/bge-small-zh-v1.5")
+    monkeypatch.setattr(settings, "rag_embed_revision", "frozen-revision", raising=False)
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
+
+    assert vector_index._bge_model_present() is True
+
+
+def test_bge_model_resolution_prefers_pinned_revision_over_main(tmp_path, monkeypatch):
+    repo = tmp_path / "hub" / "models--BAAI--bge-small-zh-v1.5"
+    pinned = repo / "snapshots" / "pinned-revision"
+    current = repo / "snapshots" / "main-revision"
+    for snapshot in (pinned, current):
+        (snapshot / "1_Pooling").mkdir(parents=True)
+        (snapshot / "config.json").write_text("{}", encoding="utf-8")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("main-revision", encoding="utf-8")
+    monkeypatch.setattr(settings, "rag_embed_model", "BAAI/bge-small-zh-v1.5")
+    monkeypatch.setattr(settings, "rag_embed_revision", "pinned-revision", raising=False)
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_CACHE", raising=False)
+
+    assert vector_index._resolve_local_model_path() == pinned.resolve()
+
+
+def test_bge_model_does_not_silently_switch_when_pinned_revision_is_missing(tmp_path, monkeypatch):
+    repo = tmp_path / "hub" / "models--BAAI--bge-small-zh-v1.5"
+    current = repo / "snapshots" / "main-revision"
+    (current / "1_Pooling").mkdir(parents=True)
+    (current / "config.json").write_text("{}", encoding="utf-8")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("main-revision", encoding="utf-8")
+    monkeypatch.setattr(settings, "rag_embed_model", "BAAI/bge-small-zh-v1.5")
+    monkeypatch.setattr(settings, "rag_embed_revision", "missing-pinned-revision", raising=False)
+    monkeypatch.setenv("HF_HOME", str(tmp_path))
+    monkeypatch.delenv("HUGGINGFACE_HUB_CACHE", raising=False)
+    monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+    monkeypatch.delenv("TRANSFORMERS_CACHE", raising=False)
+
+    assert vector_index._resolve_local_model_path() is None
+
+
 def test_save_and_load_roundtrip(tmp_path, monkeypatch):
     _prepare(tmp_path, monkeypatch)
     vector_index.embed_document("KP0203", "候选码是唯一标识元组的属性集。", "候选码", course_id=1)

@@ -234,15 +234,68 @@ def _hash_vector(text: str, dim: int = 256) -> list[float]:
     return [v / norm for v in vector]
 
 
+def _model_cache_roots() -> list[Path]:
+    """返回 Hugging Face 常见缓存根目录，兼容新旧目录布局。"""
+    roots: list[Path] = []
+    for variable in ("HUGGINGFACE_HUB_CACHE", "HF_HUB_CACHE", "TRANSFORMERS_CACHE"):
+        value = os.environ.get(variable)
+        if value:
+            roots.append(Path(value).expanduser())
+    hf_home = Path(os.environ.get("HF_HOME", str(Path.home() / ".cache" / "huggingface")))
+    roots.extend((hf_home / "hub", hf_home))
+    default_home = Path.home() / ".cache" / "huggingface"
+    roots.extend((default_home / "hub", default_home))
+    # 保留顺序，同时避免同一目录被多次扫描。
+    return list(dict.fromkeys(root.resolve() for root in roots))
+
+
+def _resolve_local_model_path(model: str | None = None, revision: str | None = None) -> Path | None:
+    """定位已下载的本地模型，不触发网络访问。
+
+    Transformers 新版通常使用 ``<cache>/hub/models--...``，旧版和部分离线
+    安装则使用 ``<cache>/models--...``。两个布局都要能被识别，否则 BGE 会在
+    模型已存在时静默退回 hash-bigram。
+    """
+    model_name = (model if model is not None else settings.rag_embed_model or "").strip()
+    if not model_name:
+        return None
+    explicit_path = Path(model_name).expanduser()
+    if explicit_path.exists():
+        return explicit_path.resolve()
+
+    repo_name = "models--" + model_name.replace("/", "--")
+    pinned_revision = (revision if revision is not None else settings.rag_embed_revision or "").strip()
+    for cache_root in _model_cache_roots():
+        repo = cache_root / repo_name
+        snapshots = repo / "snapshots"
+        if not snapshots.is_dir():
+            continue
+        revisions: list[Path] = []
+        if pinned_revision:
+            # 生产/复现实验优先使用锁定 commit；缺失时明确降级，不静默切到更新快照。
+            revisions.append(snapshots / pinned_revision)
+        else:
+            ref_main = repo / "refs" / "main"
+            if ref_main.is_file():
+                current_revision = ref_main.read_text(encoding="utf-8").strip()
+                if current_revision:
+                    revisions.append(snapshots / current_revision)
+            revisions.extend(sorted(snapshots.iterdir(), key=lambda path: path.name, reverse=True))
+        seen: set[Path] = set()
+        for snapshot in revisions:
+            resolved = snapshot.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            has_pooling = (snapshot / "1_Pooling").is_dir() or (snapshot / "modules.json").is_file()
+            if (snapshot / "config.json").is_file() and has_pooling:
+                return resolved
+    return None
+
+
 def _bge_model_present() -> bool:
-    """不导入 sentence_transformers 也能判断模型是否在本机：避免离线环境首次请求卡 10s。"""
-    model = (settings.rag_embed_model or "").strip()
-    if not model:
-        return False
-    if Path(model).expanduser().exists():
-        return True
-    hub_home = Path(os.environ.get("HF_HOME", str(Path.home() / ".cache" / "huggingface")))
-    return (hub_home / "hub" / ("models--" + model.replace("/", "--"))).exists()
+    """不导入 sentence_transformers 也能定位模型：避免离线首次请求卡 10s。"""
+    return _resolve_local_model_path() is not None
 
 
 def _load_model():
@@ -253,13 +306,14 @@ def _load_model():
     with _MODEL_LOCK:
         if _MODEL is not None:
             return _MODEL
-        if not _bge_model_present():
+        model_path = _resolve_local_model_path()
+        if model_path is None:
             logger.info("bge 模型不在本机，使用字符 n-gram 向量：%s", settings.rag_embed_model)
             _MODEL = False
             return _MODEL
         try:
             from sentence_transformers import SentenceTransformer
-            _MODEL = SentenceTransformer(settings.rag_embed_model, local_files_only=True)
+            _MODEL = SentenceTransformer(str(model_path), local_files_only=True)
         except Exception as exc:  # 模型未下载/依赖缺失
             logger.info("bge 模型不可用，使用字符 n-gram 向量：%s", exc)
             _MODEL = False

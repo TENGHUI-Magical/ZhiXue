@@ -25,6 +25,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,7 +40,10 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * 映射打分、语料开关、章过滤口径与决策边界测试（不依赖 DB / Spring 上下文）。
@@ -75,6 +80,9 @@ class KpMappingServiceTest {
     @Mock
     private KnowledgePointService knowledgePointService;
 
+    @Mock
+    private AiMappingRankClient aiMappingRankClient;
+
     private KpMappingService service;
 
     @BeforeEach
@@ -90,8 +98,15 @@ class KpMappingServiceTest {
 
     private KpMappingService newService(double scoreScale, double floor, boolean useMisconception,
                                         boolean hubnessSwapEnabled) {
-        return new KpMappingService(knowledgePointService, scoreScale,
-                AUTO_THRESHOLD, MARGIN, floor, useMisconception, hubnessSwapEnabled);
+        return new KpMappingService(knowledgePointService, aiMappingRankClient, scoreScale,
+                AUTO_THRESHOLD, MARGIN, floor, useMisconception, false, 0.5,
+                -6.342578927564934, 18.95388682173112, 0.35, 0.60, 0.10, hubnessSwapEnabled);
+    }
+
+    private KpMappingService newSemanticService() {
+        return new KpMappingService(knowledgePointService, aiMappingRankClient, SCORE_SCALE,
+                AUTO_THRESHOLD, MARGIN, CONFIRM_FLOOR, true, true, 0.5,
+                -6.342578927564934, 18.95388682173112, 0.35, 0.60, 0.10, false);
     }
 
     private KpMatchProfile profile(String kpId, String name, Long chapterId, String concept) {
@@ -117,6 +132,72 @@ class KpMappingServiceTest {
                 .mapToDouble(MapCandidate::score)
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("候选中缺少 " + kpId + "：" + result.candidates()));
+    }
+
+    @Test
+    void semanticRankingUsesBgeWhenCompleteScoresAreAvailable() {
+        String text = "甲乙丙丁戊己庚辛壬癸";
+        when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(List.of(
+                profile("KP0201", "关系模型", 2L, "关系模型使用二维表描述数据结构。"),
+                profile("KP0202", "实体联系图", 2L, "实体联系图用于表示实体与联系。")));
+        when(aiMappingRankClient.rank(eq(text), anyList(), eq(true)))
+                .thenReturn(Optional.of(Map.of("KP0201", 0.9, "KP0202", 0.1)));
+
+        MapResult result = newSemanticService().match(request(text, null));
+
+        assertEquals("KP0201", result.top1().kpId());
+        assertEquals("FUSED", result.top1().channel());
+        assertFalse(result.degraded());
+        double expected = 1.0 / (1.0 + Math.exp(-(-6.342578927564934 + 18.95388682173112 * 0.45)));
+        assertEquals(expected, result.top1().score(), 1.0e-9);
+    }
+
+    @Test
+    void semanticUnavailableFallsBackToTfidfAndMarksResultDegraded() {
+        String text = "候选码的真子集不能唯一标识元组";
+        when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(List.of(
+                profile("KP0203", "候选码", 2L, "候选码是能唯一标识元组且真子集不能唯一标识的属性组。"),
+                profile("KP0304", "连接查询", 3L, "连接查询把两个表按连接条件组合成结果表。")));
+        when(aiMappingRankClient.rank(eq(text), anyList(), eq(true))).thenReturn(Optional.empty());
+
+        MapResult result = newSemanticService().match(request(text, null));
+
+        assertEquals("KP0203", result.top1().kpId());
+        assertEquals("VECTOR", result.top1().channel());
+        assertTrue(result.degraded());
+    }
+
+    @Test
+    void semanticDisabledUsesLegacyTfidfThresholdWithoutCallingAi() {
+        String text = "候选码的真子集不能唯一标识元组";
+        when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(List.of(
+                profile("KP0203", "候选码", 2L,
+                        "候选码是能唯一标识元组且真子集不能唯一标识的属性组。")));
+
+        double cosine = newService(1.0, 0.40, true).match(request(text, null)).top1().score();
+        MapResult result = newService(cosine / 0.36, 0.40, true).match(request(text, null));
+
+        assertEquals("VECTOR", result.top1().channel());
+        assertEquals("FAILED", result.decision(),
+                "语义关闭时应按旧 mapping.confirm-floor=0.40 判决 0.36 分");
+        assertFalse(result.degraded(), "主动关闭语义不是运行时故障降级");
+        verifyNoInteractions(aiMappingRankClient);
+    }
+
+    @Test
+    void incompleteSemanticScoresFallBackToTfidf() {
+        String text = "候选码的真子集不能唯一标识元组";
+        when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(List.of(
+                profile("KP0203", "候选码", 2L, "候选码是能唯一标识元组且真子集不能唯一标识的属性组。"),
+                profile("KP0304", "连接查询", 3L, "连接查询把两个表按连接条件组合成结果表。")));
+        when(aiMappingRankClient.rank(eq(text), anyList(), eq(true)))
+                .thenReturn(Optional.of(Map.of("KP0203", 0.9)));
+
+        MapResult result = newSemanticService().match(request(text, null));
+
+        assertEquals("KP0203", result.top1().kpId());
+        assertEquals("VECTOR", result.top1().channel());
+        assertTrue(result.degraded());
     }
 
     // ---------- 既有行为（回归） ----------
