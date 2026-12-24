@@ -41,7 +41,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -99,13 +101,17 @@ class KpMappingServiceTest {
     private KpMappingService newService(double scoreScale, double floor, boolean useMisconception,
                                         boolean hubnessSwapEnabled) {
         return new KpMappingService(knowledgePointService, aiMappingRankClient, scoreScale,
-                AUTO_THRESHOLD, MARGIN, floor, useMisconception, false, 0.5,
+                AUTO_THRESHOLD, MARGIN, floor, useMisconception, false, false, 0.5,
                 -6.342578927564934, 18.95388682173112, 0.35, 0.60, 0.10, hubnessSwapEnabled);
     }
 
     private KpMappingService newSemanticService() {
+        return newSemanticService(true);
+    }
+
+    private KpMappingService newSemanticService(boolean expandQuery) {
         return new KpMappingService(knowledgePointService, aiMappingRankClient, SCORE_SCALE,
-                AUTO_THRESHOLD, MARGIN, CONFIRM_FLOOR, true, true, 0.5,
+                AUTO_THRESHOLD, MARGIN, CONFIRM_FLOOR, true, true, expandQuery, 0.5,
                 -6.342578927564934, 18.95388682173112, 0.35, 0.60, 0.10, false);
     }
 
@@ -150,6 +156,136 @@ class KpMappingServiceTest {
         assertFalse(result.degraded());
         double expected = 1.0 / (1.0 + Math.exp(-(-6.342578927564934 + 18.95388682173112 * 0.45)));
         assertEquals(expected, result.top1().score(), 1.0e-9);
+    }
+
+    @Test
+    void structuredQuestionKeepsTaskAndUsesRetrievalTerms() {
+        String text = "给出部门表 Team(id, budget, city)。请写出按城市分组统计预算的 SQL 查询。";
+        String expanded = "SELECT 目标列表达式 FROM 表名 GROUP BY HAVING " + text;
+        when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(List.of(
+                profile("alpha", "统计", 1L, "SELECT 目标列表达式 FROM 表名 GROUP BY HAVING"),
+                profile("beta", "无关", 1L, "事务日志与恢复")));
+        when(aiMappingRankClient.rank(anyString(), anyList(), eq(true)))
+                .thenReturn(Optional.of(Map.of("alpha", 0.4, "beta", 0.4)));
+        MapRequest input = request(text, null);
+        MapResult result = newSemanticService().match(input);
+        assertEquals(text, input.getText());
+        verify(aiMappingRankClient).rank(eq(expanded), anyList(), eq(true));
+        assertEquals("FUSED", result.top1().channel());
+        assertTrue(result.top1().score() > 0.9, "词法通道也要使用任务术语");
+    }
+
+    @Test
+    void expandsOnlyExplicitOperationsWithoutDroppingContext() {
+        Map<String, String> cases = Map.of(
+                "请用关系代数表示图书馆中在借的书。", "关系运算 选择 投影 连接",
+                "对两个关系，请计算 P÷Q 的结果。", "关系运算 除运算 象集",
+                "请写出按日期建立普通索引的 SQL。", "数据定义 索引 CREATE INDEX",
+                "编写 create table Book(id int primary key) 的完整定义。", "数据定义 基本表 CREATE TABLE ALTER TABLE",
+                "写出带条件的 update 语句。", "数据更新 插入 修改 删除",
+                "请用union编写两次查询的并集。", "集合查询 并 交 差",
+                "写出建立视图的步骤。", "视图定义 CREATE VIEW AS",
+                "表 Foo(k,v)。请用子查询找出满足条件的记录，编写SQL。", "嵌套查询 子查询 父查询",
+                "表 Foo(k,v) 和 Bar(k,x)。写出连接查询的 SQL。", "连接查询 JOIN",
+                "表 Foo(k,v)。写出按 v 排序的 SQL 查询。", "SELECT 目标列表达式 FROM 表名 ORDER BY");
+        cases.forEach((text, terms) -> assertEquals(terms + " " + text, MappingQuery.expand(text)));
+        String update = "请用 SQL 编写 UPDATE 语句，修改学生记录。";
+        assertEquals("数据更新 插入 修改 删除 " + update, MappingQuery.expand(update));
+        String view = "请用 SQL 编写 CREATE VIEW 语句，记录各部门预算。";
+        assertEquals("视图定义 CREATE VIEW AS " + view, MappingQuery.expand(view));
+        String insert = "请用 SQL 执行 INSERT 语句，更新学生记录。";
+        assertEquals("数据更新 插入 修改 删除 " + insert, MappingQuery.expand(insert));
+    }
+
+    @Test
+    void ambiguousTopicsChoicesAndLongInputsKeepOriginalText() {
+        for (String text : List.of(
+                "写出数据装载 SQL，先建 Totals(id,qty)，再统计总量并验证。",
+                "请用关系代数表示两个关系的交集。",
+                "请写出禁止使用 UPDATE 的理由。",
+                "请用 SQL 说明带有 UPDATE 的触发器。",
+                "编写查询时哪个命令更适合（ ） A UPDATE B SELECT",
+                "写出查询结果。 A. UPDATE B. SELECT",
+                "请写出预留字段 last_update 的作用。",
+                "判断 32÷4 的计算结果。", "写出 UPDATE 语句" + "甲".repeat(2980))) {
+            assertEquals(text, MappingQuery.expand(text));
+        }
+    }
+
+    @Test
+    void ignoresOptionsQuotedCommandsAndStatementsOutsideTask() {
+        for (String text : List.of(
+                "请写出正确语句\nA UPDATE\nB SELECT",
+                "请写出语句A)UPDATE B)SELECT",
+                "请写出对应 SQL：A UPDATE B DELETE C SELECT",
+                "请写出 SELECT id FROM audit_log WHERE op='DELETE'",
+                "写出查询操作日志中字段值为“UPDATE”的 SELECT 语句。",
+                "请写出 CREATE TABLE 和 CREATE INDEX 两条语句。",
+                "请写出 CREATE VIEWER 的用途。",
+                "请写出建立视图和 UPDATE 的两组语句。")) {
+            assertEquals(text, MappingQuery.expand(text));
+        }
+        String update = "已创建视图 V。请写出更新 V 的 UPDATE 语句。";
+        assertEquals("数据更新 插入 修改 删除 " + update, MappingQuery.expand(update));
+        String background = "已创建视图 V，请写出针对该视图的 DELETE 语句。";
+        assertEquals("数据更新 插入 修改 删除 " + background, MappingQuery.expand(background));
+        String select = "给出表 Staff(id,join_date,exists_flag,null_count)。写出查询 join_date 和 exists_flag 的 SQL。";
+        assertEquals("SELECT 目标列表达式 FROM 表名 " + select, MappingQuery.expand(select));
+        String ddl = "给出建表语句 CREATE TABLE Student(id int, name text)。请写出查询全部学生的 SQL。";
+        assertEquals("SELECT 目标列表达式 FROM 表名 " + ddl, MappingQuery.expand(ddl));
+        String shortTask = "表 Team(id,city)。给出分组统计各城市人数的 SQL。";
+        assertEquals("SELECT 目标列表达式 FROM 表名 GROUP BY HAVING " + shortTask, MappingQuery.expand(shortTask));
+    }
+
+    @Test
+    void queryMentionsOfCommandsDoNotCreateOperationIntent() {
+        for (String text : List.of(
+                "请写出 SELECT 查询，统计操作日志中 UPDATE、DELETE 命令的出现次数。",
+                "背景中介绍了关系代数表示方法。本题请写出 SQL 查询，按预算找出部门。",
+                "请写出 SELECT 查询，统计说明文本中 CREATE TABLE 语句出现的次数。",
+                "请编写 SQL 查询，统计操作日志中 INSERT 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 ALTER TABLE 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 DROP TABLE 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 CREATE VIEW 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 CREATE INDEX 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 UNION 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 INTERSECT 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 EXCEPT 命令的出现次数。",
+                "请写出 SQL 查询，筛选执行过 INSERT 的日志。",
+                "请写出 SQL 查询，筛选执行 INSERT 的日志。",
+                "请写出 SQL 查询，统计日志中插入 INSERT 命令的次数。",
+                "请写出 SQL 查询，筛选创建视图操作的日志。",
+                "请写出 SQL 查询，筛选建立视图操作的日志。",
+                "请写出 SQL 查询，筛选创建索引操作的日志。",
+                "请写出 SQL 查询，筛选删除索引操作的日志。",
+                "请写出 SQL 查询，筛选建立基本表操作的日志。",
+                "请写出 SQL 查询，筛选创建数据表操作的日志。",
+                "请编写 SQL 查询，找出备注字段说明了 UPDATE 用途的记录。")) {
+            assertEquals(text, MappingQuery.expand(text));
+        }
+    }
+
+    @Test
+    void disablingExpansionKeepsOriginalFusionAndFailureRestoresOriginalTfidf() {
+        String text = "请用关系代数表示图书馆中在借的书。";
+        List<KpMatchProfile> profiles = List.of(
+                profile("shelf", "图书", 1L, "图书馆中在借的书"),
+                profile("op", "投影", 1L, "关系运算 选择 投影 连接"));
+        when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(profiles);
+        when(aiMappingRankClient.rank(eq(text), eq(profiles), eq(true)))
+                .thenReturn(Optional.of(Map.of("shelf", 0.9, "op", 0.1)));
+        when(aiMappingRankClient.rank(eq(MappingQuery.expand(text)), eq(profiles), eq(true)))
+                .thenReturn(Optional.empty());
+        MapRequest input = request(text, null);
+        MapResult legacy = service.match(input);
+        MapResult off = newSemanticService(false).match(input);
+        MapResult fallback = newSemanticService().match(input);
+        assertEquals("FUSED", off.top1().channel());
+        assertFalse(off.degraded());
+        assertTrue(fallback.degraded());
+        assertEquals(legacy.candidates(), fallback.candidates());
+        assertEquals(legacy.decision(), fallback.decision());
+        assertEquals(text, input.getText());
     }
 
     @Test

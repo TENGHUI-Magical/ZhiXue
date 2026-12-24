@@ -65,24 +65,19 @@ $env:DB_PASSWORD='<本地DB密码>'          # 仅用于内容计数，缺失则
 
 ### 3.2 演示前回归清单（映射参数）
 
-- **历史 TF-IDF 基线** U60（N=60）：top1 60.0%、top3 80.0%、AUTO 精确率 91.3%、人工率 61.7%；
-  这组数字不代表当前 BGE 融合版。当前验收依据 `docs/06` §5 DQ-01，须使用算法冻结后独立确认集，
-  并同时通过六项门禁；当前独立确认集尚未建立，材料不得写成达标。
-- 每次演示前做一次**在线运行观测**（样本数及当前在线语料必须记录）：人工率 = `decision != AUTO` 占比，
-  并同时记录 `mapping.semantic.enabled` 与结果通道。
-- 在当前 `confirm-floor ≤ auto-threshold` 的配置下，`mapping.confirm-floor` /
-  `mapping.semantic.confirm-floor` 只改变 `FAILED` 与 `CONFIRM` 的分界，不改变 `AUTO` 条件；
-  不得通过调这两个值声称降低人工率。
-- **运行时回滚到 TF-IDF**：Java 以打包 JAR 启动时，编辑仓库内 YAML 后只重启旧 JAR 不会更新其内置配置。
-  在启动 Java 的同一 PowerShell 会话设置环境变量 `$env:MAPPING_SEMANTIC_ENABLED='false'`，再按 §3 停旧进程并运行 `java -jar ...`；
-  若由服务管理器启动，则在服务配置中设置同名环境变量。检查启动命令中没有 `--mapping.semantic.enabled` 或
-  `-Dmapping.semantic.enabled` 覆盖，并以映射请求的实际结果确认开关生效。检查 health 中 `db` / `redis` 应为 `UP`
-  （字段未隐藏时）；AI 可以保持 `DEGRADED`，总体 health 因此也可能是 `DEGRADED`，不作为 TF-IDF 回滚失败依据。
-  记录时间、样本数、模式、结果和 AI 状态。
-- **恢复语义模式**：把启动环境变量设为 `$env:MAPPING_SEMANTIC_ENABLED='true'` 并重启后端；确认语义服务可用，
-  已知映射候选通道为 `FUSED` 且 `degraded=false`。若 BGE / AI 不可用，结果会回退 `VECTOR` 并留 `degraded=true`，
-  此时按回滚步骤关闭语义开关并记录原因。
-- 任何对外数字必须带 **“实测日期 + N + 语料口径”** 三要素，缺一即口径违规。
+每次演示前记录日期、版本、样本数、课程画像数量、两个开关和 AI 状态。人工率按 `decision != AUTO` 的题数占比计算。当前两个模式的 `confirm-floor` 都只区分 `FAILED` 与 `CONFIRM`。验收步骤见[测试计划 DQ-01](06-测试验收计划.md)。
+
+1. **保留启动配置和原 JAR。** 按第 3 节停止旧进程。在启动命令的 JAR 路径后追加下表参数并重启后端。若使用服务管理器，在管理器中修改启动参数。编辑源码目录的 YAML 无法更新已打包的 JAR。
+2. **用同一道题验证。** 预热后调用 `POST /api/diagnosis/map`，将题面设为“给出表 Team(id, budget, city)。请写出按城市分组统计预算的 SQL 查询”。检查返回值和 `KpMappingService` 的调试日志。可临时追加 `--logging.level.com.zhixue.diagnosis.service.KpMappingService=DEBUG` 查看 `expanded`。该字段只记录是否使用补词。
+3. **恢复。** 移除临时参数，恢复原启动配置并重启，确认数据库、Redis 和 AI 状态正常。用同题复查通道、降级标记和日志，记录切换前后的结果。
+
+| 目的 | JAR 启动参数 | 该题的预期结果 |
+| --- | --- | --- |
+| 启用补词与融合 | `--mapping.semantic.enabled=true --mapping.semantic.expand-query=true` | `FUSED`，`degraded=false`，`expanded=true` |
+| 仅撤销补词 | `--mapping.semantic.enabled=true --mapping.semantic.expand-query=false` | `FUSED`，`degraded=false`，`expanded=false` |
+| 关闭语义融合 | `--mapping.semantic.enabled=false` | `VECTOR`，`degraded=false`，`expanded=false` |
+
+前两种模式依赖可用的 BGE。若出现 `VECTOR` 且 `degraded=true`，说明服务已用原文回退到 TF-IDF。检查 AI 连接、超时和本地模型版本。关闭语义融合后，AI 异常仍可能使总体健康状态显示 `DEGRADED`，应分别检查数据库和 Redis。
 
 ## 4. 回滚
 

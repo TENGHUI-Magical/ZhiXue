@@ -43,7 +43,7 @@ mapping:
   auto-threshold: 0.60
   margin: 0.10
   # 0.40 → 0.35：补偿"误区入语料"导致的余弦整体缩小，覆盖率回到基线以上（见设计文档 §6.2）。
-  # 仅在 semantic.enabled=false 时生效；当前 floor≤auto 时只区分 FAILED 与 CONFIRM，不改变 AUTO 人工率。
+  # 关闭语义融合或 AI 故障回退时生效。当前下限只区分 FAILED 与 CONFIRM。
   confirm-floor: 0.35
   # TF-IDF 语料开关：把 knowledge_point.misconception 纳入语料；置 false 即回退到 V0 行为
   misconception-in-corpus: true
@@ -51,6 +51,8 @@ mapping:
   # Platt 系数在 U81-233 中排除 U81-66 的 167 题拟合；U81-66 已用于多轮模型选择，仍属开发集点估计。
   semantic:
     enabled: true
+    # 只为明确的关系代数和 SQL 任务补检索词。关闭后恢复原文融合，故障降级始终使用原文。
+    expand-query: true
     bge-weight: 0.5
     platt-intercept: -6.342578927564934
     platt-slope: 18.95388682173112
