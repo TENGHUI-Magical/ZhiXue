@@ -29,8 +29,9 @@ final class MappingQuery {
                     + ".{0,60}(?:出现|次数|数量|记录|日志|操作|命令|备注|字段|说明文本)|"
                     + "(?:日志|备注|字段|说明文本).{0,60}" + SQL_COMMAND_MENTION);
     private static final Pattern EXPLICIT_COMMAND = pattern(
-            "(?:写出|编写|创建|建立|删除|修改|插入|更新)\\s*(?:SQL\\s+)?" + SQL_COMMAND_MENTION
-                    + "|用\\s*SQL\\s*(?:(?:写出|编写|执行)\\s*)?" + SQL_COMMAND_MENTION);
+            "^\\s*(?:请\\s*)?(?:写出|编写)\\s*(?:SQL\\s+)?" + SQL_COMMAND_MENTION
+                    + "|^\\s*(?:请\\s*)?用\\s*SQL\\s*"
+                    + "(?:(?:写出|编写|执行|创建|建立|删除|修改|插入|更新)\\s*)?" + SQL_COMMAND_MENTION);
     private record Operation(Pattern trigger, String terms) {}
 
     private static final List<Operation> OPERATIONS = List.of(
@@ -87,6 +88,11 @@ final class MappingQuery {
         return compute.find(from) ? compute.start() : text.indexOf("给出", from);
     }
 
+    private static boolean explicitCommandInstruction(String task) {
+        int start = instructionStart(task, 0);
+        return start >= 0 && EXPLICIT_COMMAND.matcher(task.substring(start)).find();
+    }
+
     private static String terms(String text) {
         int start = instructionStart(text, 0);
         if (start < 0) {
@@ -97,7 +103,7 @@ final class MappingQuery {
             start--;
         }
         String task = text.substring(start);
-        if (QUERY_MENTION.matcher(task).find() && !EXPLICIT_COMMAND.matcher(task).find()) {
+        if (QUERY_MENTION.matcher(task).find() && !explicitCommandInstruction(task)) {
             return ""; // 查询对象中提到的命令不构成当前要求执行的操作。
         }
         if (!QUERY.matcher(task).find() && text.contains("关系") && DIVISION.matcher(task).find()) {
