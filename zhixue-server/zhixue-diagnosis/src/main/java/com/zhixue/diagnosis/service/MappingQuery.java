@@ -21,9 +21,12 @@ final class MappingQuery {
     private static final Pattern WRITE = pattern("写出|编写|请写|请用|(?<!使)用|请给出|先建立|先创建");
     private static final Pattern COMPUTE = pattern("计算|求(?:出|解)?");
     private static final String SQL_COMMAND_MENTION = keyword(
-            "(?:CREATE|ALTER|DROP)\\s+TABLE|CREATE\\s+(?:VIEW|INDEX)|INSERT|UPDATE|DELETE|UNION|INTERSECT|EXCEPT");
+            "(?:CREATE|ALTER|DROP)\\s+TABLE|CREATE\\s+(?:VIEW|INDEX)|INSERT|UPDATE|DELETE|UNION|INTERSECT|EXCEPT"
+                    + "|建立视图|创建视图|(?:建立|创建|删除)(?:普通|唯一|聚簇)?索引"
+                    + "|(?:建立|创建|定义)\\s*(?:基本表|数据表|[a-z_]\\w{0,63}\\s*[(（])");
     private static final Pattern QUERY_MENTION = pattern(
-            "(?:SELECT|SQL).{0,80}" + SQL_COMMAND_MENTION + ".{0,60}(?:出现|次数|数量|记录)|"
+            "(?:SELECT|SQL).{0,80}" + SQL_COMMAND_MENTION
+                    + ".{0,60}(?:出现|次数|数量|记录|日志|操作|命令|备注|字段|说明文本)|"
                     + "(?:日志|备注|字段|说明文本).{0,60}" + SQL_COMMAND_MENTION);
     private record Operation(Pattern trigger, String terms) {}
 

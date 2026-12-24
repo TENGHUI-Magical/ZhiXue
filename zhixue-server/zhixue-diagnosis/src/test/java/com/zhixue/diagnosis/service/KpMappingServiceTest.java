@@ -245,6 +245,13 @@ class KpMappingServiceTest {
                 "请编写 SQL 查询，统计操作日志中 UNION 命令的出现次数。",
                 "请编写 SQL 查询，统计操作日志中 INTERSECT 命令的出现次数。",
                 "请编写 SQL 查询，统计操作日志中 EXCEPT 命令的出现次数。",
+                "请写出 SQL 查询，筛选执行过 INSERT 的日志。",
+                "请写出 SQL 查询，筛选创建视图操作的日志。",
+                "请写出 SQL 查询，筛选建立视图操作的日志。",
+                "请写出 SQL 查询，筛选创建索引操作的日志。",
+                "请写出 SQL 查询，筛选删除索引操作的日志。",
+                "请写出 SQL 查询，筛选建立基本表操作的日志。",
+                "请写出 SQL 查询，筛选创建数据表操作的日志。",
                 "请编写 SQL 查询，找出备注字段说明了 UPDATE 用途的记录。")) {
             assertEquals(text, MappingQuery.expand(text));
         }
