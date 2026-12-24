@@ -189,6 +189,10 @@ class KpMappingServiceTest {
                 "表 Foo(k,v) 和 Bar(k,x)。写出连接查询的 SQL。", "连接查询 JOIN",
                 "表 Foo(k,v)。写出按 v 排序的 SQL 查询。", "SELECT 目标列表达式 FROM 表名 ORDER BY");
         cases.forEach((text, terms) -> assertEquals(terms + " " + text, MappingQuery.expand(text)));
+        String update = "请用 SQL 编写 UPDATE 语句，修改学生记录。";
+        assertEquals("数据更新 插入 修改 删除 " + update, MappingQuery.expand(update));
+        String view = "请用 SQL 编写 CREATE VIEW 语句，记录各部门预算。";
+        assertEquals("视图定义 CREATE VIEW AS " + view, MappingQuery.expand(view));
     }
 
     @Test
