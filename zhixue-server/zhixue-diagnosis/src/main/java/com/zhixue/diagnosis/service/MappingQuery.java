@@ -29,7 +29,7 @@ final class MappingQuery {
                     + ".{0,60}(?:出现|次数|数量|记录|日志|操作|命令|备注|字段|说明文本)|"
                     + "(?:日志|备注|字段|说明文本).{0,60}" + SQL_COMMAND_MENTION);
     private static final Pattern EXPLICIT_COMMAND = pattern(
-            "(?:写出|编写|执行|创建|建立|删除|修改|插入|更新)\\s*(?:SQL\\s+)?" + SQL_COMMAND_MENTION
+            "(?:写出|编写|创建|建立|删除|修改|插入|更新)\\s*(?:SQL\\s+)?" + SQL_COMMAND_MENTION
                     + "|用\\s*SQL\\s*(?:(?:写出|编写|执行)\\s*)?" + SQL_COMMAND_MENTION);
     private record Operation(Pattern trigger, String terms) {}
 

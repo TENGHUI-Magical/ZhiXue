@@ -193,6 +193,8 @@ class KpMappingServiceTest {
         assertEquals("数据更新 插入 修改 删除 " + update, MappingQuery.expand(update));
         String view = "请用 SQL 编写 CREATE VIEW 语句，记录各部门预算。";
         assertEquals("视图定义 CREATE VIEW AS " + view, MappingQuery.expand(view));
+        String insert = "请用 SQL 执行 INSERT 语句，更新学生记录。";
+        assertEquals("数据更新 插入 修改 删除 " + insert, MappingQuery.expand(insert));
     }
 
     @Test
@@ -250,6 +252,7 @@ class KpMappingServiceTest {
                 "请编写 SQL 查询，统计操作日志中 INTERSECT 命令的出现次数。",
                 "请编写 SQL 查询，统计操作日志中 EXCEPT 命令的出现次数。",
                 "请写出 SQL 查询，筛选执行过 INSERT 的日志。",
+                "请写出 SQL 查询，筛选执行 INSERT 的日志。",
                 "请写出 SQL 查询，筛选创建视图操作的日志。",
                 "请写出 SQL 查询，筛选建立视图操作的日志。",
                 "请写出 SQL 查询，筛选创建索引操作的日志。",
