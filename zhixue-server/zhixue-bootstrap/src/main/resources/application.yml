@@ -36,18 +36,28 @@ sa-token:
   token-style: uuid
 
 # ============ 知识点映射参数（契约 05-算法 第 0 节；禁止代码硬编码） ============
-# 指标口径：离线脚本 tools/eval_mapping_offline.py，两个语料口径必须标 N
-# （ch23 → N=20；all → N=60，线上语义）。当前值对应 V2 = 误区入语料。
+# TF-IDF 参数对应历史 V2 基线；旧离线脚本 N=20 / N=60 不代表当前 81 点语料。
 mapping:
-  # 词法余弦（TF-IDF）与神经向量的量纲差异，用该系数归一到 0—1；接入 bge 后改为 1.0
+  # TF-IDF 回退路径的余弦缩放值；语义融合路径使用独立 Platt 校准参数。
   score-scale: 0.3
   auto-threshold: 0.60
   margin: 0.10
   # 0.40 → 0.35：补偿"误区入语料"导致的余弦整体缩小，覆盖率回到基线以上（见设计文档 §6.2）。
-  # 演示前回归：在线人工率 >65% 时把本值改回 0.40 并重启；只改配置，不回滚提交（见 runbook §3.1）。
+  # 仅在 semantic.enabled=false 时生效；当前 floor≤auto 时只区分 FAILED 与 CONFIRM，不改变 AUTO 人工率。
   confirm-floor: 0.35
-  # 唯一打分开关：把 knowledge_point.misconception 纳入语料；置 false 即回退到 V0 行为
+  # TF-IDF 语料开关：把 knowledge_point.misconception 纳入语料；置 false 即回退到 V0 行为
   misconception-in-corpus: true
+  # BGE 语义余弦与 TF-IDF 余弦等权融合；AI 服务或本地模型不可用时回退 TF-IDF。
+  # Platt 系数在 U81-233 中排除 U81-66 的 167 题拟合；U81-66 已用于多轮模型选择，仍属开发集点估计。
+  semantic:
+    enabled: true
+    bge-weight: 0.5
+    platt-intercept: -6.342578927564934
+    platt-slope: 18.95388682173112
+    confirm-floor: 0.35
+    auto-threshold: 0.60
+    # 沿用 mapping-70 预注册 margin，0.08 的开发集后调值不采纳。
+    margin: 0.10
 
 # ============ 掌握度与画像聚合参数（契约 05-算法 §2；禁止代码硬编码） ============
 mastery:

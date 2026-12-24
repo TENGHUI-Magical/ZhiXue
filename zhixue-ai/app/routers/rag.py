@@ -4,14 +4,14 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from app.deps import require_internal
-from app.schemas import (RagEmbedRequest, RagEmbedResponse, RagExplainRequest, RagRetrieveRequest,
-                         RagRetrieveResponse, RagSource)
-from app.services import rag_service, vector_index
+from app.schemas import (RagEmbedRequest, RagEmbedResponse, RagExplainRequest, RagMapRankRequest,
+                         RagMapRankResponse, RagRetrieveRequest, RagRetrieveResponse, RagSource)
+from app.services import mapping_service, rag_service, vector_index
 
 router = APIRouter()
 
@@ -46,6 +46,18 @@ async def retrieve(req: RagRetrieveRequest):
         for hit in hits
     ]
     return RagRetrieveResponse(sources=sources)
+
+
+@router.post("/map-rank", response_model=RagMapRankResponse,
+             dependencies=[Depends(require_internal)])
+async def map_rank(
+    req: RagMapRankRequest,
+    x_trace_id: str = Header(default="", alias="X-Trace-Id"),
+) -> RagMapRankResponse:
+    """生成知识点语义分；模型不可用时返回模式标记，由 Java 回退到 TF-IDF。"""
+    trace_id = (x_trace_id or "-")[:64]
+    result = await run_in_threadpool(mapping_service.rank, req.text, req.profiles, trace_id)
+    return RagMapRankResponse.model_validate(result)
 
 
 @router.post("/embed", response_model=RagEmbedResponse, dependencies=[Depends(require_internal)])

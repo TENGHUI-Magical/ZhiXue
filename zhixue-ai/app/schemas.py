@@ -1,7 +1,7 @@
 """Pydantic 模型：与《前后端接口契约文档》一一对应（Java 侧经由网关调用的收口结构）。"""
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Any, ClassVar, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -109,6 +109,53 @@ class RagEmbedResponse(BaseModel):
     kpId: str
     chunks: int
     mode: str
+
+
+class RagMapProfile(BaseModel):
+    """Java 侧传入的映射知识点画像；不包含学生或课程个人数据。"""
+    model_config = {"extra": "forbid"}
+
+    kpId: str = Field(min_length=1, max_length=20)
+    name: str = Field(default="", max_length=256)
+    conceptText: str = Field(default="", max_length=20000)
+    misconception: Optional[str] = Field(default=None, max_length=20000)
+
+
+class RagMapRankRequest(BaseModel):
+    """内部知识点语义排序请求，候选画像由 Java 课程模块提供。"""
+    model_config = {"extra": "forbid"}
+
+    MAX_PROFILE_TEXT_CHARS: ClassVar[int] = 200_000
+
+    text: str = Field(min_length=5, max_length=3000)
+    profiles: list[RagMapProfile] = Field(min_length=1, max_length=128)
+
+    @model_validator(mode="after")
+    def _unique_kp_ids(self) -> "RagMapRankRequest":
+        ids = [profile.kpId for profile in self.profiles]
+        if len(ids) != len(set(ids)):
+            raise ValueError("profiles 中 kpId 必须唯一")
+        profile_text_chars = sum(
+            len(profile.conceptText)
+            + 3 * len(profile.name)
+            + len(profile.misconception or "")
+            + 3
+            + (1 if profile.misconception else 0)
+            for profile in self.profiles
+        )
+        if profile_text_chars > self.MAX_PROFILE_TEXT_CHARS:
+            raise ValueError("profiles 总文本长度超过 200000 字符限制")
+        return self
+
+
+class RagMapRankScore(BaseModel):
+    kpId: str
+    score: float = Field(ge=-1, le=1)
+
+
+class RagMapRankResponse(BaseModel):
+    mode: Literal["bge", "hash-bigram", "unavailable"]
+    scores: list[RagMapRankScore]
 
 
 # ===== /api/llm =====

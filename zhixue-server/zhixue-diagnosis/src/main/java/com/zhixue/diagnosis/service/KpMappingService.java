@@ -21,25 +21,30 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.ToDoubleFunction;
 
 /**
  * 知识点映射（契约 V2：POST /api/diagnosis/map）。
  * <p>
- * 当前实现的是向量通道的词法近似：概念切片 + 学生典型错因的字符二元组 TF-IDF 余弦。
+ * 映射优先使用 BGE + TF-IDF 融合分数，AI 服务不可用时回退到字符二元组 TF-IDF 余弦。
  * 选型与全部指标见 docs/design/mapping-optimization-2026-11-03.md；离线评测脚本
  * {@code tools/eval_mapping_offline.py} 是算法回归门禁（两个语料口径必须标 N）。
- * 关键词只用于解释，不参与排序；bge 向量接入后替换本类内部实现，接口不变。
+ * 关键词只用于解释，不参与排序；公共映射契约保持不变。
  * <p>
  * 三条硬规则（改动前必须读）：
  * <ol>
- *   <li><b>排序键 = 原始 cosine</b>，不是校准后的 score。score = min(1, cos/score-scale)，
- *       cos ≥ score-scale 时多个候选会饱和到 1.0，若按 score 排序就退化为按 kpId 字母序。</li>
+ *   <li><b>排序键不使用校准分</b>：语义模式按原始融合余弦排序，TF-IDF 回退模式按原始 TF-IDF 余弦排序；
+ *       仅在排序后计算展示/决策分。TF-IDF 分数超过 score-scale 会饱和到 1.0，按它排序会退化为 kpId 字母序。</li>
  *   <li><b>IDF 的 df / N 在全量画像上统计</b>，章过滤只缩小"参与排序的候选集合"，
  *       不能缩小统计范围，否则阈值标尺随章漂移（同一个分在不同章含义不同）。</li>
  *   <li><b>阈值全部读 application.yml 的 mapping.*</b>，代码只给与 yml 同值的默认值。</li>
  * </ol>
+ * <p>
+ * 2026-12-23 接入语义融合：BGE + TF-IDF 等权，使用固定模型 revision 与 Platt 校准；BGE 失败时沿用原 TF-IDF 路径，
+ * 并通过既有 MapResult.degraded 留痕。关闭 mapping.semantic.enabled 后可回滚到原路径，不涉及数据库迁移。
+ * U81-66 的 71.2% 为开发集点估计，不能代替独立验收。
  * <p>
  * 2026-11-05 增量（只改工程与可观测性，<b>排序键、决策标尺、契约响应一律不变</b>）：
  * <ul>
@@ -97,12 +102,21 @@ public class KpMappingService {
     static final double HUB_P95_QUANTILE = 0.95;
 
     private final KnowledgePointService knowledgePointService;
+    private final AiMappingRankClient aiMappingRankClient;
     private final double scoreScale;
     private final double autoThreshold;
     private final double margin;
     private final double confirmFloor;
     /** 是否把 misconception（学生典型错因）纳入打分语料；false 即回退到 V0 行为 */
     private final boolean useMisconception;
+    /** 语义映射参数；Platt 系数由 U81-233 中排除 U81-66 的 167 题拟合。 */
+    private final boolean semanticEnabled;
+    private final double bgeWeight;
+    private final double semanticIntercept;
+    private final double semanticSlope;
+    private final double semanticConfirmFloor;
+    private final double semanticAutoThreshold;
+    private final double semanticMargin;
     /** 是否启用 hubness top1↔top2 交换实验开关；默认 false，见类注释 2026-11-06 增量 */
     private final boolean hubnessSwapEnabled;
 
@@ -119,19 +133,44 @@ public class KpMappingService {
     }
 
     public KpMappingService(KnowledgePointService knowledgePointService,
+                            AiMappingRankClient aiMappingRankClient,
                             @Value("${mapping.score-scale:0.3}") double scoreScale,
                             @Value("${mapping.auto-threshold:0.60}") double autoThreshold,
                             @Value("${mapping.margin:0.10}") double margin,
                             @Value("${mapping.confirm-floor}") double confirmFloor,
                             @Value("${mapping.misconception-in-corpus:true}") boolean useMisconception,
+                            @Value("${mapping.semantic.enabled:true}") boolean semanticEnabled,
+                            @Value("${mapping.semantic.bge-weight:0.5}") double bgeWeight,
+                            @Value("${mapping.semantic.platt-intercept:-6.342578927564934}") double semanticIntercept,
+                            @Value("${mapping.semantic.platt-slope:18.95388682173112}") double semanticSlope,
+                            @Value("${mapping.semantic.confirm-floor:0.35}") double semanticConfirmFloor,
+                            @Value("${mapping.semantic.auto-threshold:0.60}") double semanticAutoThreshold,
+                            @Value("${mapping.semantic.margin:0.10}") double semanticMargin,
                             @Value("${mapping.hubness-swap-enabled:false}") boolean hubnessSwapEnabled) {
         this.knowledgePointService = knowledgePointService;
+        this.aiMappingRankClient = aiMappingRankClient;
         this.scoreScale = scoreScale;
         this.autoThreshold = autoThreshold;
         this.margin = margin;
         this.confirmFloor = confirmFloor;
         this.useMisconception = useMisconception;
+        this.semanticEnabled = semanticEnabled;
+        this.bgeWeight = bgeWeight;
+        this.semanticIntercept = semanticIntercept;
+        this.semanticSlope = semanticSlope;
+        this.semanticConfirmFloor = semanticConfirmFloor;
+        this.semanticAutoThreshold = semanticAutoThreshold;
+        this.semanticMargin = semanticMargin;
         this.hubnessSwapEnabled = hubnessSwapEnabled;
+        if (!Double.isFinite(bgeWeight) || !Double.isFinite(semanticIntercept)
+                || !Double.isFinite(semanticSlope) || !Double.isFinite(semanticConfirmFloor)
+                || !Double.isFinite(semanticAutoThreshold) || !Double.isFinite(semanticMargin)
+                || bgeWeight < 0.0 || bgeWeight > 1.0 || semanticSlope <= 0.0
+                || semanticConfirmFloor < 0.0 || semanticConfirmFloor > 1.0
+                || semanticAutoThreshold < 0.0 || semanticAutoThreshold > 1.0
+                || semanticMargin < 0.0 || semanticMargin > 1.0) {
+            throw new IllegalArgumentException("mapping.semantic 参数超出有效范围");
+        }
         if (hubnessSwapEnabled) {
             // 实验开关必须留痕：它改变 top1 且允许分数倒挂，误开后人要能从日志看出来。
             log.warn("mapping.hubness-swap-enabled=true：已启用 hubness top1↔top2 交换实验路径；"
@@ -174,31 +213,47 @@ public class KpMappingService {
             }
         }
 
-        // 3) 打分与排序：余弦 > 0 的候选全部返回；排序键是原始余弦（见类注释规则 1）
+        // 3) 优先请求 BGE；AI 服务不可用时保持 TF-IDF 基线并标记降级。
+        Map<String, Double> semanticScores = null;
+        if (semanticEnabled) {
+            Optional<Map<String, Double>> ranked = aiMappingRankClient.rank(
+                    request.getText(), all, useMisconception);
+            if (ranked.isPresent() && hasCompleteSemanticScores(all, ranked.get())) {
+                semanticScores = ranked.get();
+            }
+        }
+        boolean useSemantic = semanticScores != null;
+
+        // 4) 打分与排序。BGE 模式与离线 U81-66 评测一致，候选集保留全量画像。
         List<Scored> scored = new ArrayList<>(scope.size());
         for (KpMatchProfile profile : scope) {
             double cosine = stats.cosine(queryVector, profile.kpId());
-            if (cosine > 0) {
-                scored.add(new Scored(profile, cosine,
+            if (useSemantic) {
+                double fused = bgeWeight * semanticScores.get(profile.kpId())
+                        + (1.0 - bgeWeight) * cosine;
+                scored.add(new Scored(profile, fused, calibrateSemantic(fused),
+                        matchedKeywords(profile.keywords(), request.getText())));
+            } else if (cosine > 0) {
+                scored.add(new Scored(profile, cosine, calibrate(cosine),
                         matchedKeywords(profile.keywords(), request.getText())));
             }
         }
-        scored.sort(Comparator.comparingDouble(Scored::cosine).reversed()
+        scored.sort(Comparator.comparingDouble(Scored::rankScore).reversed()
                 .thenComparing(item -> item.profile().kpId()));
 
         List<MapCandidate> candidates = new ArrayList<>(scored.size());
         for (Scored item : scored) {
             candidates.add(new MapCandidate(item.profile().kpId(), item.profile().name(),
-                    calibrate(item.cosine()), "VECTOR"));
+                    item.score(), useSemantic ? "FUSED" : "VECTOR"));
         }
         // 实验开关（默认关闭）：关闭时这里什么都不做，candidates 与上一版逐位相同。
         // 注意：开关开启且传了 chapterId 时，candidates 是章过滤后的子集，而阈值 H 仍按
         // 全量 81 点算——该组合未经 Python 原型验证（原型只跑全量候选），开启前须补测。
-        if (hubnessSwapEnabled) {
+        if (hubnessSwapEnabled && !useSemantic) {
             applyHubnessSwapWithLog(candidates, stats);
         }
 
-        String decision = decide(candidates);
+        String decision = useSemantic ? decideSemantic(candidates) : decide(candidates);
         MapCandidate top1 = candidates.isEmpty() ? null : candidates.get(0);
         // 只读诊断指标：不参与排序与决策、不进响应体，仅用于解释候选与定位 hubness 型错分。
         if (top1 != null && log.isDebugEnabled()) {
@@ -208,7 +263,13 @@ public class KpMappingService {
                     round4(gap), queryTerms.size(), candidates.size());
         }
         // List.copyOf 保持与上一版 .toList() 相同的不可变语义（调用方不可改候选列表）
-        return new MapResult(decision, top1, List.copyOf(candidates), false);
+        return new MapResult(decision, top1, List.copyOf(candidates), semanticEnabled && !useSemantic);
+    }
+
+    private boolean hasCompleteSemanticScores(List<KpMatchProfile> profiles,
+                                              Map<String, Double> scores) {
+        return scores.size() == profiles.size()
+                && profiles.stream().allMatch(profile -> scores.containsKey(profile.kpId()));
     }
 
     /**
@@ -388,15 +449,34 @@ public class KpMappingService {
 
     /** 契约 05-算法 1.4 的决策规则；阈值全部来自构造注入（application.yml） */
     private String decide(List<MapCandidate> candidates) {
-        if (candidates.isEmpty() || candidates.get(0).score() < confirmFloor) {
+        return decide(candidates, confirmFloor, autoThreshold, margin);
+    }
+
+    private String decideSemantic(List<MapCandidate> candidates) {
+        return decide(candidates, semanticConfirmFloor, semanticAutoThreshold, semanticMargin);
+    }
+
+    private String decide(List<MapCandidate> candidates, double floor,
+                          double auto, double minimumMargin) {
+        if (candidates.isEmpty() || candidates.get(0).score() < floor) {
             return "FAILED";
         }
         double top1 = candidates.get(0).score();
         double top2 = candidates.size() > 1 ? candidates.get(1).score() : 0.0;
-        if (top1 >= autoThreshold && top1 - top2 >= margin) {
+        if (top1 >= auto && top1 - top2 >= minimumMargin) {
             return "AUTO";
         }
         return "CONFIRM";
+    }
+
+    /** Platt 概率校准，保持与融合余弦相同的排序方向。 */
+    private double calibrateSemantic(double fusedCosine) {
+        double logit = semanticIntercept + semanticSlope * fusedCosine;
+        if (logit >= 0.0) {
+            return 1.0 / (1.0 + Math.exp(-logit));
+        }
+        double exp = Math.exp(logit);
+        return exp / (1.0 + exp);
     }
 
     /**
@@ -500,7 +580,8 @@ public class KpMappingService {
     }
 
     /** 内部排序载体：保留关键词命中，便于后续扩展 FUSED 通道 */
-    private record Scored(KpMatchProfile profile, double cosine, List<String> matchedKeywords) {
+    private record Scored(KpMatchProfile profile, double rankScore, double score,
+                          List<String> matchedKeywords) {
     }
 
     /**
