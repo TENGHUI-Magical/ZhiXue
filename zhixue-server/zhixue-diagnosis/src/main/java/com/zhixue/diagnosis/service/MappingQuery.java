@@ -18,7 +18,11 @@ final class MappingQuery {
     private static final Pattern ALGEBRA = pattern("关系代数\\s*(?:表达式|表示|写出|求解)");
     private static final Pattern SET_OPERATION = pattern("并集|交集|差集|笛卡儿积|笛卡尔积|[∪∩]");
     private static final Pattern DIVISION = pattern("[A-Z]\\s*÷\\s*[A-Z]");
-    private static final Pattern WRITE = pattern("写出|编写|请写|请用|请给出|先建立|先创建");
+    private static final Pattern WRITE = pattern("写出|编写|请写|请用|(?<!使)用|请给出|先建立|先创建");
+    private static final Pattern COMPUTE = pattern("计算|求(?:出|解)?");
+    private static final Pattern QUERY_MENTION = pattern(
+            "(?:SELECT|SQL).{0,80}(?:UPDATE|DELETE|CREATE\\s+TABLE).{0,60}(?:出现|次数|数量|记录)|"
+                    + "(?:日志|备注|字段|说明文本).{0,60}(?:UPDATE|DELETE|CREATE\\s+TABLE)");
     private record Operation(Pattern trigger, String terms) {}
 
     private static final List<Operation> OPERATIONS = List.of(
@@ -68,16 +72,14 @@ final class MappingQuery {
     // “给出”也常用于引入背景材料。只有找不到更明确的指令时才用它定位任务。
     private static int instructionStart(String text, int from) {
         var write = WRITE.matcher(text);
-        return write.find(from) ? write.start() : text.indexOf("给出", from);
+        if (write.find(from)) {
+            return write.start();
+        }
+        var compute = COMPUTE.matcher(text);
+        return compute.find(from) ? compute.start() : text.indexOf("给出", from);
     }
 
     private static String terms(String text) {
-        if (text.contains("关系") && DIVISION.matcher(text).find()) {
-            return "关系运算 除运算 象集";
-        }
-        if (ALGEBRA.matcher(text).find() && !SET_OPERATION.matcher(text).find()) {
-            return "关系运算 选择 投影 连接";
-        }
         int start = instructionStart(text, 0);
         if (start < 0) {
             return "";
@@ -87,6 +89,15 @@ final class MappingQuery {
             start--;
         }
         String task = text.substring(start);
+        if (QUERY_MENTION.matcher(task).find()) {
+            return ""; // 查询对象中提到的命令不构成当前要求执行的操作。
+        }
+        if (!QUERY.matcher(task).find() && text.contains("关系") && DIVISION.matcher(task).find()) {
+            return "关系运算 除运算 象集";
+        }
+        if (ALGEBRA.matcher(task).find() && !SET_OPERATION.matcher(task).find()) {
+            return "关系运算 选择 投影 连接";
+        }
         String operation = "";
         for (Operation candidate : OPERATIONS) {
             if (candidate.trigger().matcher(task).find()) {
