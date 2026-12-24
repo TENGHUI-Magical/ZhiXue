@@ -237,6 +237,14 @@ class KpMappingServiceTest {
                 "请写出 SELECT 查询，统计操作日志中 UPDATE、DELETE 命令的出现次数。",
                 "背景中介绍了关系代数表示方法。本题请写出 SQL 查询，按预算找出部门。",
                 "请写出 SELECT 查询，统计说明文本中 CREATE TABLE 语句出现的次数。",
+                "请编写 SQL 查询，统计操作日志中 INSERT 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 ALTER TABLE 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 DROP TABLE 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 CREATE VIEW 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 CREATE INDEX 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 UNION 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 INTERSECT 命令的出现次数。",
+                "请编写 SQL 查询，统计操作日志中 EXCEPT 命令的出现次数。",
                 "请编写 SQL 查询，找出备注字段说明了 UPDATE 用途的记录。")) {
             assertEquals(text, MappingQuery.expand(text));
         }
