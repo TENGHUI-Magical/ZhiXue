@@ -225,6 +225,10 @@ class KpMappingServiceTest {
         assertEquals("数据更新 插入 修改 删除 " + background, MappingQuery.expand(background));
         String select = "给出表 Staff(id,join_date,exists_flag,null_count)。写出查询 join_date 和 exists_flag 的 SQL。";
         assertEquals("SELECT 目标列表达式 FROM 表名 " + select, MappingQuery.expand(select));
+        String ddl = "给出建表语句 CREATE TABLE Student(id int, name text)。请写出查询全部学生的 SQL。";
+        assertEquals("SELECT 目标列表达式 FROM 表名 " + ddl, MappingQuery.expand(ddl));
+        String shortTask = "表 Team(id,city)。给出分组统计各城市人数的 SQL。";
+        assertEquals("SELECT 目标列表达式 FROM 表名 GROUP BY HAVING " + shortTask, MappingQuery.expand(shortTask));
     }
 
     @Test

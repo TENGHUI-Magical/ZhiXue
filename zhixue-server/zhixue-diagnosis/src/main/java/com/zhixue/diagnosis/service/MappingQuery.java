@@ -18,7 +18,7 @@ final class MappingQuery {
     private static final Pattern ALGEBRA = pattern("关系代数\\s*(?:表达式|表示|写出|求解)");
     private static final Pattern SET_OPERATION = pattern("并集|交集|差集|笛卡儿积|笛卡尔积|[∪∩]");
     private static final Pattern DIVISION = pattern("[A-Z]\\s*÷\\s*[A-Z]");
-    private static final Pattern WRITE = pattern("写出|编写|请写|请用|给出|先建立|先创建");
+    private static final Pattern WRITE = pattern("写出|编写|请写|请用|请给出|先建立|先创建");
     private record Operation(Pattern trigger, String terms) {}
 
     private static final List<Operation> OPERATIONS = List.of(
@@ -65,6 +65,12 @@ final class MappingQuery {
         return terms + " " + text;
     }
 
+    // “给出”也常用于引入背景材料。只有找不到更明确的指令时才用它定位任务。
+    private static int instructionStart(String text, int from) {
+        var write = WRITE.matcher(text);
+        return write.find(from) ? write.start() : text.indexOf("给出", from);
+    }
+
     private static String terms(String text) {
         if (text.contains("关系") && DIVISION.matcher(text).find()) {
             return "关系运算 除运算 象集";
@@ -72,12 +78,11 @@ final class MappingQuery {
         if (ALGEBRA.matcher(text).find() && !SET_OPERATION.matcher(text).find()) {
             return "关系运算 选择 投影 连接";
         }
-        var write = WRITE.matcher(text);
-        if (!write.find()) {
+        int start = instructionStart(text, 0);
+        if (start < 0) {
             return "";
         }
         // 保留“用 UNION 编写”等前置限定，跳过指令所在分句之前的背景。
-        int start = write.start();
         while (start > 0 && "。！？，；\n".indexOf(text.charAt(start - 1)) < 0) {
             start--;
         }
@@ -96,7 +101,7 @@ final class MappingQuery {
         }
         // 普通查询只认先给表结构、再要求写查询的题。建表或装载任务也可能附带查询。
         var schema = SCHEMA.matcher(text);
-        if (!schema.find() || !WRITE.matcher(text).find(schema.end())
+        if (!schema.find() || instructionStart(text, schema.end()) < 0
                 || !SQL.matcher(task).find() || !QUERY.matcher(task).find() || SPECIAL.matcher(task).find()) {
             return "";
         }
