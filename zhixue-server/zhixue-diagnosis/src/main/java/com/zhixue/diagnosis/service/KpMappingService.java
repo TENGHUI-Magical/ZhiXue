@@ -29,9 +29,8 @@ import java.util.function.ToDoubleFunction;
  * 知识点映射（契约 V2：POST /api/diagnosis/map）。
  * <p>
  * 映射优先使用 BGE + TF-IDF 融合分数，AI 服务不可用时回退到字符二元组 TF-IDF 余弦。
- * 选型与全部指标见 docs/design/mapping-optimization-2026-11-03.md；离线评测脚本
- * {@code tools/eval_mapping_offline.py} 是算法回归门禁（两个语料口径必须标 N）。
- * 关键词只用于解释，不参与排序；公共映射契约保持不变。
+ * {@link MappingQuery} 为明确的数据库操作补充检索词，原题面用于解释命中的画像关键词。
+ * 排序规则见 docs/05，验收指标见 docs/06 的 DQ-01。
  * <p>
  * 三条硬规则（改动前必须读）：
  * <ol>
@@ -42,9 +41,8 @@ import java.util.function.ToDoubleFunction;
  *   <li><b>阈值全部读 application.yml 的 mapping.*</b>，代码只给与 yml 同值的默认值。</li>
  * </ol>
  * <p>
- * 2026-12-23 接入语义融合：BGE + TF-IDF 等权，使用固定模型 revision 与 Platt 校准；BGE 失败时沿用原 TF-IDF 路径，
- * 并通过既有 MapResult.degraded 留痕。关闭 mapping.semantic.enabled 后可回滚到原路径，不涉及数据库迁移。
- * U81-66 的 71.2% 为开发集点估计，不能代替独立验收。
+ * 关闭 mapping.semantic.expand-query 恢复原文融合。关闭 mapping.semantic.enabled 恢复原文 TF-IDF。
+ * BGE 失败时使用原文 TF-IDF 并将 MapResult.degraded 设为 true。
  * <p>
  * 2026-11-05 增量（只改工程与可观测性，<b>排序键、决策标尺、契约响应一律不变</b>）：
  * <ul>
@@ -111,6 +109,7 @@ public class KpMappingService {
     private final boolean useMisconception;
     /** 语义映射参数；Platt 系数由 U81-233 中排除 U81-66 的 167 题拟合。 */
     private final boolean semanticEnabled;
+    private final boolean expandQuery;
     private final double bgeWeight;
     private final double semanticIntercept;
     private final double semanticSlope;
@@ -140,6 +139,7 @@ public class KpMappingService {
                             @Value("${mapping.confirm-floor}") double confirmFloor,
                             @Value("${mapping.misconception-in-corpus:true}") boolean useMisconception,
                             @Value("${mapping.semantic.enabled:true}") boolean semanticEnabled,
+                            @Value("${mapping.semantic.expand-query:false}") boolean expandQuery,
                             @Value("${mapping.semantic.bge-weight:0.5}") double bgeWeight,
                             @Value("${mapping.semantic.platt-intercept:-6.342578927564934}") double semanticIntercept,
                             @Value("${mapping.semantic.platt-slope:18.95388682173112}") double semanticSlope,
@@ -155,6 +155,7 @@ public class KpMappingService {
         this.confirmFloor = confirmFloor;
         this.useMisconception = useMisconception;
         this.semanticEnabled = semanticEnabled;
+        this.expandQuery = expandQuery;
         this.bgeWeight = bgeWeight;
         this.semanticIntercept = semanticIntercept;
         this.semanticSlope = semanticSlope;
@@ -193,8 +194,6 @@ public class KpMappingService {
 
         // 1) 统计口径固定：df / N / 文档向量一律在【全量画像】上建一次，与是否传章无关
         CorpusStats stats = statsFor(all);
-        Map<String, Integer> queryTerms = termCounts(request.getText());
-        Map<String, Double> queryVector = stats.vectorize(queryTerms);
 
         // 2) 候选范围受 chapterId 影响；空值一律视为「不传章」，不误报降级 warn
         Long chapterId = normalizeChapterId(request.getChapterId());
@@ -215,16 +214,21 @@ public class KpMappingService {
 
         // 3) 优先请求 BGE；AI 服务不可用时保持 TF-IDF 基线并标记降级。
         Map<String, Double> semanticScores = null;
+        String original = request.getText();
+        String rankingText = semanticEnabled && expandQuery ? MappingQuery.expand(original) : original;
         if (semanticEnabled) {
             Optional<Map<String, Double>> ranked = aiMappingRankClient.rank(
-                    request.getText(), all, useMisconception);
+                    rankingText, all, useMisconception);
             if (ranked.isPresent() && hasCompleteSemanticScores(all, ranked.get())) {
                 semanticScores = ranked.get();
             }
         }
         boolean useSemantic = semanticScores != null;
+        // 融合通道共用同一份检索文本，故障回退时按原文恢复既有 TF-IDF 结果。
+        Map<String, Integer> queryTerms = termCounts(useSemantic ? rankingText : original);
+        Map<String, Double> queryVector = stats.vectorize(queryTerms);
 
-        // 4) 打分与排序。BGE 模式与离线 U81-66 评测一致，候选集保留全量画像。
+        // 4) 在指定范围内按原始余弦或融合余弦排序。
         List<Scored> scored = new ArrayList<>(scope.size());
         for (KpMatchProfile profile : scope) {
             double cosine = stats.cosine(queryVector, profile.kpId());
@@ -258,9 +262,9 @@ public class KpMappingService {
         // 只读诊断指标：不参与排序与决策、不进响应体，仅用于解释候选与定位 hubness 型错分。
         if (top1 != null && log.isDebugEnabled()) {
             double gap = candidates.size() > 1 ? top1.score() - candidates.get(1).score() : 1.0;
-            log.debug("映射诊断 kpId={} decision={} hubness={} scoreGap={} queryGrams={} candidates={}",
+            log.debug("映射诊断 kpId={} decision={} hubness={} scoreGap={} queryGrams={} candidates={} expanded={}",
                     top1.kpId(), decision, round4(stats.hubnessOf(top1.kpId())),
-                    round4(gap), queryTerms.size(), candidates.size());
+                    round4(gap), queryTerms.size(), candidates.size(), useSemantic && !original.equals(rankingText));
         }
         // List.copyOf 保持与上一版 .toList() 相同的不可变语义（调用方不可改候选列表）
         return new MapResult(decision, top1, List.copyOf(candidates), semanticEnabled && !useSemantic);

@@ -47,13 +47,13 @@ Java 不直接调用大模型。diagnosis 模块经 HTTP 网关（`zhixue.ai.bas
 
 ## 知识点映射语义排序（内部接口）
 
-Java 映射服务通过带 X-Internal-Token 的 POST /api/rag/map-rank 请求 BGE 候选分数。请求只传题面文本和课程知识点画像，最多 128 个画像、画像文本合计不超过 200000 字符。该路由只供服务间调用，不属于浏览器公共 API。
+Java 通过带 `X-Internal-Token` 的内部接口 `POST /api/rag/map-rank` 提交检索文本和课程知识点画像。画像最多 128 个，合计不超过 200000 字符。
 
-生产映射按 0.5 × BGE 余弦 + 0.5 × TF-IDF 余弦排序，再按 Platt 校准分执行 AUTO / CONFIRM / FAILED。OCR 全文含选项时会一并参与映射；仅题干输入仍可用，但选项相关离线结果不能直接外推到这类输入。AI 服务错误、超时、模型缺失、模型版本不匹配或响应不完整时，Java 自动退回 TF-IDF，并将 MapResult.degraded 设为 true。
+启用 `mapping.semantic.expand-query` 后，Java 可在完整题面前补入关系代数或 SQL 操作术语。有选项时保留选项。Java 对同一检索文本计算 TF-IDF，并与 BGE 余弦等权融合。排序后按 Platt 校准分判断是否自动预选。AI 调用失败或返回无效分数时，Java 使用原文计算 TF-IDF 并返回 `degraded=true`。
 
 默认使用本地 Hugging Face 缓存中固定 revision `7999e1d3359715c523056ef9478215996d62a620`。可通过 `RAG_EMBED_MODEL` 指向预先准备的本地模型目录，但显式目录路径不经过 Hub revision 校验；使用前须记录该目录对应 revision 或模型文件 SHA-256 清单，并完成编码冒烟验证。不能联网或固定 revision 不存在时，服务不下载模型，知识点映射按上述降级规则运行。部署后应查看映射结果的 `degraded` 字段确认模型是否实际可用。
 
-映射回滚与恢复步骤见 `../docs/runbook-部署回滚备份.md` §3.2。JAR 部署通过启动环境变量 `MAPPING_SEMANTIC_ENABLED` 切换 `mapping.semantic.enabled`。该接入不涉及数据库迁移；AI 服务仍可供现有 OCR、RAG 与 LLM 流程使用。
+关闭补词、关闭融合和恢复默认配置的步骤见[部署手册第 3.2 节](../docs/runbook-部署回滚备份.md)。两个开关都在 Java 后端生效。
 
 ## 状态（2026-12-23）
 
