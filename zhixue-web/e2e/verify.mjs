@@ -1577,6 +1577,30 @@ try {
     JSON.stringify({ clickableQuestions: await recommendationButton.count(), recommendationOpened })
   )
 
+  // 新图识别期间保留旧题文本和映射时，旧操作不能继续发起诊断或讲解。
+  ocrTaskDelayMs = 5000
+  await open(page, '/diagnosis')
+  await page.locator('textarea').first().fill('上一题文本用于检查 OCR 上传期间的旧状态')
+  await page.getByRole('button', { name: '匹配知识点' }).click()
+  await page.locator('.match-list').waitFor({ timeout: 5000 })
+  const oldExplainReady = await page.getByRole('button', { name: '生成启发式讲解' }).isEnabled()
+  await page.locator('.ocr-upload input[type="file"]').setInputFiles({
+    name: 'question.png', mimeType: 'image/png', buffer: Buffer.from('mock-image')
+  })
+  await sleep(2300)
+  const pendingOcrActions = {
+    oldExplainReady,
+    matchDisabled: await page.getByRole('button', { name: '匹配知识点' }).isDisabled(),
+    explainDisabled: await page.getByRole('button', { name: '生成启发式讲解' }).isDisabled()
+  }
+  ocrTaskDelayMs = 0
+  check(
+    'OCR：上传处理中禁用旧题诊断与讲解操作',
+    oldExplainReady && pendingOcrActions.matchDisabled && pendingOcrActions.explainDisabled,
+    JSON.stringify(pendingOcrActions)
+  )
+  await waitFor(async () => (await page.locator('textarea').first().inputValue()) === ocrStem, 8000)
+
   for (const testCase of [
     { name: 'OCR：高置信识别自动匹配并生成讲解', confidence: 0.95, automatic: true },
     { name: 'OCR：低置信识别明确等待人工核对', confidence: 0.5, automatic: false }

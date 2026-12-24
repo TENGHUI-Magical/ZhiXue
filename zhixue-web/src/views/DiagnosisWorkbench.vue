@@ -89,7 +89,7 @@
             <el-button
               type="primary"
               :loading="matching"
-              :disabled="lowConfidence || answerKeyDetected"
+              :disabled="parsing || lowConfidence || answerKeyDetected"
               @click="analyze"
             >
               匹配知识点
@@ -162,7 +162,7 @@
                 <el-button
                   type="primary"
                   :loading="explaining"
-                  :disabled="!selectedKpId"
+                  :disabled="parsing || !selectedKpId"
                   @click="startExplain"
                 >
                   生成启发式讲解
