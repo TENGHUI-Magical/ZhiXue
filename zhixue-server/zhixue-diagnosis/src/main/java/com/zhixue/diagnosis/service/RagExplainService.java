@@ -895,7 +895,7 @@ public class RagExplainService {
         payload.put("errorType", errorType);
         payload.put("courseId", kp.getCourseId() == null ? 1L : kp.getCourseId());
         payload.put("logId", request.getLogId());
-        payload.put("forceRefresh", Boolean.TRUE.equals(request.getForceRefresh()));
+        // forceRefresh 只控制本地缓存读取，AI 请求体不接收该字段。
         return payload;
     }
 
