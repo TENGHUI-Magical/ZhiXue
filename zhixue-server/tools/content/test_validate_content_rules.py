@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""validate_content.py 四类章节质量规则的单元测试。
+"""validate_content.py 章节质量规则与题型、选项约束的单元测试。
 
 覆盖：R1 综合题占比 >=10%、R2 难度 1/2/3 各 >=20%、
 R3 单维度 <=60%、R4 解析字数按题型分档（选择/填空 >=50，简答/综合 >=120）。
@@ -266,6 +266,21 @@ class TestR4AnalysisLength(ChapterRuleTestBase):
 # ---------------- 判断题与 options_json ----------------
 
 class TestJudgementAndOptions(ChapterRuleTestBase):
+
+    def test_programming_is_a_non_choice_type(self):
+        kp, q = self.write_chapter(["concept"], [dict(qtype="编程"), dict(qtype="综合")])
+        _, errors = self.run_rules(kp, q)
+        self.assertEqual(errors, [])
+        kp, q = self.write_chapter(["concept"], [
+            dict(qtype="编程", optionsJson='[{"key":"A","text":"甲"}]'), dict(qtype="综合")])
+        _, errors = self.run_rules(kp, q)
+        self.assertTrue(any("编程题不应提供选项" in e for e in errors))
+
+    def test_legacy_judgement_type_alias_is_not_canonical(self):
+        kp, q = self.write_chapter(["concept"], [
+            dict(qtype="判断题"), dict(qtype="判断", difficulty="2")])
+        _, errors = self.run_rules(kp, q)
+        self.assertTrue(any("questionType 非法: 判断题" in error for error in errors))
 
     def test_valid_judgement_passes(self):
         """判断题无选项或两个选项均可，不套用至少四选项规则。"""
