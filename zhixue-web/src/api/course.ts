@@ -1,5 +1,8 @@
 // 课程 / 章节 / 知识图谱 / 知识点详情（契约 course 组）。
+import type { components } from "./types.generated";
 import { api } from "./request";
+
+type QuestionType = components["schemas"]["QuestionType"];
 
 export interface DimensionDef {
   key: string;
@@ -55,7 +58,7 @@ export interface KnowledgePointDetail {
 export interface QuestionBrief {
   qId?: string;
   primaryKpId?: string;
-  questionType?: string;
+  questionType?: QuestionType;
   questionText?: string;
   difficulty?: number;
 }
