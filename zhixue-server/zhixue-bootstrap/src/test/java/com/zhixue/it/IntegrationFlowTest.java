@@ -1765,6 +1765,13 @@ class IntegrationFlowTest {
                 + "/learning-records?courseId=1", teacher))).isEqualTo(40400);
     }
 
+    @Test
+    void evidenceAndQuestionPoolsUseConsistentBoundaries(
+            @Autowired com.zhixue.diagnosis.mapper.PracticeRecordMapper practices,
+            @Autowired com.zhixue.course.mapper.QuestionBankMapper questions) {
+        LearningEvidenceChecks.verify(practices, questions, jdbcTemplate, userIdOf("it_user"));
+    }
+
     /**
      * classPortrait 的聚合与半衰在真实 MySQL 上执行：
      * 单测 mock 掉了 mapper，只有这里能验证 GROUP BY / TIMESTAMPDIFF / CASE 权重 / errorDist。
@@ -2439,8 +2446,9 @@ class IntegrationFlowTest {
 
     private static HttpServer startAi() {
         try {
+            String version = LearningEvidenceChecks.aiPromptVersion();
             HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            server.createContext("/api/rag/explain", IntegrationFlowTest::handleExplain);
+            server.createContext("/api/rag/explain", exchange -> handleExplain(exchange, version));
             server.createContext("/api/ocr/recognize", IntegrationFlowTest::handleOcr);
             // 慢用例（心跳静默 16s、首字节静默 20s）会占住处理线程，必须多线程：
             // 沿用单线程默认执行器会让后续用例排队到超时。
@@ -2457,7 +2465,7 @@ class IntegrationFlowTest {
     }
 
     /** 桩 /api/rag/explain：按 kpId 模拟 L2 降级、长静默、首字节超时、中途断流与正常返回。 */
-    private static void handleExplain(HttpExchange exchange) throws IOException {
+    private static void handleExplain(HttpExchange exchange, String version) throws IOException {
         AI_CALLS.incrementAndGet();
         String requestBody = new String(exchange.getRequestBody().readAllBytes(),
                 StandardCharsets.UTF_8);
@@ -2473,7 +2481,7 @@ class IntegrationFlowTest {
                 write(output, "event: degraded\ndata: {\"level\":\"L2\",\"reason\":\"L1 调用失败\"}\n\n");
                 write(output, "event: chunk\ndata: {\"content\":\"GLM 兜底讲解。\"}\n\n");
                 write(output, "event: done\ndata: {\"degraded\":true,\"blocked\":false,"
-                        + "\"modelUsed\":\"glm-4-flash\",\"promptVersion\":\"v2\","
+                        + "\"modelUsed\":\"glm-4-flash\",\"promptVersion\":\"" + version + "\","
                         + "\"tokens\":8,\"promptTokens\":4}\n\n");
                 return;
             }
@@ -2487,7 +2495,7 @@ class IntegrationFlowTest {
                 write(output, "event: chunk\ndata: {\"content\":\"心跳场景第三段。\"}\n\n");
                 pause(6_000);
                 write(output, "event: done\ndata: {\"degraded\":false,\"blocked\":false,"
-                        + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v2\"}\n\n");
+                        + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"" + version + "\"}\n\n");
                 return;
             }
             if (requestBody.contains("\"kpId\":\"KPITSTALL\"")) {
@@ -2504,7 +2512,7 @@ class IntegrationFlowTest {
                     : requestBody.contains("\"myAnswer\":\"B\"") ? "作答B讲解。" : "第一段讲解。";
             write(output, "event: chunk\ndata: {\"content\":\"" + chunk + "\"}\n\n");
             write(output, "event: done\ndata: {\"degraded\":false,\"blocked\":false,"
-                    + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v2\",\"tokens\":10,\"promptTokens\":5}\n\n");
+                    + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"" + version + "\",\"tokens\":10,\"promptTokens\":5}\n\n");
         } catch (IOException ignored) {
             // 客户端主动断开（IT-SSE-02）：桩侧写失败属预期，不是服务异常
         }
