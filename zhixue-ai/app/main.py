@@ -9,14 +9,11 @@ from app.routers import llm, ocr, rag
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    """P1-2：退出时关闭模块级单例 AsyncClient 的连接池。
+    """本地模型在接收请求前预热，退出时关闭连接池。"""
+    from app.services import rag_service, vector_index
 
-    索引按需懒加载，无需在启动期预热；shutdown 时释放连接，避免事件循环
-    关闭后残留 httpx 连接/线程。
-    """
+    vector_index.warm_local_model()
     yield
-    from app.services import rag_service
-
     await rag_service.aclose_http_client()
 
 

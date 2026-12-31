@@ -379,3 +379,96 @@ def test_mixed_search_keeps_sql_distinctions_when_vectors_tie(query, other):
     hits = index.search(query, top_k=2, threshold=0.0)
     assert hits[0].chunk.chunk_id == "T#1"
     assert hits[0].keyword_score > hits[1].keyword_score
+
+
+@pytest.mark.parametrize("plain", [True, False])
+def test_replacement_during_query_cannot_mix_content_and_scores(monkeypatch, plain):
+    if plain:
+        monkeypatch.setattr(vector_index, "_np", None)
+    index = vector_index.VectorIndex()
+    old = vector_index.Chunk("K#1", "K", "", 1, None, "", "关系代数")
+    new = vector_index.Chunk("K#1", "K", "", 1, None, "", "事务回滚")
+    index.add([old], [[1.0, 0.0]], "bge")
+
+    def replace_while_encoding(texts):
+        index.add([new], [[0.0, 1.0]], "bge")
+        return [[1.0, 0.0]], "bge"
+
+    monkeypatch.setattr(vector_index, "embed_texts", replace_while_encoding)
+    hit = index.search(old.content, threshold=0.0)[0]
+    assert hit.chunk == old
+    assert hit.score == 1.0
+    updated = index.search(old.content, threshold=0.0)[0]
+    assert updated.chunk == new and updated.score == 0.0
+
+
+@pytest.mark.parametrize("plain", [True, False])
+def test_mixed_equal_size_index_is_unavailable_after_interrupted_save(tmp_path, monkeypatch, plain):
+    if plain:
+        monkeypatch.setattr(vector_index, "_np", None)
+    monkeypatch.setattr(vector_index, "_INDEX_LOAD_ERROR", None)
+    index = vector_index.VectorIndex()
+    for text in ("关系代数", "事务回滚"):
+        chunk = vector_index.Chunk("K#1", "K", "", 1, None, "", text)
+        index.add([chunk], [vector_index._hash_vector(text)], "hash-bigram")
+        index.save(tmp_path / text)
+    old = tmp_path / "关系代数"
+    (old / "chunks.json").write_bytes((tmp_path / "事务回滚" / "chunks.json").read_bytes())
+    assert vector_index.VectorIndex.load(old).size == 0
+    assert vector_index._INDEX_LOAD_ERROR
+
+
+def test_index_reports_only_chunks_kept_at_capacity(monkeypatch):
+    monkeypatch.setattr(vector_index, "MAX_INDEX_CHUNKS", 1)
+    index = vector_index.VectorIndex()
+    chunks = [vector_index.Chunk(key, key, "", 1, None, "", key) for key in ("K", "K2")]
+    assert index.add(chunks, [[1.0], [2.0]], "bge") == index.size == 1
+
+
+def test_startup_warms_only_installed_model(monkeypatch):
+    seen = []
+    monkeypatch.setattr(vector_index, "embed_texts", lambda texts: (seen.extend(texts), "bge"))
+    monkeypatch.setattr(vector_index, "_bge_model_present", lambda: False)
+    vector_index.warm_local_model()
+    assert not seen
+    monkeypatch.setattr(vector_index, "_bge_model_present", lambda: True)
+    vector_index.warm_local_model()
+    assert len(seen) == 1
+
+
+def test_incremental_embedding_cannot_overwrite_broken_or_busy_index(tmp_path, monkeypatch):
+    _prepare(tmp_path, monkeypatch)
+    vector_index.embed_document("K1", "旧知识点")
+    meta = tmp_path / "meta.json"
+    committed = meta.read_bytes()
+    content = (tmp_path / "chunks.json").read_bytes()
+    meta.write_text('{"writing":true}', encoding="utf-8")
+    vector_index.reset_index()
+    assert not vector_index.get_index_status()
+    with pytest.raises(ValueError, match="索引"):
+        vector_index.embed_document("K2", "新增内容")
+    assert (tmp_path / "chunks.json").read_bytes() == content
+    meta.write_bytes(committed)
+    assert vector_index.get_index_status()
+    vector_index.embed_document("K2", "新增内容")
+    assert vector_index.VectorIndex.load(tmp_path).size == 2
+    vector_index.reset_index()
+
+
+def test_stale_failed_load_cannot_flush_over_recovered_index(tmp_path, monkeypatch):
+    _prepare(tmp_path, monkeypatch)
+    vector_index.embed_document("K1", "已有正文")
+    meta = tmp_path / "meta.json"
+    committed = meta.read_bytes()
+    meta.write_text('{"writing":true}', encoding="utf-8")
+    vector_index.reset_index()
+    stale = vector_index.get_index()
+    meta.write_bytes(committed)
+    recovered = vector_index.get_index()
+    assert recovered is not stale and recovered.size == 1
+    # 模拟一个较慢的写入请求持有刚才加载失败的对象，另一个请求已恢复完整索引。
+    monkeypatch.setattr(vector_index, "get_index", lambda: stale)
+    with pytest.raises(ValueError, match="索引"):
+        vector_index.embed_document("K2", "另一条正文")
+    assert set(vector_index.VectorIndex.load(tmp_path)._chunks) == {"K1#1"}
+    vector_index.reset_index()

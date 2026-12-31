@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import logging
 import math
@@ -355,6 +356,17 @@ def embed_texts(texts: Iterable[str]) -> tuple[list[list[float]], str]:
     return [_hash_vector(t) for t in items], "hash-bigram"
 
 
+def warm_local_model() -> None:
+    """仅在本机已有模型时提前完成首次编码，首位学生无需承担冷启动。"""
+    try:
+        if _bge_model_present():
+            _, mode = embed_texts(["数据库系统概论"])
+            if mode != "bge":
+                logger.warning("本地语义模型预热降级为 %s", mode)
+    except Exception as exc:
+        logger.warning("本地语义模型预热失败，首个请求将按需重试：%s", exc)
+
+
 def _dot(a: list[float], b: list[float]) -> float:
     if _np is not None:
         return float(_np.dot(_np.asarray(a, dtype=_np.float32),
@@ -421,7 +433,7 @@ class VectorIndex:
             self._dim = target_dim
             self.mode = mode
             self._rebuild_stats()
-            return len(chunks)
+            return len({c.chunk_id for c in chunks if c.chunk_id in self._chunks})
 
     def _rebuild_stats(self) -> None:
         """重建 BM25 统计与 numpy 矩阵缓存；调用方必须已持有 self._lock。"""
@@ -521,7 +533,9 @@ class VectorIndex:
             if not self._chunks:
                 return []
             effective_threshold = self._effective_threshold(threshold)
-            snapshot = list(self._chunks.items())
+            # 更新会替换矩阵与统计对象，但在原字典上增删正文和向量。锁内固定同一次读取。
+            snapshot = self._chunks.copy()
+            vectors = self._vectors.copy() if self._matrix is None or _np is None else {}
             dim = self._dim
             stats = self._stats
             mode = self.mode
@@ -552,78 +566,73 @@ class VectorIndex:
         # bge 语义为主；hash 是随机投影近似，改用 BM25 为主（60 题评测见模块 docstring）
         vector_weight = settings.rag_hybrid_vector if mode == "bge" else _HASH_VECTOR_WEIGHT
         hits: list[tuple[float, Hit]] = []
-        with self._lock:
-            if (_np is not None and matrix is not None
-                    and matrix.shape[0] == len(ids) and len(qv) == dim):
-                # ---- numpy 快路径：向量通道一次 GEMV；BM25 走 CSR 或倒排候选 ----
-                # CSR 可用时一次稀疏乘法算完全部文档；不可用时只对与查询有
-                # bigram 重合的文档打分（零重合文档 kw_score=0，与原循环等价）。
-                qv_np = _np.asarray(qv, dtype=_np.float32)
-                vec_all = _np.maximum(0.0, matrix @ qv_np).astype(_np.float64)
-                kw_arr = _np.zeros(len(ids), dtype=_np.float64)
-                sparse_bm25 = stats.get("sparse") if stats else None
-                if stats is not None and sparse_bm25 is not None:
-                    # 稀疏矩阵快路径：一次 CSR·向量乘法算完 N 篇文档的 BM25
-                    vocab = stats["vocab"]
-                    idf = stats["idf"]
-                    query_vec = _np.zeros(sparse_bm25.shape[1], dtype=_np.float64)
-                    for gram, qf in query_counts.items():
-                        pos = vocab.get(gram)
-                        if pos is not None:
-                            query_vec[pos] = idf[pos] * (1.0 + math.log(qf))
-                    kw_arr = _np.minimum(1.0, (sparse_bm25 @ query_vec) / self_score)
-                elif stats:
-                    candidates: set[str] = set()
-                    for gram in query_counts:
-                        candidates.update(stats["gram_docs"].get(gram, ()))
-                    for cid in candidates:
-                        pos = positions.get(cid)
-                        if pos is None:
-                            continue
-                        bm25 = _bm25(query_counts, stats["counts"].get(cid, {}),
-                                     stats["df"], stats["n"], stats["avgdl"],
-                                     stats["lengths"].get(cid, 0))
-                        kw_arr[pos] = min(1.0, bm25 / self_score)
-                finals = vector_weight * vec_all + (1.0 - vector_weight) * kw_arr
-                # 阈值与 kp/课程过滤合成布尔掩码，一次向量化；只遍历真正入选的行
-                mask = finals >= effective_threshold
-                if kp_id:
-                    mask &= kp_array == kp_id
-                if course_id is not None:
-                    mask &= course_array == course_id
-                for raw_index in _np.nonzero(mask)[0]:
-                    i = int(raw_index)
-                    cid = ids[i]
-                    chunk = self._chunks.get(cid)
-                    if chunk is None:  # 已被并发 add 删除
+        if (_np is not None and matrix is not None
+                and matrix.shape[0] == len(ids) and len(qv) == dim):
+            # ---- numpy 快路径：向量通道一次 GEMV；BM25 走 CSR 或倒排候选 ----
+            # CSR 可用时一次稀疏乘法算完全部文档；不可用时只对与查询有
+            # bigram 重合的文档打分（零重合文档 kw_score=0，与原循环等价）。
+            qv_np = _np.asarray(qv, dtype=_np.float32)
+            vec_all = _np.maximum(0.0, matrix @ qv_np).astype(_np.float64)
+            kw_arr = _np.zeros(len(ids), dtype=_np.float64)
+            sparse_bm25 = stats.get("sparse") if stats else None
+            if stats is not None and sparse_bm25 is not None:
+                # 稀疏矩阵快路径：一次 CSR·向量乘法算完 N 篇文档的 BM25
+                vocab = stats["vocab"]
+                idf = stats["idf"]
+                query_vec = _np.zeros(sparse_bm25.shape[1], dtype=_np.float64)
+                for gram, qf in query_counts.items():
+                    pos = vocab.get(gram)
+                    if pos is not None:
+                        query_vec[pos] = idf[pos] * (1.0 + math.log(qf))
+                kw_arr = _np.minimum(1.0, (sparse_bm25 @ query_vec) / self_score)
+            elif stats:
+                candidates: set[str] = set()
+                for gram in query_counts:
+                    candidates.update(stats["gram_docs"].get(gram, ()))
+                for cid in candidates:
+                    pos = positions.get(cid)
+                    if pos is None:
                         continue
+                    bm25 = _bm25(query_counts, stats["counts"].get(cid, {}),
+                                 stats["df"], stats["n"], stats["avgdl"],
+                                 stats["lengths"].get(cid, 0))
+                    kw_arr[pos] = min(1.0, bm25 / self_score)
+            finals = vector_weight * vec_all + (1.0 - vector_weight) * kw_arr
+            # 阈值与 kp/课程过滤合成布尔掩码，一次向量化；只遍历真正入选的行
+            mask = finals >= effective_threshold
+            if kp_id:
+                mask &= kp_array == kp_id
+            if course_id is not None:
+                mask &= course_array == course_id
+            for raw_index in _np.nonzero(mask)[0]:
+                i = int(raw_index)
+                cid = ids[i]
+                chunk = snapshot[cid]
+                # 排序用未取整分数，避免四舍五入制造并列、改变 top-k 顺序
+                hits.append((float(finals[i]),
+                             Hit(chunk, round(float(finals[i]), 4),
+                                 round(float(vec_all[i]), 4),
+                                 round(float(kw_arr[i]), 4))))
+        else:
+            # ---- 纯 Python 回退路径（无 numpy 环境，如 CI requirements-dev）----
+            for chunk_id, chunk in snapshot.items():
+                if kp_id and chunk.kp_id != kp_id:
+                    continue
+                if course_id is not None and chunk.course_id != course_id:
+                    continue
+                vector = vectors[chunk_id]
+                vec_score = max(0.0, _dot(qv, vector))
+                kw_score = 0.0
+                if stats:
+                    bm25 = _bm25(query_counts, stats["counts"].get(chunk_id, {}),
+                                 stats["df"], stats["n"], stats["avgdl"],
+                                 stats["lengths"].get(chunk_id, 0))
+                    kw_score = min(1.0, bm25 / self_score)
+                final = vector_weight * vec_score + (1 - vector_weight) * kw_score
+                if final >= effective_threshold:
                     # 排序用未取整分数，避免四舍五入制造并列、改变 top-k 顺序
-                    hits.append((float(finals[i]),
-                                 Hit(chunk, round(float(finals[i]), 4),
-                                     round(float(vec_all[i]), 4),
-                                     round(float(kw_arr[i]), 4))))
-            else:
-                # ---- 纯 Python 回退路径（无 numpy 环境，如 CI requirements-dev）----
-                for chunk_id, chunk in snapshot:
-                    if kp_id and chunk.kp_id != kp_id:
-                        continue
-                    if course_id is not None and chunk.course_id != course_id:
-                        continue
-                    vector = self._vectors.get(chunk_id)
-                    if vector is None:  # 已被并发 add 删除
-                        continue
-                    vec_score = max(0.0, _dot(qv, vector))
-                    kw_score = 0.0
-                    if stats:
-                        bm25 = _bm25(query_counts, stats["counts"].get(chunk_id, {}),
-                                     stats["df"], stats["n"], stats["avgdl"],
-                                     stats["lengths"].get(chunk_id, 0))
-                        kw_score = min(1.0, bm25 / self_score)
-                    final = vector_weight * vec_score + (1 - vector_weight) * kw_score
-                    if final >= effective_threshold:
-                        # 排序用未取整分数，避免四舍五入制造并列、改变 top-k 顺序
-                        hits.append((final, Hit(chunk, round(final, 4),
-                                                round(vec_score, 4), round(kw_score, 4))))
+                    hits.append((final, Hit(chunk, round(final, 4),
+                                            round(vec_score, 4), round(kw_score, 4))))
         hits.sort(key=lambda item: (-item[0], item[1].chunk.chunk_id))
         return [hit for _, hit in hits[:top_k]]
 
@@ -641,18 +650,25 @@ class VectorIndex:
                                len(chunks), MAX_INDEX_CHUNKS, MAX_INDEX_CHUNKS)
                 chunks = chunks[:MAX_INDEX_CHUNKS]
                 vectors = vectors[:MAX_INDEX_CHUNKS]
-            # 三个文件写唯一临时文件后原子替换，避免崩溃/并发时数量错位
-            _atomic_write_text(path / "chunks.json",
-                               json.dumps([chunk.__dict__ for chunk in chunks], ensure_ascii=False))
+            # 最后发布正文和向量的校验值。中途断电或不同进程交错写入时，读端拒绝混用。
+            meta = path / "meta.json"
+            _atomic_write_text(meta, json.dumps({"writing": True}))
+            chunk_data = json.dumps([chunk.__dict__ for chunk in chunks], ensure_ascii=False).encode("utf-8")
+            _atomic_write_bytes(path / "chunks.json", chunk_data)
             if _np is not None:
-                # numpy 会给非 .npy 后缀自动追加 .npy，临时文件名必须自带后缀；
-                # 加 uuid4 唯一后缀，并发/多进程写不再互相覆盖（os.replace 最后写入者胜）
-                tmp = path / f"vectors.{uuid.uuid4().hex}.tmp.npy"
-                _np.save(tmp, _np.asarray(vectors, dtype=_np.float32))
-                os.replace(tmp, path / "vectors.npy")
+                buffer = io.BytesIO()
+                _np.save(buffer, _np.asarray(vectors, dtype=_np.float32))
+                vector_data = buffer.getvalue()
+                vector_name = "vectors.npy"
             else:
-                _atomic_write_text(path / "vectors.json", json.dumps(vectors))
-            _atomic_write_text(path / "meta.json", json.dumps({"mode": mode}))
+                vector_data = json.dumps(vectors).encode("utf-8")
+                vector_name = "vectors.json"
+            _atomic_write_bytes(path / vector_name, vector_data)
+            _atomic_write_text(meta, json.dumps({
+                "mode": mode, "vector_file": vector_name,
+                "chunks_sha256": hashlib.sha256(chunk_data).hexdigest(),
+                "vectors_sha256": hashlib.sha256(vector_data).hexdigest(),
+            }))
         return path
 
     @classmethod
@@ -661,25 +677,41 @@ class VectorIndex:
         path = Path(directory or settings.vector_index_dir).resolve()
         index = cls()
         chunks_file = path / "chunks.json"
-        if not chunks_file.exists():
+        meta_file = path / "meta.json"
+        if not chunks_file.exists() and not meta_file.exists():
             # 全新/空目录是合法状态，不算故障，/health 保持 UP
             _INDEX_LOAD_ERROR = None
             return index
         try:
-            raw_chunks = json.loads(chunks_file.read_text(encoding="utf-8"))
-            chunks = [Chunk(**item) for item in raw_chunks]
-            if _np is not None and (path / "vectors.npy").exists():
-                vectors = _np.load(path / "vectors.npy", allow_pickle=False).tolist()
-            elif (path / "vectors.json").exists():
-                vectors = json.loads((path / "vectors.json").read_text(encoding="utf-8"))
+            manifest = meta_file.read_bytes() if meta_file.exists() else None
+            meta = json.loads(manifest) if manifest is not None else {}
+            if meta.get("writing"):
+                raise ValueError("索引写入未完成")
+            # 旧版没有文件摘要。新版显式指定格式，防止读取上次落盘的另一种格式。
+            vector_name = meta.get("vector_file")
+            if vector_name is None:
+                vector_name = "vectors.npy" if _np is not None and (path / "vectors.npy").exists() else "vectors.json"
+            if vector_name not in ("vectors.npy", "vectors.json"):
+                raise ValueError("索引向量文件名非法")
+            chunk_data = chunks_file.read_bytes()
+            vector_data = (path / vector_name).read_bytes()
+            if manifest != (meta_file.read_bytes() if meta_file.exists() else None):
+                raise ValueError("索引读取期间已发生更新")
+            if "vector_file" in meta and (
+                hashlib.sha256(chunk_data).hexdigest() != meta.get("chunks_sha256")
+                or hashlib.sha256(vector_data).hexdigest() != meta.get("vectors_sha256")
+            ):
+                raise ValueError("索引正文和向量校验失败")
+            chunks = [Chunk(**item) for item in json.loads(chunk_data)]
+            if vector_name == "vectors.npy":
+                if _np is None:
+                    raise ValueError("当前环境无法读取 numpy 索引")
+                vectors = _np.load(io.BytesIO(vector_data), allow_pickle=False).tolist()
             else:
-                raise ValueError("索引文件不完整：缺少向量文件")
+                vectors = json.loads(vector_data)
             if len(chunks) != len(vectors):
                 raise ValueError(f"切片数 {len(chunks)} 与向量数 {len(vectors)} 不一致")
-            meta_file = path / "meta.json"
-            mode = "hash-bigram"
-            if meta_file.exists():
-                mode = json.loads(meta_file.read_text(encoding="utf-8")).get("mode", mode)
+            mode = meta.get("mode", "hash-bigram")
             index.add(chunks, vectors, mode)
             _INDEX_LOAD_ERROR = None
         except Exception as exc:
@@ -691,17 +723,21 @@ class VectorIndex:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
+    _atomic_write_bytes(path, text.encode("utf-8"))
+
+
+def _atomic_write_bytes(path: Path, payload: bytes) -> None:
     # P1-2：临时文件名加 uuid4 唯一后缀，并发/多进程写不再互相踩踏固定 .tmp
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp.write_bytes(payload)
     os.replace(tmp, path)
 
 
 def get_index() -> VectorIndex:
     global _INDEX
-    if _INDEX is None:
+    if _INDEX is None or _INDEX_LOAD_ERROR:
         with _INDEX_LOCK:
-            if _INDEX is None:
+            if _INDEX is None or _INDEX_LOAD_ERROR:
                 _INDEX = VectorIndex.load()
     return _INDEX
 
@@ -732,9 +768,13 @@ def embed_document(kp_id: str, text: str, kp_name: str = "", course_id: int | No
                 for c in chunks]
     vectors, mode = embed_texts([c.content for c in enriched])
     index = get_index()
-    index.add(enriched, vectors, mode)
-    index.save()
-    return len(enriched), mode
+    # 同步检查对象身份与加载结果，防止旧请求把恢复后的完整索引覆盖成单个知识点。
+    with _INDEX_LOCK:
+        if _INDEX_LOAD_ERROR or index is not _INDEX:
+            raise ValueError("索引未完整加载或已被替换，请核对索引文件后重试")
+        kept = index.add(enriched, vectors, mode)
+        index.save()
+        return kept, mode
 
 
 def retrieve(query: str, top_k: int | None = None, threshold: float | None = None,
