@@ -82,7 +82,7 @@ class ExplanationPropertyTest {
                         var ctx = new RagExplainService.ExplanationContext(attempt, 2, 1, null);
                         for (long user : List.of(1L, 2L)) {
                             String canonical = service.canonicalContext(user, record, kp, "UNCLASSIFIED", text, answer, ctx);
-                            for (String version : List.of("v2", "v3")) {
+                            for (String version : List.of("v2", "v3", "v4")) {
                                 String key = cache.key(version, canonical);
                                 assertTrue(keys.add(key), canonical);
                                 assertTrue(key.matches("zhixue:explain:cache:" + version + ":[0-9a-f]{64}"));

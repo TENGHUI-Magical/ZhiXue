@@ -35,7 +35,7 @@ def test_prompt_never_includes_answer_text():
     assert "SECRET_ANSWER" not in user
 
 
-def test_prompt_v3_assembles_student_evidence_in_fixed_order():
+def test_prompt_v4_assembles_student_evidence_in_fixed_order():
     req = RagExplainRequest(
         kpId="KP0201", kpName="关系模型", conceptText="概念原文",
         misconception="误区一\n误区二\n误区三", textbookPage="P34",
@@ -50,12 +50,12 @@ def test_prompt_v3_assembles_student_evidence_in_fixed_order():
 
     messages = _prompt(req, [])
 
-    assert PROMPT_VERSION == "v3"
+    assert PROMPT_VERSION == "v4"
     assert messages[1]["content"] == (
         "[当前问题]\n"
         "知识点：关系模型（KP0201）\n"
         "错因标签：CONCEPT_CONFUSION\n"
-        "作答次数：第 4 次作答，其中第 3 次答错\n"
+        "作答次数：累计作答 4 次，答错 3 次\n"
         "[学生证据]\n"
         "题干：题干原文\n"
         "最近作答：学生作答原文\n"
@@ -68,7 +68,7 @@ def test_prompt_v3_assembles_student_evidence_in_fixed_order():
         "掌握度：0.250；样本数：3\n"
         "概念提示：先修概念提示\n"
         "[输出格式]\n"
-        "【错因定位】不超过 3 句，只分析这一步为什么错。\n"
+        "【错因定位】结合已提供的作答说明需要核对的步骤，不把标签当作结论。\n"
         "【完整讲解】不超过 3 段，每段不超过 120 字。\n"
         "【自查】只提出 1 个能动手验证的问题。"
     )
@@ -80,7 +80,7 @@ def test_prompt_without_answer_explicitly_forbids_fabrication():
     messages = _prompt(req, [])
 
     assert "最近作答：未提供具体作答" in messages[1]["content"]
-    assert "作答次数：第 0 次作答，其中第 0 次答错" in messages[1]["content"]
+    assert "作答次数：尚无作答记录" in messages[1]["content"]
     assert "未提供具体作答时不得虚构学生步骤" in messages[0]["content"]
 
 
@@ -104,7 +104,7 @@ def test_prompt_budget_truncates_retrieval_before_prereq_and_preserves_answer():
     assert f"[KP0201] {'索' * 400}" not in user
     assert f"概念提示：{'先' * 200}" in user
     assert f"最近作答：{'答' * 300}" in user
-    assert "作答次数：第 4 次作答，其中第 3 次答错" in user
+    assert "作答次数：累计作答 4 次，答错 3 次" in user
     assert "教材页码：P34" in user
 
 
@@ -156,3 +156,14 @@ def test_visible_concept_prefix_does_not_hide_later_hits():
     assert user.count("下界取等号时保留端点。") == 1
     assert "按行筛选。" in user
     assert "不应出现的第三段" not in user
+
+def test_unknown_cause_never_assumes_a_mistake_or_an_attempt():
+    req = RagExplainRequest(kpId="KP0302", kpName="数据定义", conceptText="数据定义包括表的定义。",
+                            questionText="怎样删除数据并保留表？", answerText="DELETE", errorType="UNCLASSIFIED",
+                            attemptCount=0, wrongCount=0)
+    system, user = [entry["content"] for entry in _prompt(req)]
+    assert "不得推断具体错因" in system
+    assert "尚无作答记录" in user
+    assert "第 0 次" not in user and "为什么错" not in user
+    assert "暂不确定" in user and "UNCLASSIFIED" not in user
+    assert "【自查】" in user

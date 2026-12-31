@@ -25,7 +25,7 @@ from app.services.compliance import compliance_check, compliance_detail
 logger = logging.getLogger(__name__)
 
 # Prompt 模板版本：随 _prompt() 结构变更递增，落 ai_generation_log.prompt_version（Git 可回溯）
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 PROMPT_TARGET_TOKENS = 3000
 PROMPT_HARD_LIMIT_TOKENS = 4000
 MAX_OUTPUT_TOKENS = 700
@@ -163,10 +163,13 @@ def _self_check(req: RagExplainRequest) -> str:
 
 def _prompt(req: RagExplainRequest, hits: list | None = None) -> list[dict]:
     system = (
-        "你是数据库原理课程的助教。只做思路点拨，不给最终答案或完整解题过程。"
-        "必须依据给定教材证据讲解，不得编造教材页码或引用。"
-        "有具体作答时才分析该作答；未提供具体作答时不得虚构学生步骤。"
+        "你是数据库助教。只点拨思路，不给最终答案或完整解题过程。"
+        "依据给定教材讲解，不得编造页码或引用。"
+        "未提供具体作答时不得虚构学生步骤。"
     )
+    uncertain = not req.errorType or req.errorType == "UNCLASSIFIED"
+    if uncertain:
+        system += "不得推断具体错因。"
     check = _self_check(req)
     if check:
         system += f"错因标签仅作线索。自查围绕这个动作提问：{check}"
@@ -176,7 +179,9 @@ def _prompt(req: RagExplainRequest, hits: list | None = None) -> list[dict]:
     # 元数据同样来自请求体，必须有上限：否则超长 kpName/kpId 会绕过 4000 硬预算直奔模型
     kp_id = _first(req.kpId, 40) or "UNKNOWN"
     kp_name = _first(req.kpName, 100) or kp_id
-    error_type = _first(req.errorType, 40) or "未提供"
+    error_type = "暂不确定" if uncertain else _first(req.errorType, 40)
+    counts = (f"累计作答 {req.attemptCount} 次，答错 {req.wrongCount} 次"
+              if req.attemptCount else "尚无作答记录")
     textbook_page = _first(req.textbookPage, 50) or "未提供"
     mistakes = [_first(item, 125) for item in _misconceptions(req.misconception, 2)]
     prereq = req.prereqWeakness if req.prereqWeakness and req.prereqWeakness.sampleCount >= 3 else None
@@ -190,7 +195,7 @@ def _prompt(req: RagExplainRequest, hits: list | None = None) -> list[dict]:
             "[当前问题]",
             f"知识点：{kp_name}（{kp_id}）",
             f"错因标签：{error_type}",
-            f"作答次数：第 {req.attemptCount} 次作答，其中第 {req.wrongCount} 次答错",
+            f"作答次数：{counts}",
             "[学生证据]",
             f"题干：{question}",
             f"最近作答：{my_answer}",
@@ -214,7 +219,8 @@ def _prompt(req: RagExplainRequest, hits: list | None = None) -> list[dict]:
             parts.extend(["[检索切片]", *retrieval])
         parts.extend([
             "[输出格式]",
-            "【错因定位】不超过 3 句，只分析这一步为什么错。",
+            "【错因定位】指出需要核对的条件，不猜测出错原因。" if uncertain or not req.myAnswer
+            else "【错因定位】结合已提供的作答说明需要核对的步骤，不把标签当作结论。",
             "【完整讲解】不超过 3 段，每段不超过 120 字。",
             "【自查】只提出 1 个能动手验证的问题。",
         ])

@@ -300,7 +300,7 @@ class IntegrationFlowTest {
     @Test
     void explainStreamsThenHitsCache() throws Exception {
         String token = login();
-        String logId = createAndConfirm(token, "ct-sse");
+        String logId = createForGeneration(token, "ct-sse", "KP0201");
 
         HttpResponse<String> first = explain(token, logId);
         String firstBody = body(first);
@@ -324,7 +324,7 @@ class IntegrationFlowTest {
     @Test
     void cacheReplayReturnsByteIdenticalContent() throws Exception {
         String token = login();
-        String logId = createAndConfirm(token, "ct-replay-bytes");
+        String logId = createForGeneration(token, "ct-replay-bytes", "KP0201");
 
         String first = body(explain(token, logId));
         assertThat(first).doesNotContain("\"cached\":true");
@@ -361,7 +361,7 @@ class IntegrationFlowTest {
     @Test
     void conceptTextChangeInvalidatesPreviousExplanationCache() throws Exception {
         String token = login();
-        String logId = createAndConfirm(token, "ct-concept-version");
+        String logId = createForGeneration(token, "ct-concept-version", "KP0201");
         String original = jdbcTemplate.queryForObject(
                 "SELECT concept_text FROM knowledge_point WHERE kp_id = 'KP0201'", String.class);
         assertThat(original).isNotBlank();
@@ -498,7 +498,7 @@ class IntegrationFlowTest {
     @Test
     void upstreamFailureFallsBackToL3() throws Exception {
         String token = login();
-        String logId = createAndConfirm(token, "ct-l3", "KPITL3");
+        String logId = createForGeneration(token, "ct-l3", "KPITL3");
 
         String body = body(explain(token, logId, "KPITL3"));
         assertThat(body).contains("\"level\":\"L3\"", "event:delta", "event:done");
@@ -517,7 +517,7 @@ class IntegrationFlowTest {
     @Test
     void l2DegradeIsRelayedAndPersisted() throws Exception {
         String token = login();
-        String logId = createAndConfirm(token, "ct-deg-l2", "KPITL2");
+        String logId = createForGeneration(token, "ct-deg-l2", "KPITL2");
 
         String sse = body(explain(token, logId, "KPITL2"));
         assertThat(sse).contains("event:degraded", "\"level\":\"L2\"", "event:delta", "event:done");
@@ -544,7 +544,7 @@ class IntegrationFlowTest {
     @Test
     void heartbeatCommentIsSentWhileUpstreamIsSilent() throws Exception {
         String token = login();
-        String logId = createAndConfirm(token, "ct-heartbeat", "KPITHB");
+        String logId = createForGeneration(token, "ct-heartbeat", "KPITHB");
 
         long begin = System.nanoTime();
         HttpResponse<InputStream> response = HTTP.send(
@@ -578,7 +578,7 @@ class IntegrationFlowTest {
     @Test
     void clientDisconnectStillWritesLog() throws Exception {
         String token = login();
-        String logId = createAndConfirm(token, "ct-disconnect", "KPITDRIP");
+        String logId = createForGeneration(token, "ct-disconnect", "KPITDRIP");
 
         HttpResponse<InputStream> response = HTTP.send(
                 explainRequest(token, logId, "KPITDRIP", 30),
@@ -613,7 +613,7 @@ class IntegrationFlowTest {
     @Test
     void firstByteTimeoutFallsBackToL3() throws Exception {
         String token = login();
-        String logId = createAndConfirm(token, "ct-stall", "KPITSTALL");
+        String logId = createForGeneration(token, "ct-stall", "KPITSTALL");
 
         long begin = System.nanoTime();
         String sse = body(explain(token, logId, "KPITSTALL"));
@@ -680,7 +680,7 @@ class IntegrationFlowTest {
     }
 
     /**
-     * 并发幂等证据：两个线程用 latch 同发，命中同一唯一键 (user, log, q)。
+     * 并发幂等证据：六个线程用 latch 同发，命中同一唯一键 (user, log, q)。
      * 断言两请求都不抛异常、都拿到同一批 recommendationId、库里每组只有 1 行；
      * 再把其中一行标记为已采用，第三次请求仍走唯一键冲突路径，验证 isAdopted 映射。
      * 重复 5 次暴露偶发不稳定；全程用 latch 同步，不用 sleep 撞时序。
@@ -692,10 +692,18 @@ class IntegrationFlowTest {
         long userId = userIdOf("it_user");
         String path = "/api/recommendations?logId=" + logId + "&courseId=1";
 
-        CountDownLatch bothReady = new CountDownLatch(2);
+        CountDownLatch bothReady = new CountDownLatch(6);
         CountDownLatch start = new CountDownLatch(1);
-        ExecutorService pool = Executors.newFixedThreadPool(2);
+        ExecutorService pool = Executors.newFixedThreadPool(6);
         try {
+            List<Future<HttpResponse<String>>> additional = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                additional.add(pool.submit(() -> {
+                    bothReady.countDown();
+                    start.await();
+                    return getJson(path, token);
+                }));
+            }
             Future<HttpResponse<String>> left = pool.submit(() -> {
                 bothReady.countDown();
                 start.await();
@@ -726,6 +734,12 @@ class IntegrationFlowTest {
             // 同一数据库行：两线程拿到的 recommendationId 完全一致
             assertThat(secondIds).isEqualTo(firstIds);
             assertThat(secondQids).isEqualTo(firstQids);
+            for (var pending : additional) {
+                var concurrent = pending.get(60, TimeUnit.SECONDS);
+                assertThat(code(concurrent)).isZero();
+                List<Integer> ids = JsonPath.read(body(concurrent), "$.data[*].recommendationId");
+                assertThat(ids).isEqualTo(firstIds);
+            }
 
             // 唯一键下落库且每个 (user, log, q) 只有 1 行
             List<String> dbQids = jdbcTemplate.queryForList(
@@ -794,7 +808,7 @@ class IntegrationFlowTest {
     @Test
     void explainLogReadableByOwnerForReview() throws Exception {
         String token = login();
-        String logId = createAndConfirm(token, "ct-review");
+        String logId = createForGeneration(token, "ct-review", "KP0201");
         String explainId = explainIdFromSse(body(explain(token, logId)));
         Long userId = jdbcTemplate.queryForObject(
                 "SELECT user_id FROM sys_user WHERE username = 'it_user'", Long.class);
@@ -1929,6 +1943,12 @@ class IntegrationFlowTest {
         assertThat((String) JsonPath.read(body(start), "$.data.clientToken")).isEqualTo("cost-tk-1");
         assertThat((String) JsonPath.read(body(start), "$.data.startedAt")).isNotBlank();
 
+        String startSet = "zhixue:practice:start:open:" + userId;
+        assertThat(redisTemplate.opsForZSet().size(startSet)).isEqualTo(1L);
+        HttpResponse<String> retryStart = postJson("/api/practices/start",
+                "{\"qId\":\"%s\",\"clientToken\":\"cost-tk-1\"}".formatted(qIds.get(0)), token);
+        assertThat(code(retryStart)).isZero();
+        assertThat(redisTemplate.opsForZSet().size(startSet)).isEqualTo(1L);
         Thread.sleep(1200);   // 让服务端耗时有 1 秒以上的可断言区间
 
         // 提交带 startToken 且谎报 costSeconds=999：服务端计时必须覆盖客户端自报
@@ -1947,7 +1967,7 @@ class IntegrationFlowTest {
         assertThat(jdbcTemplate.queryForObject(
                 "SELECT cost_seconds FROM practice_record WHERE client_token = 'cost-ct-1'",
                 Integer.class)).isEqualTo(serverCost);
-        assertThat(redisTemplate.hasKey("zhixue:practice:start:" + userId + ":cost-tk-1")).isFalse();
+        assertThat(redisTemplate.hasKey(startSet)).isFalse();
 
         // 幂等重放：返回首次耗时，不会变成第二次提交的 0/1 秒
         HttpResponse<String> replay = postJson("/api/practices", payload, token);
@@ -1956,8 +1976,10 @@ class IntegrationFlowTest {
         assertThat(number(body(replay), "$.data.costSeconds").intValue()).isEqualTo(serverCost);
 
         // 未 begin 打点：costSeconds 为 null（进步证据缺证据时诚实留空，不用客户端自报顶替）
+        String primary = jdbcTemplate.queryForObject("SELECT primary_kp_id FROM question_bank WHERE q_id = ?",
+                String.class, qIds.get(1));
         HttpResponse<String> noStart = postJson("/api/practices",
-                "{\"qId\":\"" + qIds.get(1) + "\",\"kpId\":\"KP0201\",\"isCorrect\":true,"
+                "{\"qId\":\"" + qIds.get(1) + "\",\"kpId\":\"" + primary + "\",\"isCorrect\":true,"
                         + "\"myAnswer\":\"B\",\"costSeconds\":999,\"clientToken\":\"cost-ct-2\"}", token);
         assertThat(code(noStart)).isZero();
         assertThat((Object) JsonPath.read(body(noStart), "$.data.costSeconds")).isNull();
@@ -2072,7 +2094,7 @@ class IntegrationFlowTest {
         String token = login("it_user");
         List<String> logIds = new ArrayList<>();
         for (int i = 0; i < 10; i++) {
-            logIds.add(createAndConfirm(token, "pt02-" + i));
+            logIds.add(createForGeneration(token, "pt02-" + i, "KP0201"));
         }
 
         int threads = 10;
@@ -2265,6 +2287,29 @@ class IntegrationFlowTest {
         return JsonPath.read(body(response), "$.data.token");
     }
 
+    /** 模型、缓存和超时用例必须有可核实的题库答案，避免只测到本地学习卡。 */
+    private String createForGeneration(String token, String clientToken, String kpId) throws Exception {
+        String qId = jdbcTemplate.queryForObject(
+                "SELECT q_id FROM question_bank WHERE primary_kp_id = 'KP0201' "
+                        + "AND is_active = 1 AND TRIM(answer_text) <> '' ORDER BY q_id LIMIT 1", String.class);
+        assertThat(qId).isNotBlank();
+        return createAndConfirmWithQid(token, clientToken, kpId, qId, "");
+    }
+
+    @Test
+    void unlinkedQuestionWithUncertainCauseUsesLocalCardWithoutModel() throws Exception {
+        String token = login();
+        String logId = createRecord(token, "unlinked", "KP0201");
+        String payload = "{\"kpId\":\"KP0201\",\"errorType\":\"UNCLASSIFIED\"}";
+        var confirmed = confirmPayload(token, logId, payload);
+        assertThat(code(confirmed)).isZero();
+        var sse = body(postJson("/api/diagnosis/explain",
+                "{\"logId\":\"" + logId + "\",\"kpId\":\"KP0201\",\"errorType\":\"UNCLASSIFIED\","
+                        + "\"questionText\":\"求闭包\"}", token));
+        assertThat(sse).contains("event:degraded", "缺少标准答案", "learningCard", "event:done");
+        assertThat(AI_CALLS.get()).isZero();
+    }
+
     private String createAndConfirm(String token, String clientToken) throws Exception {
         return createAndConfirm(token, clientToken, "KP0201");
     }
@@ -2295,6 +2340,10 @@ class IntegrationFlowTest {
     private HttpResponse<String> confirm(String token, String logId, String kpId) throws Exception {
         String payload = "{\"kpId\":\"%s\",\"errorType\":\"CONCEPT_CONFUSION\",\"correctedText\":\"求闭包\"}"
                 .formatted(kpId);
+        return confirmPayload(token, logId, payload);
+    }
+
+    private HttpResponse<String> confirmPayload(String token, String logId, String payload) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(uri("/api/error/records/" + logId + "/confirm"))
                 .header("Content-Type", "application/json")
                 .header("satoken", token)
@@ -2473,7 +2522,7 @@ class IntegrationFlowTest {
                 write(output, "event: degraded\ndata: {\"level\":\"L2\",\"reason\":\"L1 调用失败\"}\n\n");
                 write(output, "event: chunk\ndata: {\"content\":\"GLM 兜底讲解。\"}\n\n");
                 write(output, "event: done\ndata: {\"degraded\":true,\"blocked\":false,"
-                        + "\"modelUsed\":\"glm-4-flash\",\"promptVersion\":\"v3\","
+                        + "\"modelUsed\":\"glm-4-flash\",\"promptVersion\":\"v4\","
                         + "\"tokens\":8,\"promptTokens\":4}\n\n");
                 return;
             }
@@ -2487,7 +2536,7 @@ class IntegrationFlowTest {
                 write(output, "event: chunk\ndata: {\"content\":\"心跳场景第三段。\"}\n\n");
                 pause(6_000);
                 write(output, "event: done\ndata: {\"degraded\":false,\"blocked\":false,"
-                        + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v3\"}\n\n");
+                        + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v4\"}\n\n");
                 return;
             }
             if (requestBody.contains("\"kpId\":\"KPITSTALL\"")) {
@@ -2504,7 +2553,7 @@ class IntegrationFlowTest {
                     : requestBody.contains("\"myAnswer\":\"B\"") ? "作答B讲解。" : "第一段讲解。";
             write(output, "event: chunk\ndata: {\"content\":\"" + chunk + "\"}\n\n");
             write(output, "event: done\ndata: {\"degraded\":false,\"blocked\":false,"
-                    + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v3\",\"tokens\":10,\"promptTokens\":5}\n\n");
+                    + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v4\",\"tokens\":10,\"promptTokens\":5}\n\n");
         } catch (IOException ignored) {
             // 客户端主动断开（IT-SSE-02）：桩侧写失败属预期，不是服务异常
         }

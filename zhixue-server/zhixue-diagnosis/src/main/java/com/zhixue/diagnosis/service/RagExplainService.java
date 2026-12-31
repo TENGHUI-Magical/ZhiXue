@@ -90,7 +90,7 @@ public class RagExplainService {
     private static final String MODEL_UNKNOWN = "unknown";
 
     /** Prompt 模板版本：必须与 zhixue-ai/app/services/rag_service.py 的 PROMPT_VERSION 一致（单测校验）。 */
-    static final String PROMPT_VERSION = "v3";
+    static final String PROMPT_VERSION = "v4";
     private static final int PREREQ_MIN_SAMPLES = 3;
     private static final Pattern SECTION_PATTERN = Pattern.compile(
             "\\A\\s*【错因定位】\\s*(.*?)\\s*【完整讲解】\\s*(.*?)\\s*【自查】\\s*(.*?)\\s*\\z",
@@ -111,10 +111,9 @@ public class RagExplainService {
     private static final MediaType TEXT_PLAIN_UTF8 =
             MediaType.parseMediaType("text/plain;charset=UTF-8");
 
-    /** 契约 ExplainRequest.errorType 的五个英文枚举 */
     private static final Set<String> ERROR_TYPES = Set.of(
             "CONCEPT_CONFUSION", "METHOD_MISSING", "STEP_OMISSION",
-            "CALCULATION_ERROR", "BOUNDARY_ERROR");
+            "CALCULATION_ERROR", "BOUNDARY_ERROR", "UNCLASSIFIED");
 
     private static final DateTimeFormatter ID_FORMAT = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
 
@@ -286,7 +285,7 @@ public class RagExplainService {
         }
         if (!ERROR_TYPES.contains(errorType)) {
             sendError(emitter, ErrorCode.PARAM_ERROR.getCode(),
-                    "errorType 必须为契约五类错因之一", false);
+                    "errorType 必须为约定错因或 UNCLASSIFIED", false);
             emitter.complete();
             return emitter;
         }
@@ -313,8 +312,6 @@ public class RagExplainService {
         }
 
         String answerText = resolveAnswerText(record);
-
-        // 同一份规范化上下文同时用于缓存键和上游 prompt；任一学生证据变化都会换键。
         String cacheText = resolveCacheText(record, request);
         // 有题干却没有可校验的标准答案时，只发课程学习卡，不发模型请求或复用生成缓存。
         if (cacheText != null && !cacheText.isBlank() && (answerText == null || answerText.isBlank())) {
@@ -337,7 +334,10 @@ public class RagExplainService {
         String cacheKey = explainCacheService.key(PROMPT_VERSION, canonicalContext);
         if (!Boolean.TRUE.equals(request.getForceRefresh())) {
             ExplainCacheService.Cached cached = explainCacheService.get(cacheKey);
-            if (cached != null && cached.content() != null && !cached.content().isBlank()) {
+            if (cached != null && cached.content() != null && !cached.content().isBlank()
+                    && aiGenerationLogMapper.selectReviewedByUserAndLogIds(userId, List.of(record.getLogId()))
+                    .stream().noneMatch(row -> "RETURN".equals(row.getReviewResult())
+                            && cached.content().equals(row.getContentText()))) {
                 sendMeta(emitter, explainId, traceId, "cache");
                 if (cached.sources() != null) {
                     for (ExplainCacheService.Source source : cached.sources()) {
@@ -423,12 +423,14 @@ public class RagExplainService {
                 })
                 .timeout(Duration.ofSeconds(aiClientProperties.timeoutSeconds()));
 
+        Set<String> emittedSources = new java.util.HashSet<>();
+        emittedSources.add(kp.getKpId());
         Disposable subscription = stream.subscribe(
                 event -> {
                     String name = event.event() == null ? "message" : event.event();
                     switch (name) {
                         case "meta" -> {
-                            // 上游 meta 携带检索增强来源；转成契约 source 事件，前端按 kpId 去重
+                            // 保留课程库中的主来源与页码，上游只补充未发送的知识点。
                             Map<String, Object> meta = readMap(event.data());
                             // 上游 meta 的 model 是服务间内部字段（不下发前端），用于流中断时保留真实模型名
                             String model = meta.get("model") == null ? null : String.valueOf(meta.get("model"));
@@ -443,7 +445,7 @@ public class RagExplainService {
                                     }
                                     Object kpIdValue = source.get("kpId");
                                     String sourceKpId = kpIdValue == null ? null : String.valueOf(kpIdValue);
-                                    if (sourceKpId == null || sourceKpId.isBlank()) {
+                                    if (sourceKpId == null || sourceKpId.isBlank() || !emittedSources.add(sourceKpId)) {
                                         continue;
                                     }
                                     Map<String, Object> out = new LinkedHashMap<>();
@@ -521,7 +523,7 @@ public class RagExplainService {
                 },
                 error -> {
                     log.warn("AI 讲解上游失败，按已产出内容标记降级：{}", error.toString());
-                    fallback(emitter, kp, request, explainId, start, chunkReceived,
+                    fallback(emitter, kp, errorType, cacheText, explainId, start, chunkReceived,
                             characters, cleanup, content, modelUsed, degraded, degradeLevel,
                             degradedEventSent);
                 },
@@ -536,7 +538,7 @@ public class RagExplainService {
                     if (streamBroken && content.length() == 0) {
                         // 零产出等价于上游不可用：走同一兜底（由 classifyDegrade 判为 L3）
                         log.warn("AI 讲解上游提前结束且无正文，切本地模板");
-                        fallback(emitter, kp, request, explainId, start, chunkReceived,
+                        fallback(emitter, kp, errorType, cacheText, explainId, start, chunkReceived,
                                 characters, cleanup, content, modelUsed, degraded, degradeLevel,
                                 degradedEventSent);
                         return;
@@ -567,7 +569,7 @@ public class RagExplainService {
      * 上游不可用时由 Java 兜底：远程零产出才用本地模板；已有部分正文则只标记部分产出（L2）。
      * 级别与 model 统一由 {@link #classifyDegrade} 判定，禁止在这里另写 if 分支。
      */
-    private void fallback(SseEmitter emitter, KnowledgePoint kp, ExplainRequest request,
+    private void fallback(SseEmitter emitter, KnowledgePoint kp, String errorType, String questionText,
                           String explainId, long start, AtomicBoolean chunkReceived,
                           AtomicInteger characters, Consumer<Boolean> cleanup, StringBuffer content,
                           AtomicReference<String> modelUsed, AtomicBoolean degraded,
@@ -590,7 +592,7 @@ public class RagExplainService {
                             remoteContent ? "上游流中断，已返回部分内容" : "AI 服务不可用，已切换本地学习卡"));
                 }
                 if (!remoteContent) {
-                    for (String part : localTemplate(kp, request)) {
+                    for (String part : List.of(LearningCard.render(kp, errorType, questionText))) {
                         characters.addAndGet(part.length());
                         content.append(part);
                         send(emitter, "delta", Map.of("text", part));
@@ -852,12 +854,12 @@ public class RagExplainService {
                 weakest.mastery(), agg.getEvents(), prereq.getConceptText());
     }
 
-    /** 固定字段顺序序列化，避免缓存键受 Map 遍历顺序影响。 */
     String canonicalContext(long userId, StudentErrorRecord record, KnowledgePoint kp,
                             String errorType, String questionText, String answerText,
                             ExplanationContext context) {
         Map<String, Object> canonical = new LinkedHashMap<>();
         canonical.put("userId", userId);
+        canonical.put("logId", record.getLogId());
         canonical.put("courseId", kp.getCourseId() == null ? 1L : kp.getCourseId());
         canonical.put("kpId", kp.getKpId());
         canonical.put("kpName", kp.getName());
