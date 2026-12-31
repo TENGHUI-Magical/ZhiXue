@@ -96,6 +96,7 @@ def test_ocr_trace_id_header_is_echoed_in_logs(client, caplog) -> None:
     assert resp.status_code == 422
     assert resp.json()["detail"] == "OCR 识别失败，请重试或更换图片"
     assert "traceId=t-ocr-123" in caplog.text
+    assert "x.png" not in caplog.text and "fileName=" not in caplog.text
 
 
 def test_ocr_without_trace_id_header_still_works(client) -> None:

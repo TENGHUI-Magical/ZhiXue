@@ -1,4 +1,6 @@
 """zhixue-ai 配置中心：环境变量读取（部署方案 4 节）。密钥严禁硬编码。"""
+from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,6 +40,13 @@ class Settings(BaseSettings):
     # 契约 §4：图片上限 5MB、压缩长边 1600（05 §0：参数集中配置，禁止散落硬编码）
     ocr_max_image_bytes: int = 5 * 1024 * 1024
     ocr_max_side: int = 1600
+    # 并行请求共享 CPU，避免单次局部复读占用所有核心。
+    ocr_intra_op_threads: int = 2
+    # 仅在本地 PP-OCRv6 权重完整时使用以下检测参数。
+    ocr_model_dir: Path = Path(__file__).resolve().parents[1] / "data" / "ocr"
+    ocr_det_max_side: int = 960
+    ocr_det_box_thresh: float = 0.35
+    ocr_det_unclip_ratio: float = 1.52
 
     # 内部服务鉴权（P0 修复）：Java 调用 Python 三路由时必须携带 X-Internal-Token
     # 为空时拒绝所有请求（fail-closed），生产环境必须配置
