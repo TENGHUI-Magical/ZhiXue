@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Iterable
 
 from app.config import settings
+from app.services.retrieval_query import retrieval_query
 
 logger = logging.getLogger(__name__)
 
@@ -546,6 +547,7 @@ class VectorIndex:
             course_array = self._course_array
         if not _clean(query):
             return []
+        query = retrieval_query(query)
         # 查询与建库必须使用同一种编码。安装 BGE 后，已有词法索引仍按原方式查询。
         if mode == "hash-bigram":
             qv = _hash_vector(_clean(query))

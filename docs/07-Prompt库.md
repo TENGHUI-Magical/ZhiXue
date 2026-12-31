@@ -1,10 +1,12 @@
 # 07 · Prompt 库
 
-> 当前版本：`v4`（`rag_service.PROMPT_VERSION`）。每次改 Prompt 必须递增版本并写入 `ai_generation_log.prompt_version`；Java `RagExplainService.PROMPT_VERSION` 必须同步，`PromptVersionConsistencyTest` 会在两侧不一致时失败。
+> 当前版本：`v10`（`rag_service.PROMPT_VERSION`）。每次改 Prompt 必须递增版本并写入 `ai_generation_log.prompt_version`；Java `RagExplainService.PROMPT_VERSION` 必须同步，`PromptVersionConsistencyTest` 会在两侧不一致时失败。
 
-## 1. 讲解 Prompt（L1/L2 共用，v4）
+## 1. 讲解 Prompt（L1/L2 共用，v10）
 
-错因暂不确定时只提示核对条件，不推断学生的具体错误。区分无作答和已有作答，展示累计次数与错题次数。Java 与 Python 同步使用 v4。
+错因暂不确定时只提示核对条件，不推断学生的具体错误。区分无作答和已有作答，展示累计次数与错题次数。Java 与 Python 同步使用 v10。
+
+当有题干和课程概念，且错因明确选为“暂不确定”或提供了作答时，服务从课程材料中选取与任务相关的原句，结合可执行的核对动作生成讲解。模型只生成一个自查问题。问题须与题目或知识点有共同术语并通过格式、答案和页码检查。完整收取并过滤后才发正文，首段延迟包含生成时间。无合格问题时沿用重试与降级流程，学习卡单独计数。其余输入沿用分段流式点拨。上述规则无法替代课程内容复核。
 
 > 单一事实源：逐字文本在 `zhixue-ai/app/services/rag_service.py` 的 `_prompt()`；本节只记录结构与约束，避免复制后漂移。
 
@@ -15,12 +17,14 @@
 
 ## 2. 约束
 
-- 只用 `conceptText/misconception/textbookPage` 中的事实；没有就承认“资料不足”。
+- 事实依据来自课程概念及对应的检索材料。常见误区表示需核对的说法，不能作为正确结论。多项误区按换行或单个竖线分隔。连续两个竖线保留为 SQL 运算符。
 - 不输出完整作业答案；不编造引用；不生成“实验表明”等结论。
 - 引用格式：`《数据库系统概论（第6版）》Pxx`；`sources` 由 Java/Python 结构化下发，不靠模型自由生成。
 - 低温度 `0.3`；缓存键 `zhixue:explain:cache:{PROMPT_VERSION}:{sha256(canonicalContext)}`，TTL 7 天。`canonicalContext` 的字段与顺序以 `RagExplainService#canonicalContext` 为准（含 userId/logId/courseId/kpId/kpName/qId/errorType/题干/概念/误区/页码/标准答案/最近作答/作答次数/先修弱项）；任一字段变化旧缓存自动失效。
 
 ## 3. 版本与评估
+
+v10 只在学生确认的题干与题库原文一致时补齐选项。选项仅保留编号和文本，不读取选项中的解析。题干与全部选项超过模型输入限制时保留原题干。常见误区作为待辨别的说法。正文避免给出选择题结论，页码由课程资料提供。多选结论按选项集合核验，完整讲解仍需独立抽评。
 
 | 版本 | 变更 | 评估 |
 | --- | --- | --- |

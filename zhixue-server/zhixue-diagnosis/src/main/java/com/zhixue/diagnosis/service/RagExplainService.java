@@ -90,7 +90,7 @@ public class RagExplainService {
     private static final String MODEL_UNKNOWN = "unknown";
 
     /** Prompt 模板版本：必须与 zhixue-ai/app/services/rag_service.py 的 PROMPT_VERSION 一致（单测校验）。 */
-    static final String PROMPT_VERSION = "v4";
+    static final String PROMPT_VERSION = "v10";
     private static final int PREREQ_MIN_SAMPLES = 3;
     private static final Pattern SECTION_PATTERN = Pattern.compile(
             "\\A\\s*【错因定位】\\s*(.*?)\\s*【完整讲解】\\s*(.*?)\\s*【自查】\\s*(.*?)\\s*\\z",
@@ -311,8 +311,8 @@ public class RagExplainService {
             return emitter;
         }
 
-        String answerText = resolveAnswerText(record);
-        String cacheText = resolveCacheText(record, request);
+        var question = ExplanationQuestion.of(resolveBankQuestion(record), resolveCacheText(record, request), objectMapper);
+        String answerText = question.answer(), cacheText = question.text();
         // 有题干却没有可校验的标准答案时，只发课程学习卡，不发模型请求或复用生成缓存。
         if (cacheText != null && !cacheText.isBlank() && (answerText == null || answerText.isBlank())) {
             String card = LearningCard.render(kp, errorType, cacheText);
@@ -770,14 +770,13 @@ public class RagExplainService {
         send(emitter, "error", error);
     }
 
-    /** 仅把答案用于 AI 输出泄露校验；无 qId 或题目失效时不阻断既有讲解。 */
-    private String resolveAnswerText(StudentErrorRecord record) {
+    /** 题目与答案只读取一次。无关联题或题目失效时保留本地学习卡。 */
+    private QuestionBank resolveBankQuestion(StudentErrorRecord record) {
         if (record.getQId() == null || record.getQId().isBlank()) {
             return null;
         }
         try {
-            QuestionBank question = questionBankService.getById(record.getQId());
-            return question == null ? null : question.getAnswerText();
+            return questionBankService.getById(record.getQId());
         } catch (BizException exc) {
             log.warn("题目答案不可用，有题干时仅提供本地学习卡 logId={} qId={}", record.getLogId(), record.getQId());
             return null;

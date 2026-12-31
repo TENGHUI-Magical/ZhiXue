@@ -35,7 +35,7 @@ def test_prompt_never_includes_answer_text():
     assert "SECRET_ANSWER" not in user
 
 
-def test_prompt_v4_assembles_student_evidence_in_fixed_order():
+def test_prompt_v10_assembles_student_evidence_in_fixed_order():
     req = RagExplainRequest(
         kpId="KP0201", kpName="关系模型", conceptText="概念原文",
         misconception="误区一\n误区二\n误区三", textbookPage="P34",
@@ -50,7 +50,7 @@ def test_prompt_v4_assembles_student_evidence_in_fixed_order():
 
     messages = _prompt(req, [])
 
-    assert PROMPT_VERSION == "v4"
+    assert PROMPT_VERSION == "v10"
     assert messages[1]["content"] == (
         "[当前问题]\n"
         "知识点：关系模型（KP0201）\n"
@@ -68,9 +68,8 @@ def test_prompt_v4_assembles_student_evidence_in_fixed_order():
         "掌握度：0.250；样本数：3\n"
         "概念提示：先修概念提示\n"
         "[输出格式]\n"
-        "【错因定位】结合已提供的作答说明需要核对的步骤，不把标签当作结论。\n"
-        "【完整讲解】不超过 3 段，每段不超过 120 字。\n"
-        "【自查】只提出 1 个能动手验证的问题。"
+        "只写一个含题干术语的中文自查问题，要求用具体例子核对一个条件。"
+        "学生的作答可能错误。禁止复述题干、误区、结论或代码。以问号结束。【自查】"
     )
 
 

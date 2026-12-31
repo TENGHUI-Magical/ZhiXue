@@ -19,13 +19,14 @@ import httpx
 from fastapi.concurrency import run_in_threadpool
 
 from app.config import settings
+from app.services import evidence_hint
 from app.schemas import RagExplainRequest
 from app.services.compliance import compliance_check, compliance_detail
 
 logger = logging.getLogger(__name__)
 
 # Prompt 模板版本：随 _prompt() 结构变更递增，落 ai_generation_log.prompt_version（Git 可回溯）
-PROMPT_VERSION = "v4"
+PROMPT_VERSION = "v10"
 PROMPT_TARGET_TOKENS = 3000
 PROMPT_HARD_LIMIT_TOKENS = 4000
 MAX_OUTPUT_TOKENS = 700
@@ -112,7 +113,7 @@ def _first(text: str | None, limit: int) -> str:
 
 def _misconceptions(text: str | None, limit: int) -> list[str]:
     """同时兼容真实换行与种子数据中的字面 \\n，最多返回指定条数。"""
-    items = re.split(r"(?:\r?\n|\\n)", text or "")
+    items = re.split(r"(?:\r?\n|\\n|(?<!\|)\|(?!\|))", text or "")
     return [item.strip() for item in items if item.strip()][:limit]
 
 
@@ -156,6 +157,11 @@ def _self_check(req: RagExplainRequest) -> str:
         return "用两条记录手算一遍中间结果，核对单位和计数。"
     if req.errorType == "METHOD_MISSING":
         return "先写出输入和预期结果，再选能完成这一步的运算。"
+    if req.errorType == "UNCLASSIFIED" or (req.myAnswer or "").strip():
+        from app.services.evidence_hint import check_action
+        action = check_action(req.questionText or "")
+        if action:
+            return action
     if re.search(r"\b(?:HAVING|GROUP\s+BY)\b|分组", req.questionText or "", re.I | re.ASCII):
         return "用两组记录分别检查条件作用于单条记录还是整组结果。"
     return ""
@@ -166,6 +172,7 @@ def _prompt(req: RagExplainRequest, hits: list | None = None) -> list[dict]:
         "你是数据库助教。只点拨思路，不给最终答案或完整解题过程。"
         "依据给定教材讲解，不得编造页码或引用。"
         "未提供具体作答时不得虚构学生步骤。"
+        "误区不是事实。不写选项字母或完整SQL。"
     )
     uncertain = not req.errorType or req.errorType == "UNCLASSIFIED"
     if uncertain:
@@ -183,7 +190,7 @@ def _prompt(req: RagExplainRequest, hits: list | None = None) -> list[dict]:
     counts = (f"累计作答 {req.attemptCount} 次，答错 {req.wrongCount} 次"
               if req.attemptCount else "尚无作答记录")
     textbook_page = _first(req.textbookPage, 50) or "未提供"
-    mistakes = [_first(item, 125) for item in _misconceptions(req.misconception, 2)]
+    mistakes = [] if uncertain else [_first(item, 125) for item in _misconceptions(req.misconception, 2)]
     prereq = req.prereqWeakness if req.prereqWeakness and req.prereqWeakness.sampleCount >= 3 else None
     prereq_concept = _first(prereq.conceptText, 200) if prereq else ""
     prereq_kp = (f"{_first(prereq.kpName, 100) or _first(prereq.kpId, 40)}"
@@ -217,6 +224,11 @@ def _prompt(req: RagExplainRequest, hits: list | None = None) -> list[dict]:
                 parts.append(f"概念提示：{prereq_concept}")
         if retrieval:
             parts.extend(["[检索切片]", *retrieval])
+        if evidence_hint.guided(req):
+            parts.extend(["[输出格式]", "只写一个含题干术语的中文自查问题，要求用具体例子核对一个条件。"
+                          "学生的作答可能错误。禁止复述题干、误区、结论或代码。以问号结束。"
+                          "【自查】"])
+            return [{"role": "system", "content": system}, {"role": "user", "content": "\n".join(parts)}]
         parts.extend([
             "[输出格式]",
             "【错因定位】指出需要核对的条件，不猜测出错原因。" if uncertain or not req.myAnswer
@@ -345,22 +357,23 @@ async def _buffered(stream: AsyncIterator[str], size: int = 12) -> AsyncIterator
 
 
 _PAGE_RE = re.compile(
-    r"(?<![A-Za-z0-9])P\s*(\d+)(?:\s*[—–-]\s*(\d+))?"
-    r"|第\s*(\d+)(?:\s*[—–-]\s*(\d+))?\s*页",
+    r"(?<![A-Za-z0-9_])P\s*(\d+)(?:\s*[—–至到~-]\s*P?\s*(\d+))?"
+    r"|第\s*(\d+)(?:\s*[—–至到~-]\s*(\d+))?\s*页",
     re.IGNORECASE,
 )
 _SENTENCE_END_RE = re.compile(r"[。！？!?；;\n]")
 _OPTION_LEAK_RE = re.compile(
-    r"(?:正确答案|正确选项|答案|应选|选)\s*(?:是|为|选|：|:)?\s*([A-D])(?:\s*项)?(?![A-Za-z])",
+    r"(?:正确答案|正确选项|答案|应选|选)\s*(?:是|为|选|：|:)?\s*"
+    r"([A-H](?:\s*[,，、和及与+]*\s*[A-H]){0,7})(?:\s*项)?(?![A-Za-z])",
     re.IGNORECASE,
 )
-_OPTION_ANSWER_RE = re.compile(r"^\s*([A-D])(?:\s*项)?\s*$", re.IGNORECASE)
+_OPTION_ANSWER_RE = re.compile(r"^\s*([A-H](?:[\s,，、]*[A-H]){0,7})(?:\s*项)?\s*$", re.IGNORECASE)
 _NEGATION_BEFORE_RE = re.compile(r"(?:不能|不应|不|别|排除)\s*$")
 
 
 def _page_bounds(match: re.Match) -> tuple[int, int]:
-    start = int(match.group(1) or match.group(3))
-    end = int(match.group(2) or match.group(4) or start)
+    start = int((match.group(1) or match.group(3))[:6])
+    end = int((match.group(2) or match.group(4) or str(start))[:6])
     return min(start, end), max(start, end)
 
 
@@ -368,7 +381,8 @@ def _pages(text: str) -> set[int]:
     allowed: set[int] = set()
     for match in _PAGE_RE.finditer(text or ""):
         start, end = _page_bounds(match)
-        allowed.update(range(start, end + 1))
+        if 0 < start <= end <= 9999:
+            allowed.update(range(start, end + 1))
     return allowed
 
 
@@ -377,10 +391,13 @@ def sanitize_page_citations(text: str, textbook_page: str | None) -> str:
     allowed = _pages(textbook_page or "")
 
     def replace(match: re.Match) -> str:
-        start, end = _page_bounds(match)
-        if set(range(start, end + 1)) <= allowed:
-            return match.group(0)
         prefix = match.string[:match.start()]
+        if (match.group(1) and not match.group(2) and
+                re.search(r"(?:表|零件|工程|项目|供应商|编号|代码|进程|事务|属性|关系|字段|FROM|JOIN)\s*$", prefix, re.I)):
+            return match.group(0)
+        start, end = _page_bounds(match)
+        if end - start < len(allowed) and all(p in allowed for p in range(start, end + 1)):
+            return match.group(0)
         return "相关章节" if prefix.endswith(("教材", "》")) else "教材相关章节"
 
     return _PAGE_RE.sub(replace, text or "")
@@ -401,11 +418,12 @@ def is_answer_leak(sentence: str, answer_text: str | None) -> bool:
         return False
     option = _OPTION_ANSWER_RE.match(answer)
     if option:
-        expected = option.group(1).upper()
-        for match in _OPTION_LEAK_RE.finditer(sentence):
-            if match.group(1).upper() != expected:
+        expected = set(re.findall("[A-H]", option.group(1).upper()))
+        plain = sentence.replace("**", "").replace("__", "").replace(chr(96), "")
+        for match in _OPTION_LEAK_RE.finditer(plain):
+            if set(re.findall("[A-H]", match.group(1).upper())) != expected:
                 continue
-            if _NEGATION_BEFORE_RE.search(sentence[:match.start()]):
+            if _NEGATION_BEFORE_RE.search(plain[:match.start()]):
                 continue
             return True
         return False
@@ -462,10 +480,39 @@ async def _guard_pages(stream: AsyncIterator[str], textbook_page: str | None,
             logger.warning("检测到答案泄露句 traceId=%s，已删除该句", trace_id or "-")
 
 
+async def _explanation(stream: AsyncIterator[str], req: RagExplainRequest, trace_id: str) -> AsyncIterator[str]:
+    if not evidence_hint.guided(req):
+        async for part in _guard_pages(_buffered(stream), req.textbookPage, req.answerText, trace_id):
+            yield part
+        return
+    # 只从上游取一个自查问题，知识点解释直接取自课程资料。
+    text = ""
+    async for part in stream:
+        if len(text) < MAX_GUARD_BUFFER:
+            text += part[:MAX_GUARD_BUFFER-len(text)]
+    question = evidence_hint.question_from(text, req)
+    if question:
+        full = evidence_hint.render(req, question)
+        if not is_answer_leak(full, req.answerText) and not evidence_hint.contains_solution(req, full):
+            yield sanitize_page_citations(full, req.textbookPage)
+
+
 def _template_chunks(req: RagExplainRequest) -> list[str]:
     """L3 学习卡：只给知识点定位、页码、最多三条误区与练习入口。"""
-    name = _first(req.kpName, 100) or _first(req.kpId, 40)
+    name = _first(evidence_hint.label_for(req), 100)
     page = _first(req.textbookPage, 50) or "页码待确认"
+    if evidence_hint.guided(req):
+        # 学生没有确认的误区不作为断言展示。上游未提供可用问题时仍给出核对动作。
+        fact = evidence_hint.evidence(req)
+        check = _self_check(req) or "找出题目中的一个条件，用一条满足条件和一条不满足条件的记录分别验证。"
+        parts = ["【学习卡】", f"【知识点】{name}；教材{page}"]
+        if fact and not is_answer_leak(fact, req.answerText):
+            parts.append("【课程材料】" + fact)
+        parts.append("【练习提示】" + check)
+        card = "\n".join(parts)
+        if is_answer_leak(card, req.answerText) or evidence_hint.contains_solution(req, card):
+            return [f"【学习卡】\n【知识点】{req.kpId[:40]}；教材{page}\n【练习提示】请对照教材逐项核对题中条件。"]
+        return [card]
     mistakes = [_first(item, 90) for item in _misconceptions(req.misconception, 3)]
     parts = ["【学习卡】", f"【知识点】{name}；教材{page}", "【常见误区】"]
     if mistakes:
@@ -541,11 +588,10 @@ async def stream_explain(req: RagExplainRequest) -> AsyncIterator[str]:
         delivered = False
         for attempt in (1, 2):
             try:
-                async for delta in _guard_pages(_buffered(_stream_openai(
+                async for delta in _explanation(_stream_openai(
                         f"{settings.deepseek_base_url.rstrip('/')}/chat/completions",
                         settings.deepseek_api_key, settings.llm_model_main, messages,
-                        usage, include_usage=True)), req.textbookPage, req.answerText,
-                        trace_id):
+                        usage, include_usage=True), req, trace_id):
                     delivered = True
                     yield _sse("chunk", {"content": delta})
                 if delivered:
@@ -574,10 +620,9 @@ async def stream_explain(req: RagExplainRequest) -> AsyncIterator[str]:
     if settings.glm_api_key:
         delivered = False
         try:
-            async for delta in _guard_pages(_buffered(_stream_openai(
+            async for delta in _explanation(_stream_openai(
                     f"{settings.glm_base_url.rstrip('/')}/chat/completions",
-                    settings.glm_api_key, settings.llm_model_fallback, messages, usage)),
-                    req.textbookPage, req.answerText, trace_id):
+                    settings.glm_api_key, settings.llm_model_fallback, messages, usage), req, trace_id):
                 if not delivered:
                     # P1-5：确认 L2 至少产出一个 chunk 之后才宣告降级；
                     # L2 零产出失败时不再留下孤立 degraded L2，杜绝 L2+L3 双降级事件

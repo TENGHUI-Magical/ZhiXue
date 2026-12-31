@@ -146,7 +146,7 @@ class RagExplainServiceTest {
     @Test
     void cacheHitReplaysFullContentWithoutCallingUpstream() throws Exception {
         stubRecordAndKp("关系模型的核心概念");
-        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v4"), anyString())).thenReturn("k1");
+        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v10"), anyString())).thenReturn("k1");
         when(explainCacheService.get("k1")).thenReturn(new ExplainCacheService.Cached(
                 "缓存中的完整讲解", "deepseek-chat", "v1",
                 List.of(new ExplainCacheService.Source("KP0201", "P34", "关系模型")),
@@ -176,7 +176,7 @@ class RagExplainServiceTest {
     @Test
     void cacheHitSanitizesPagesOutsideKnowledgePointWhitelist() throws Exception {
         stubRecordAndKp("关系模型的核心概念");
-        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v4"), anyString())).thenReturn("k1");
+        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v10"), anyString())).thenReturn("k1");
         when(explainCacheService.get("k1")).thenReturn(new ExplainCacheService.Cached(
                 "参见教材P999，合法 P34。", "deepseek-chat", "v1",
                 List.of(new ExplainCacheService.Source("KP0201", "P34", "关系模型")),
@@ -200,7 +200,7 @@ class RagExplainServiceTest {
     @Test
     void forceRefreshSkipsCacheRead() throws Exception {
         stubRecordAndKp("关系模型的核心概念");
-        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v4"), anyString())).thenReturn("k1");
+        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v10"), anyString())).thenReturn("k1");
 
         String body = BODY.replace("\"questionText\"", "\"forceRefresh\":true,\"questionText\"");
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -395,6 +395,34 @@ class RagExplainServiceTest {
         agg.setSeveritySum(severitySum);
         agg.setErrorCount(1);
         return agg;
+    }
+
+    @Test
+    void cacheInputRestoresOnlyBankOptionLabelsAndTextForMatchedStem() throws Exception {
+        stubRecordAndKp("概念材料");
+        QuestionBank question = questionBankService.getById("Q_0201");
+        question.setQuestionText("下列何者正确？");
+        question.setOptionsJson("""
+                [{"key":"A","text":"外模式","analysis":"不可传入的解析"},
+                 {"key":"B","text":"内模式","correct":true}]
+                """);
+        errorRecordService.getConfirmed("EL_1").setCorrectedText("下列何者正确？");
+        when(explainCacheService.key(anyString(), anyString())).thenReturn("matched");
+        when(explainCacheService.get("matched")).thenReturn(new ExplainCacheService.Cached(
+                "缓存内容", "test", RagExplainService.PROMPT_VERSION, List.of(), "2026-10-26T12:00:00"));
+        runExplain(mockMvc);
+        var value = ArgumentCaptor.forClass(String.class);
+        verify(explainCacheService).key(anyString(), value.capture());
+        assertThat(value.getValue()).contains("A. 外模式", "B. 内模式")
+                .doesNotContain("不可传入的解析", "correct\"");
+    }
+
+    @Test
+    void cardUnderstandsBothSeedSeparatorsAndDistinguishesSqlConcatenation() {
+        assertThat(LearningCard.mistakes("把 || 当成加法|漏掉等号|漏判空值|第四项"))
+                .containsExactly("把 || 当成加法", "漏掉等号", "漏判空值");
+        assertThat(LearningCard.selfCheck("UNCLASSIFIED", "SELECT 省略 DISTINCT 的行为"))
+                .contains("重复");
     }
 
     @Test
@@ -659,7 +687,7 @@ class RagExplainServiceTest {
             TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
             shanghaiNow = LocalDateTime.now(ZoneId.of("Asia/Shanghai"));
             saveCache.invoke(service, "k1", kp, new StringBuffer("正文"),
-                    new AtomicReference<>("deepseek-chat"), new AtomicReference<>("v4"),
+                    new AtomicReference<>("deepseek-chat"), new AtomicReference<>(RagExplainService.PROMPT_VERSION),
                     new AtomicBoolean(false), new AtomicBoolean(false));
         } finally {
             TimeZone.setDefault(original);
