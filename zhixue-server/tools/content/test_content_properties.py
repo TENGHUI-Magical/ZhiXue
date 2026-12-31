@@ -2,6 +2,7 @@
 import json
 from itertools import permutations, product
 
+from csv_to_sql import Q_HEADER, read_csv, sql_str
 from test_validate_content_rules import ChapterRuleTestBase, vc
 
 
@@ -15,6 +16,18 @@ class ContentProperties(ChapterRuleTestBase):
         }, {"qtype": "综合"}])
         vc.load_questions(path, {"KP8001"}, strict=True)
         return list(vc.errors)
+
+    def test_multiline_answers_keep_the_same_sql_across_line_endings(self):
+        # CSV 字段中的换行不能在 Windows 写入 SQL 时重复转义。保留空行、缩进和引号。
+        for parts in (["SELECT name", "  FROM student;"], ["第一行", "", "  第二行"], ["'文本'", "末行"]):
+            for ending in ("\n", "\r\n", "\r"):
+                with self.subTest(parts=parts, ending=repr(ending)):
+                    _, path = self.write_chapter(["concept"], [{
+                        "qtype": "综合", "answerText": ending.join(parts)
+                    }])
+                    saved = read_csv(path, Q_HEADER)[0]["answerText"]
+                    self.assertEqual(saved, "\n".join(parts))
+                    self.assertEqual(sql_str(saved), "'" + "\n".join(parts).replace("'", "''") + "'")
 
     def test_non_choice_types_reject_options_and_accept_plain_text(self):
         for kind, size in product(("填空", "简答", "综合", "编程"), range(5)):
