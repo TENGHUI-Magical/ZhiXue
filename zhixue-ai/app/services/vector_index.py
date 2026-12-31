@@ -100,6 +100,29 @@ def _clean(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip()
 
 
+# SQL 字面量中的分号和 != 里的感叹号都不表示句末。双写引号属于同一字面量。
+_TEXT_TOKEN = re.compile(
+    r"""'(?:''|[^'])*'|"(?:""|[^"])*"|[A-Za-z_][A-Za-z_0-9]*|\d+(?:\.\d+)?|!=|<>|>=|<=|."""
+)
+
+
+def _sentence_parts(text: str, size: int):
+    """短句整体交给后续拼接。长句优先沿词边界分开，超长单词才硬切。"""
+    start = 0
+    for token in _TEXT_TOKEN.finditer(text):
+        if token.end() - start > size and token.start() > start:
+            yield text[start:token.start()]
+            start = token.start()
+        while token.end() - start > size:
+            yield text[start:start + size]
+            start += size
+        if token.group() in "。！？!?；;":
+            yield text[start:token.end()]
+            start = token.end()
+    if start < len(text):
+        yield text[start:]
+
+
 def chunk_text(text: str, kp_id: str, size: int | None = None,
                overlap: int | None = None) -> list[Chunk]:
     """按段落/句子切分，目标 size 字、重叠 overlap 字；不足一段则保留一段。
@@ -122,22 +145,10 @@ def chunk_text(text: str, kp_id: str, size: int | None = None,
     if len(clean) <= size:
         return [Chunk(f"{kp_id}#1", kp_id, "", None, None, "", clean)]
 
-    # 先按句子边界切，再拼到目标长度；句子过长时硬切（不在这里做重叠，统一在末尾处理）
-    pieces = [p.strip() for p in re.split(r"(?<=[。！？!?；;])", clean) if p.strip()]
-    if not pieces:
-        pieces = [clean]
+    # 保留句间空格，去掉重叠后可以逐字还原规范化文本。
     chunks: list[str] = []
     buf = ""
-    for piece in pieces:
-        if len(piece) > size:
-            if buf:
-                chunks.append(buf)
-                buf = ""
-            start = 0
-            while start < len(piece):
-                chunks.append(piece[start:start + size])
-                start += size
-            continue
+    for piece in _sentence_parts(clean, size):
         if len(buf) + len(piece) <= size:
             buf += piece
         else:
@@ -172,8 +183,14 @@ def char_bigram_jaccard(a: str, b: str) -> float:
     return len(left & right) / len(left | right)
 
 
+_SQL_IDENTIFIER = re.compile(r"\b[a-z]\w{0,62}_\w{1,63}\b", re.ASCII)
+_SQL_CONDITION = re.compile(
+    r"\b[a-z_]\w{0,63}\s*(?:>=|<=|!=|<>|[<>=])\s*-?\d+(?:\.\d+)?(?![\w.])", re.ASCII,
+)
+
+
 def _bigram_counts(text: str) -> dict[str, int]:
-    """小写、去标点/符号/空白后的字符二元组词频；BM25 统计专用。
+    """BM25 保留字符二元组，额外索引有下划线的标识符和数值条件。
 
     保留标点会让「，」「（」这类高频符号进入词表、稀释实词权重；
     60 题评测中去标点把 recall@5 从 85.0% 提到 90.0%。
@@ -186,6 +203,11 @@ def _bigram_counts(text: str) -> dict[str, int]:
     for i in range(len(clean) - 1):
         gram = clean[i:i + 2]
         counts[gram] = counts.get(gram, 0) + 1
+    # 字段和比较条件可以从同一位置开始，分别抽取才不会漏掉 unit_fee <= 3 的比较符。
+    for pattern in (_SQL_IDENTIFIER, _SQL_CONDITION):
+        for match in pattern.finditer(text.lower()):
+            term = "sql:" + re.sub(r"\s+", "", match[0])
+            counts[term] = counts.get(term, 0) + 1
     return counts
 
 
@@ -454,7 +476,8 @@ class VectorIndex:
         文档长度归一在矩阵元素里一次算完；查询侧只做一次 CSR·向量乘法。
         数学上与 `_bm25` 逐项求和等价（仅浮点累加顺序不同）。
         """
-        if _np is None or not counts or avgdl <= 0:
+        stats = self._stats
+        if stats is None or _np is None or not counts or avgdl <= 0:
             return
         sparse = _sparse_module()
         if sparse is None:
@@ -479,7 +502,7 @@ class VectorIndex:
         idf = _np.asarray(
             [math.log(1 + (n - df[gram] + 0.5) / (df[gram] + 0.5)) for gram in vocab],
             dtype=_np.float64)
-        self._stats.update({"sparse": matrix, "vocab": vocab_index, "idf": idf})
+        stats.update({"sparse": matrix, "vocab": vocab_index, "idf": idf})
 
     def _effective_threshold(self, threshold: float) -> float:
         if self.mode != "hash-bigram":
@@ -509,8 +532,15 @@ class VectorIndex:
             course_array = self._course_array
         if not _clean(query):
             return []
-        query_vector, _ = embed_texts([query])
-        qv = query_vector[0]
+        # 查询与建库必须使用同一种编码。安装 BGE 后，已有词法索引仍按原方式查询。
+        if mode == "hash-bigram":
+            qv = _hash_vector(_clean(query))
+        else:
+            query_vector, query_mode = embed_texts([query])
+            if query_mode != mode:
+                logger.warning("查询编码模式 %s 与索引 %s 不一致，返回空结果", query_mode, mode)
+                return []
+            qv = query_vector[0]
         if dim is not None and len(qv) != dim:
             logger.warning("查询向量维度 %s 与索引 %s 不一致，返回空结果", len(qv), dim)
             return []
@@ -532,7 +562,7 @@ class VectorIndex:
                 vec_all = _np.maximum(0.0, matrix @ qv_np).astype(_np.float64)
                 kw_arr = _np.zeros(len(ids), dtype=_np.float64)
                 sparse_bm25 = stats.get("sparse") if stats else None
-                if sparse_bm25 is not None:
+                if stats is not None and sparse_bm25 is not None:
                     # 稀疏矩阵快路径：一次 CSR·向量乘法算完 N 篇文档的 BM25
                     vocab = stats["vocab"]
                     idf = stats["idf"]

@@ -25,7 +25,7 @@ from app.services.compliance import compliance_check, compliance_detail
 logger = logging.getLogger(__name__)
 
 # Prompt 模板版本：随 _prompt() 结构变更递增，落 ai_generation_log.prompt_version（Git 可回溯）
-PROMPT_VERSION = "v2"
+PROMPT_VERSION = "v3"
 PROMPT_TARGET_TOKENS = 3000
 PROMPT_HARD_LIMIT_TOKENS = 4000
 MAX_OUTPUT_TOKENS = 700
@@ -124,14 +124,16 @@ def _prompt_tokens(messages: list[dict]) -> int:
 def _retrieval_lines(req: RagExplainRequest, hits: list | None) -> list[str]:
     lines: list[str] = []
     budget = 800
-    concept = (req.conceptText or "").strip()
-    for hit in (hits or [])[:2]:
-        content = (hit.chunk.content or "").strip()
-        if not content or content in concept:
-            continue
-        content = content[:min(400, budget)]
-        if not content:
+    # 只和实际送给模型的前缀去重。前两条重复时继续检查其余已召回切片。
+    concept = _first(req.conceptText, 600)
+    seen: set[str] = set()
+    for hit in hits or []:
+        if len(lines) >= 2:
             break
+        content = _first(hit.chunk.content, min(400, budget))
+        if not content or content in concept or content in seen:
+            continue
+        seen.add(content)
         lines.append(f"[{hit.chunk.kp_id}] {content}")
         budget -= len(content)
         if budget <= 0:
@@ -143,12 +145,31 @@ def _trim_tail(text: str, excess: int) -> str:
     return text[:max(0, len(text) - excess)].rstrip()
 
 
+def _self_check(req: RagExplainRequest) -> str:
+    """依据已选错因提供可执行的自查动作，不推断未提交的答案。"""
+    if req.errorType == "BOUNDARY_ERROR" and re.search(
+            r"不低于|不高于|至少|至多|[<>]=?|之间", req.questionText or ""):
+        return "各取一个小于、等于和大于阈值的值，核对哪些记录应保留。"
+    if req.errorType == "STEP_OMISSION":
+        return "按题目顺序列出每个条件，检查哪一步使用了它。"
+    if req.errorType == "CALCULATION_ERROR":
+        return "用两条记录手算一遍中间结果，核对单位和计数。"
+    if req.errorType == "METHOD_MISSING":
+        return "先写出输入和预期结果，再选能完成这一步的运算。"
+    if re.search(r"\b(?:HAVING|GROUP\s+BY)\b|分组", req.questionText or "", re.I | re.ASCII):
+        return "用两组记录分别检查条件作用于单条记录还是整组结果。"
+    return ""
+
+
 def _prompt(req: RagExplainRequest, hits: list | None = None) -> list[dict]:
     system = (
         "你是数据库原理课程的助教。只做思路点拨，不给最终答案或完整解题过程。"
         "必须依据给定教材证据讲解，不得编造教材页码或引用。"
         "有具体作答时才分析该作答；未提供具体作答时不得虚构学生步骤。"
     )
+    check = _self_check(req)
+    if check:
+        system += f"错因标签仅作线索。自查围绕这个动作提问：{check}"
     question = _first(req.questionText, 1000) or "（只讲概念）"
     my_answer = _first(req.myAnswer, 300) or "未提供具体作答"
     concept = _first(req.conceptText, 600)
@@ -445,7 +466,8 @@ def _template_chunks(req: RagExplainRequest) -> list[str]:
         parts.extend(f"{index}. {item}" for index, item in enumerate(mistakes, start=1))
     else:
         parts.append("暂未登记常见误区，请对照教材概念自查。")
-    parts.append("【练习提示】请完成下方同类练习，检验自己是否真正掌握。")
+    check = _self_check(req) or "请完成下方同类练习，检验自己是否真正掌握。"
+    parts.append(f"【练习提示】{check}")
     return ["\n".join(parts)]
 
 

@@ -90,13 +90,11 @@ public class RagExplainService {
     private static final String MODEL_UNKNOWN = "unknown";
 
     /** Prompt 模板版本：必须与 zhixue-ai/app/services/rag_service.py 的 PROMPT_VERSION 一致（单测校验）。 */
-    static final String PROMPT_VERSION = "v2";
+    static final String PROMPT_VERSION = "v3";
     private static final int PREREQ_MIN_SAMPLES = 3;
-    private static final String PRACTICE_HINT = "请完成下方同类练习，检验自己是否真正掌握。";
     private static final Pattern SECTION_PATTERN = Pattern.compile(
             "\\A\\s*【错因定位】\\s*(.*?)\\s*【完整讲解】\\s*(.*?)\\s*【自查】\\s*(.*?)\\s*\\z",
             Pattern.DOTALL);
-    private static final Pattern MISCONCEPTION_SPLIT = Pattern.compile("(?:\\r?\\n|\\\\n)");
 
     private static final Pattern PAGE_CITATION = Pattern.compile(
             "(?<![A-Za-z0-9])P\\s*(\\d+)(?:\\s*[—–-]\\s*(\\d+))?"
@@ -318,6 +316,21 @@ public class RagExplainService {
 
         // 同一份规范化上下文同时用于缓存键和上游 prompt；任一学生证据变化都会换键。
         String cacheText = resolveCacheText(record, request);
+        // 有题干却没有可校验的标准答案时，只发课程学习卡，不发模型请求或复用生成缓存。
+        if (cacheText != null && !cacheText.isBlank() && (answerText == null || answerText.isBlank())) {
+            String card = LearningCard.render(kp, errorType, cacheText);
+            sendMeta(emitter, explainId, traceId, MODEL_LOCAL_TEMPLATE);
+            sendSource(emitter, kp);
+            send(emitter, "degraded", Map.of("level", LEVEL_L3, "reason", "缺少标准答案，已切换本地学习卡"));
+            send(emitter, "delta", Map.of("text", card));
+            sendDone(emitter, explainId, start, 0, false, card, kp);
+            log.info("讲解降级 level=L3 reason=no_reference_answer explainId={}", explainId);
+            writeLog(explainId, traceId, userId, request.getLogId(), kp.getKpId(),
+                    MODEL_LOCAL_TEMPLATE, true, LEVEL_L3, System.currentTimeMillis() - start,
+                    PROMPT_VERSION, 0, 0, card, false, new AtomicBoolean(false));
+            emitter.complete();
+            return emitter;
+        }
         ExplanationContext explanationContext = buildExplanationContext(userId, record, kp);
         String canonicalContext = canonicalContext(userId, record, kp, errorType, cacheText,
                 answerText, explanationContext);
@@ -711,8 +724,8 @@ public class RagExplainService {
             Map<String, Object> card = new LinkedHashMap<>();
             card.put("kpName", kp.getName() == null ? kp.getKpId() : kp.getName());
             card.put("textbookPage", kp.getTextbookPage() == null ? "页码待确认" : kp.getTextbookPage());
-            card.put("misconceptions", misconceptions(kp.getMisconception(), 3));
-            card.put("practiceHint", PRACTICE_HINT);
+            card.put("misconceptions", LearningCard.mistakes(kp.getMisconception()));
+            card.put("practiceHint", LearningCard.hintFrom(content));
             output.put("learningCard", card);
             return output;
         }
@@ -764,7 +777,7 @@ public class RagExplainService {
             QuestionBank question = questionBankService.getById(record.getQId());
             return question == null ? null : question.getAnswerText();
         } catch (BizException exc) {
-            log.warn("题目答案不可用，跳过本次输出泄露校验 logId={} qId={}", record.getLogId(), record.getQId());
+            log.warn("题目答案不可用，有题干时仅提供本地学习卡 logId={} qId={}", record.getLogId(), record.getQId());
             return null;
         }
     }
@@ -895,45 +908,12 @@ public class RagExplainService {
         payload.put("errorType", errorType);
         payload.put("courseId", kp.getCourseId() == null ? 1L : kp.getCourseId());
         payload.put("logId", request.getLogId());
-        payload.put("forceRefresh", Boolean.TRUE.equals(request.getForceRefresh()));
+        // forceRefresh 只控制本地缓存读取，AI 请求体不接收该字段。
         return payload;
     }
 
-    /** L3 学习卡：只给知识点定位、页码、最多三条误区与练习入口，不输出讲解长文。 */
     List<String> localTemplate(KnowledgePoint kp, ExplainRequest request) {
-        String name = kp.getName() == null ? kp.getKpId() : kp.getName();
-        String page = kp.getTextbookPage() == null ? "页码待确认" : kp.getTextbookPage();
-        List<String> mistakes = misconceptions(kp.getMisconception(), 3);
-        List<String> lines = new ArrayList<>();
-        lines.add("【学习卡】");
-        lines.add("【知识点】" + name + "；教材" + page);
-        lines.add("【常见误区】");
-        if (mistakes.isEmpty()) {
-            lines.add("暂未登记常见误区，请对照教材概念自查。");
-        } else {
-            for (int i = 0; i < mistakes.size(); i++) {
-                lines.add((i + 1) + ". " + mistakes.get(i));
-            }
-        }
-        lines.add("【练习提示】" + PRACTICE_HINT);
-        return List.of(String.join("\n", lines));
-    }
-
-    private List<String> misconceptions(String text, int limit) {
-        if (text == null || text.isBlank()) {
-            return List.of();
-        }
-        List<String> result = new ArrayList<>(limit);
-        for (String item : MISCONCEPTION_SPLIT.split(text)) {
-            String clean = first(item, 90);
-            if (!clean.isEmpty()) {
-                result.add(clean);
-                if (result.size() == limit) {
-                    break;
-                }
-            }
-        }
-        return result;
+        return List.of(LearningCard.render(kp, request.getErrorType(), request.getQuestionText()));
     }
 
     /** 上游 chunk 的 data 是 {"content":"..."}，转成契约 delta 的 {"text":"..."} */
@@ -1017,14 +997,6 @@ public class RagExplainService {
         } catch (Exception e) {
             log.warn("AI 讲解留痕写入失败 explainId={}", explainId, e);
         }
-    }
-
-    private String first(String text, int limit) {
-        if (text == null || text.isBlank()) {
-            return "";
-        }
-        String clean = text.replace("\n", "；").trim();
-        return clean.length() <= limit ? clean : clean.substring(0, limit);
     }
 
     /** 发送对象并按 JSON 序列化；任何 IO 异常都不能影响后续事件。 */

@@ -2473,7 +2473,7 @@ class IntegrationFlowTest {
                 write(output, "event: degraded\ndata: {\"level\":\"L2\",\"reason\":\"L1 调用失败\"}\n\n");
                 write(output, "event: chunk\ndata: {\"content\":\"GLM 兜底讲解。\"}\n\n");
                 write(output, "event: done\ndata: {\"degraded\":true,\"blocked\":false,"
-                        + "\"modelUsed\":\"glm-4-flash\",\"promptVersion\":\"v2\","
+                        + "\"modelUsed\":\"glm-4-flash\",\"promptVersion\":\"v3\","
                         + "\"tokens\":8,\"promptTokens\":4}\n\n");
                 return;
             }
@@ -2487,7 +2487,7 @@ class IntegrationFlowTest {
                 write(output, "event: chunk\ndata: {\"content\":\"心跳场景第三段。\"}\n\n");
                 pause(6_000);
                 write(output, "event: done\ndata: {\"degraded\":false,\"blocked\":false,"
-                        + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v2\"}\n\n");
+                        + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v3\"}\n\n");
                 return;
             }
             if (requestBody.contains("\"kpId\":\"KPITSTALL\"")) {
@@ -2504,7 +2504,7 @@ class IntegrationFlowTest {
                     : requestBody.contains("\"myAnswer\":\"B\"") ? "作答B讲解。" : "第一段讲解。";
             write(output, "event: chunk\ndata: {\"content\":\"" + chunk + "\"}\n\n");
             write(output, "event: done\ndata: {\"degraded\":false,\"blocked\":false,"
-                    + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v2\",\"tokens\":10,\"promptTokens\":5}\n\n");
+                    + "\"modelUsed\":\"stub-model\",\"promptVersion\":\"v3\",\"tokens\":10,\"promptTokens\":5}\n\n");
         } catch (IOException ignored) {
             // 客户端主动断开（IT-SSE-02）：桩侧写失败属预期，不是服务异常
         }

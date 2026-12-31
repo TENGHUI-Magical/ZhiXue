@@ -201,6 +201,33 @@ def test_reembed_replaces_old_chunks(tmp_path, monkeypatch):
     assert all(chunk_id == "KP0201#1" for chunk_id in index._chunks)
 
 
+def test_hash_index_remains_searchable_when_bge_becomes_available(monkeypatch):
+    """装上 BGE 后，已有的词法索引仍应按建库方式检索。"""
+    chunk = vector_index.Chunk("KP1#1", "KP1", "", 1, None, "", "SQL 数据定义")
+    index = vector_index.VectorIndex()
+    index.add([chunk], [vector_index._hash_vector(chunk.content)], "hash-bigram")
+    monkeypatch.setattr(vector_index, "embed_texts", lambda texts: ([[1.0] * 512], "bge"))
+
+    hits = index.search("SQL  数据定义")
+    assert [hit.chunk.kp_id for hit in hits] == ["KP1"]
+
+
+def test_bge_index_rejects_hash_fallback_even_with_same_dimension(monkeypatch):
+    """即使维度相同，也不能在不同向量空间之间计算相似度。"""
+    chunk = vector_index.Chunk("KP1#1", "KP1", "", 1, None, "", "关系模型")
+    index = vector_index.VectorIndex()
+    index.add([chunk], [[1.0, 0.0]], "bge")
+    monkeypatch.setattr(vector_index, "embed_texts", lambda texts: ([[1.0, 0.0]], "bge"))
+    hits = index.search(chunk.content, threshold=0.0)
+    assert [hit.chunk.kp_id for hit in hits] == ["KP1"]
+
+    monkeypatch.setattr(vector_index, "embed_texts", lambda texts: ([[1.0, 0.0, 0.0]], "bge"))
+    assert index.search(chunk.content, threshold=0.0) == []
+
+    monkeypatch.setattr(vector_index, "embed_texts", lambda texts: ([[1.0, 0.0]], "hash-bigram"))
+    assert index.search(chunk.content, threshold=0.0) == []
+
+
 def test_vector_dimension_and_mode_mismatch_are_rejected():
     index = vector_index.VectorIndex()
     chunk_a = vector_index.Chunk("KP1#1", "KP1", "", 1, None, "", "a")
@@ -328,3 +355,27 @@ def test_fast_path_respects_kp_and_course_filters():
     hits = index.search("SQL 数据定义", top_k=10, threshold=0.0, course_id=9)
     assert hits and all(h.chunk.course_id == 9 for h in hits)
     assert index.search("SQL 数据定义", top_k=10, threshold=0.0, course_id=8) == []
+
+def test_sql_chunk_boundaries_keep_separators_and_expressions():
+    text = "示例。 SELECT device_id FROM t WHERE x != 7; SELECT 'O''K;x'; 结束。"
+    parts = vector_index.chunk_text(text, "T", size=23, overlap=0)
+    assert "".join(p.content for p in parts) == text
+    assert all(len(p.content) <= 23 for p in parts)
+    for token in ("device_id", "!=", "'O''K;x'"):
+        assert any(token in p.content for p in parts)
+    for size in range(1, 18):
+        chunks = vector_index.chunk_text("a " * 4 + "device_id >= 8; x != 3", "T", size=size, overlap=0)
+        assert "".join(c.content for c in chunks) == "a " * 4 + "device_id >= 8; x != 3"
+        assert all(0 < len(c.content) <= size for c in chunks)
+
+
+@pytest.mark.parametrize("query,other", [("fee >= 100", "fee = 100"), ("dev_id", "devid"), ("x != 3", "x = 3"),
+                                         ("unit_fee <= 3", "unit_fee < 3")])
+def test_mixed_search_keeps_sql_distinctions_when_vectors_tie(query, other):
+    index = vector_index.VectorIndex()
+    chunks = [vector_index.Chunk(f"T#{i}", "T", "", 1, None, "", "比较条件 " + t + " 示例")
+              for i, t in enumerate((other, query))]
+    index.add(chunks, [vector_index._hash_vector(query)] * 2, "hash-bigram")
+    hits = index.search(query, top_k=2, threshold=0.0)
+    assert hits[0].chunk.chunk_id == "T#1"
+    assert hits[0].keyword_score > hits[1].keyword_score

@@ -35,7 +35,7 @@ def test_prompt_never_includes_answer_text():
     assert "SECRET_ANSWER" not in user
 
 
-def test_prompt_v2_assembles_student_evidence_in_fixed_order():
+def test_prompt_v3_assembles_student_evidence_in_fixed_order():
     req = RagExplainRequest(
         kpId="KP0201", kpName="关系模型", conceptText="概念原文",
         misconception="误区一\n误区二\n误区三", textbookPage="P34",
@@ -50,7 +50,7 @@ def test_prompt_v2_assembles_student_evidence_in_fixed_order():
 
     messages = _prompt(req, [])
 
-    assert PROMPT_VERSION == "v2"
+    assert PROMPT_VERSION == "v3"
     assert messages[1]["content"] == (
         "[当前问题]\n"
         "知识点：关系模型（KP0201）\n"
@@ -145,3 +145,14 @@ def test_request_payload_limits_output_to_700_tokens():
         "max_tokens": 700,
         "stream_options": {"include_usage": True},
     }
+
+def test_visible_concept_prefix_does_not_hide_later_hits():
+    text = "前置概念" * 160 + "下界取等号时保留端点。"
+    req = RagExplainRequest(kpId="KP0303", kpName="单表查询", conceptText=text)
+    hits = [_hit("KP0303", "前置概念"), _hit("KP0303", "前置概念"),
+            _hit("KP0303", "下界取等号时保留端点。"), _hit("KP0303", "下界取等号时保留端点。"),
+            _hit("KP0303", "按行筛选。"), _hit("KP0303", "不应出现的第三段")]
+    user = _prompt(req, hits)[1]["content"]
+    assert user.count("下界取等号时保留端点。") == 1
+    assert "按行筛选。" in user
+    assert "不应出现的第三段" not in user

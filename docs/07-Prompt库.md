@@ -1,8 +1,8 @@
 # 07 · Prompt 库
 
-> 当前版本：`v2`（`rag_service.PROMPT_VERSION`）。每次改 Prompt 必须递增版本并写入 `ai_generation_log.prompt_version`；Java `RagExplainService.PROMPT_VERSION` 必须同步，`PromptVersionConsistencyTest` 会在两侧不一致时失败。
+> 当前版本：`v3`（`rag_service.PROMPT_VERSION`）。每次改 Prompt 必须递增版本并写入 `ai_generation_log.prompt_version`；Java `RagExplainService.PROMPT_VERSION` 必须同步，`PromptVersionConsistencyTest` 会在两侧不一致时失败。
 
-## 1. 讲解 Prompt（L1/L2 共用，v2）
+## 1. 讲解 Prompt（L1/L2 共用，v3）
 
 > 单一事实源：逐字文本在 `zhixue-ai/app/services/rag_service.py` 的 `_prompt()`；本节只记录结构与约束，避免复制后漂移。
 
@@ -25,7 +25,9 @@
 | v1 | 首版三段式讲解 | 教师 5 条试评（17/18 号材料） |
 | v2 | 结构化分区 Prompt（学生证据/教材证据/先修弱项/检索切片 + 输出格式；3000/4000 token 预算） | 尚未单独做 5 条样例对比（待补） |
 
-评估维度：准确性、贴合错因、可执行性、来源可追溯、是否泄露完整答案。任何改动先跑 5 条样例对比，人工复核后再上线。
+v3 以实际展示的 600 字概念前缀去重。跳过已展示或重复的切片后，继续检查已召回的结果，保留至多两段。Java 与 Python 同步使用 v3，避免复用 v2 缓存。
+
+2026 年 12 月 29 日对比了长概念、重复命中、重复切片、无命中和学习卡五组固定输入。前三组保留了原本缺失的补充内容，后两组不变。另核对了 L3 学习卡正文和 L4 空概念保护。记录见项目根目录 `spark-output/qa/2026-12-29-five/passages.json`。生成讲解的准确性、针对性和可执行性仍待教师评价。
 
 ## 4. 合规
 
@@ -36,4 +38,4 @@
 1. 改 `_prompt()` 或模板 → 递增 `PROMPT_VERSION`。
 2. 用固定 5 条样例（含 L3/L4）跑对比，记录差异。
 3. 更新本文与 `ai_generation_log.prompt_version` 口径。
-4. 提交信息写 `feat(prompt): v2 ...`，不与业务改动混提。
+4. 提交信息写 `feat(prompt): vN ...`，不与业务改动混提。
