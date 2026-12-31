@@ -18,10 +18,10 @@
    - delete：OCR 有、truth 无 → 多识（insert 率）。
 2. 平滑：$P(w\\mid c)=\\frac{n_{cw}+\\alpha}{\\sum_{w'}n_{cw'}+\\alpha(|V|+1)}$，
    $\\alpha=1$ 即加一平滑；$|V|+1$ 的 +1 留给未登录错误字符。
-3. 编辑率（贝叶斯收缩）：直接用 $\\hat p=n/N$ 会在少量干净样本上得到 0，
-   增广退化为"不扰动"。因此用 Beta 先验收缩到默认编辑率先验：
-   $\\hat p_k=\\frac{n_k+\\pi_k\\cdot m}{N+m}$，$m$ 为等效先验样本量（默认 100 字符），
-   $\\pi=(0.02,0.02,0.04)$ 为内置增广器的默认强度；样本越多先验影响越小。
+3. 三种编辑动作互斥。记真值字符数为 $N$，各类操作数为 $n_k$。
+   当多识使编辑数超过真值长度时，取 $D=\\max(N,\\sum_k n_k)$，
+   $\\hat p_k=\\frac{n_k+\\pi_k\\cdot m}{D+m}$，其中 $m$ 为等效先验样本量。
+   分母至少为总操作数加先验强度，因此三个概率之和不会超过 1。
 
 用法（在 zhixue-ai 目录执行）
 ------------------------------
@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import math
 import random
 import sys
 from pathlib import Path
@@ -75,7 +76,13 @@ def fit(pairs: list[tuple[str, str]], *, alpha: float = 1.0,
     编辑率带 Beta 先验收缩（prior_strength 等效字符数），避免少量干净样本
     把扰动概率估成 0；样本量足够时先验自动被数据淹没。
     """
-    prior = dict(prior or DEFAULT_RATES)
+    prior = dict(DEFAULT_RATES if prior is None else prior)
+    if not math.isfinite(alpha) or alpha < 0 or not math.isfinite(prior_strength) or prior_strength < 0:
+        raise ValueError("平滑系数和先验强度必须是非负有限数")
+    if (prior.keys() != DEFAULT_RATES.keys()
+            or any(not math.isfinite(v) or not 0 <= v <= 1 for v in prior.values())
+            or math.fsum(prior.values()) > 1):
+        raise ValueError("三类编辑先验必须非负且合计不超过 1")
     substitutions: list[tuple[str, str]] = []
     dropped = added = chars = 0
     for predicted, truth in pairs:
@@ -97,7 +104,11 @@ def fit(pairs: list[tuple[str, str]], *, alpha: float = 1.0,
             observed: round((count + alpha) / denom, 6)
             for observed, count in sorted(row.items())
         }
-    denominator = chars + prior_strength
+    # 每次抽样只执行一个动作。多识字符可多于真值字符，超额时按实际编辑数
+    # 提供足够的抽样位置，保留三类相对频率和先验中的“不改动”权重。
+    denominator = max(chars, dropped + added + len(substitutions)) + prior_strength
+    if denominator == 0:
+        raise ValueError("没有字符或编辑证据时需要正的先验强度")
     rates = {
         name: (value + prior[name] * prior_strength) / denominator
         for name, value in (("p_delete", dropped), ("p_insert", added),
@@ -110,13 +121,22 @@ def fit(pairs: list[tuple[str, str]], *, alpha: float = 1.0,
         "pairCount": len(pairs),
         "charCount": chars,
         "substitutionCount": len(substitutions),
-        "errorRates": {name: round(value, 6) for name, value in rates.items()},
+        "errorRates": _sampling_rates(rates),
         "confusion": confusion,
     }
 
 
+def _sampling_rates(rates: dict[str, float]) -> dict[str, float]:
+    """独立舍入可能使三项和超过 1，将多出的百万分位从最大项扣除。"""
+    units = {name: round(value * 1_000_000) for name, value in rates.items()}
+    excess = sum(units.values()) - 1_000_000
+    if excess > 0:
+        units[max(units, key=units.__getitem__)] -= excess
+    return {name: value / 1_000_000 for name, value in units.items()}
+
+
 def make_sampler(confusion: dict[str, dict[str, float]], rng: random.Random):
-    """返回 sample(char) → 按 P(wrong|char) 采样的替换字符；无分布返回 None。"""
+    """只在已观察的替换字符中按相对权重抽样，未登录的平滑质量不参与抽样。"""
     def sample(char: str) -> str | None:
         row = confusion.get(char)
         if not row:
