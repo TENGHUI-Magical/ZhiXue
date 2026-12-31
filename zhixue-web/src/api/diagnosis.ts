@@ -45,7 +45,7 @@ export interface OcrTask {
   status: "PENDING" | "RUNNING" | "SUCCESS" | "FAILED";
   ocrText?: string | null;
   confidence?: number | null;
-  fields?: { stem?: string; rawText?: string } | null;
+  fields?: { stem?: string; rawText?: string; lines?: { text?: string; score?: number }[] } | null;
   errorCode?: number | null;
   errorMessage?: string | null;
 }
@@ -121,12 +121,13 @@ export const createErrorRecord = (payload: {
   kpId: string;
   errorType: string;
   correctedText: string;
+  studentNote?: string;
 }) => api.post<ErrorRecord>("/api/error/records", payload);
 
 /** 确认错题（DRAFT → CONFIRMED） */
 export const confirmErrorRecord = (
   logId: string,
-  payload: { kpId: string; errorType: string; correctedText: string }
+  payload: { kpId: string; errorType: string; correctedText: string; studentNote?: string }
 ) => api.put<ErrorRecord>(`/api/error/records/${logId}/confirm`, payload);
 
 /** 三层推荐（契约参数 logId 优先；无记录时才退回 kpId） */

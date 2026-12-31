@@ -27,6 +27,16 @@
           </div>
         </div>
         <p class="result-reason">{{ reasonText }}</p>
+        <PracticeReflection
+          v-if="submissionResult.canReflect && detail && (detail.kpId || props.kpId)"
+          :key="currentQId"
+          :q-id="currentQId"
+          :kp-id="detail.kpId || props.kpId"
+          :question="detail.questionText || ''"
+          :answer="combinedAnswer"
+          :standard="answer?.answerText || ''"
+          :type="detail.questionType || ''"
+        />
         <p class="result-progress">{{ progressText }}</p>
         <div class="result-mastery" role="status" aria-live="polite">
           <template v-if="masteryLoading">正在同步掌握度…</template>
@@ -193,6 +203,8 @@ import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import PageState from "./PageState.vue";
+import PracticeReflection from "./PracticeReflection.vue";
+import { ERROR_TYPE_OPTIONS } from "../utils/practiceReflection";
 import {
   getQuestionDetail,
   getQuestionAnswer,
@@ -272,21 +284,13 @@ const submissionResult = ref<{
   practiceId?: number;
   verified?: boolean;
   message: string;
+  canReflect: boolean;
   errorType?: string | null;
   costSeconds: number | null;
 } | null>(null);
 /** 提交后回读的掌握度（契约 /api/practices 不回传 mastery，只能读实时聚合） */
 const masteryValue = ref<number | null>(null);
 const masteryLoading = ref(false);
-
-const ERROR_TYPE_OPTIONS = [
-  { value: "CONCEPT_CONFUSION", label: "概念混淆" },
-  { value: "METHOD_MISSING", label: "方法缺失" },
-  { value: "STEP_OMISSION", label: "步骤遗漏" },
-  { value: "CALCULATION_ERROR", label: "计算错误" },
-  { value: "BOUNDARY_ERROR", label: "边界条件" },
-  { value: "UNCLASSIFIED", label: "暂不确定（未归类）" }
-];
 
 const isJudge = computed(() =>
   ["判断", "判断题"].includes(detail.value?.questionType ?? ""));
@@ -542,6 +546,7 @@ const submit = async (isCorrect?: boolean) => {
         practiceId: result.practiceId ?? undefined,
         verified: result.verified,
         message,
+        canReflect: (result.isCorrect ?? isCorrect) === false,
         errorType,
         // 计划打卡契约暂未返回服务端耗时，结果态不展示前端自算值。
         costSeconds: null
@@ -576,6 +581,7 @@ const submit = async (isCorrect?: boolean) => {
       isCorrect: actual,
       practiceId: result.practiceId,
       message,
+      canReflect: (result.isCorrect ?? isCorrect) === false,
       errorType,
       costSeconds: result.costSeconds ?? null
     };

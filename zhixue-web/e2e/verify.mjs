@@ -78,12 +78,15 @@ const nextQuestionDetail = { ...questionDetail, qId: 'Q_0302', questionText: '�
 const nextAnswer = { qId: 'Q_0302', answerText: 'B', analysisText: '解析 2' }
 const thirdQuestionDetail = { ...questionDetail, qId: 'Q_0303', questionText: '题干 3' }
 const thirdAnswer = { qId: 'Q_0303', answerText: 'C', analysisText: '解析 3' }
-const ocrStem = '这是一道足够长度的题干'
+const ocrStem = '请判断条件 Grade > 60 是否成立'
 const defaultDueReviews = [{ source: 'DUE_REVIEW', kpId: 'KP0006', kpName: '函数依赖', qId: 'Q_0306', questionText: '题干 6', difficulty: 2, daysSinceLastCorrect: 41, mastery: 0.44, sampleCount: 5, reason: '距上次答对 41 天，已过半衰期 + 概念混淆型错误' }]
 let dueReviewsMock = defaultDueReviews
 let explainRequestCount = 0
 let mapRequestCount = 0
+let ocrInput = ocrStem
 let ocrConfidence = 0.95
+let ocrLines
+let unlinkedOcr = false
 let recommendationDelayMs = 0
 // 打卡判分开关：回归“判错结果态不得出现内部占位文案”时置 false
 let checkinIsCorrect = true
@@ -114,10 +117,16 @@ function reply(method, pathname, role, search = '') {
     return { code: 0, data: { taskId: 'OCR1' }, timestamp: Date.now() }
   }
   if (method === 'GET' && pathname === '/api/error/tasks/OCR1') {
-    return { code: 0, data: { taskId: 'OCR1', status: 'SUCCESS', confidence: ocrConfidence, fields: { stem: ocrStem } }, timestamp: Date.now() }
+    return { code: 0, data: { taskId: 'OCR1', status: 'SUCCESS', confidence: ocrConfidence, fields: { stem: ocrInput, lines: ocrLines } }, timestamp: Date.now() }
   }
   if (method === 'POST' && pathname === '/api/diagnosis/map') {
     mapRequestCount += 1
+    if (unlinkedOcr) {
+      const candidates = ['KP0002', 'KP0003', 'KP0004', 'KP0001'].map((kpId, i) => ({
+        kpId, name: '测试知识点' + kpId, score: 0.92 - i * 0.15, channel: 'FUSED'
+      }))
+      return { code: 0, data: { decision: 'AUTO', candidates }, timestamp: Date.now() }
+    }
     return { code: 0, data: { decision: 'AUTO', candidates: [{ kpId: 'KP0001', name: '概念', score: 0.9 }] }, timestamp: Date.now() }
   }
   if (method === 'POST' && pathname === '/api/error/records') {
@@ -1009,7 +1018,11 @@ try {
       && lastPracticePayload?.costSeconds === undefined,
     JSON.stringify({ lastStartPayload, lastPracticePayload })
   )
+  const chooseCause = async (value = 'METHOD_MISSING') => {
+    await page.locator('.cause-check select').selectOption(value)
+  }
   const explainRequestsBeforeEntry = explainRequestCount
+  const savedBeforeEntry = lastErrorRecordPayload
   const mapRequestsBeforeEntry = mapRequestCount
   let autoExplainOk = false
   let autoExplainDetail = '讲解入口不存在'
@@ -1019,12 +1032,19 @@ try {
     }, true))
     await explainEntry.click()
     await page.waitForURL((url) => new URL(url).pathname === '/diagnosis', { timeout: 10000 }).catch(() => {})
+    await page.locator('.cause-check select').waitFor({ timeout: 10000 })
+    check('带题进入时等待本人选择错因，不自动建档',
+      await page.locator('.cause-check select').inputValue() === '' && savedBeforeEntry === lastErrorRecordPayload
+      && explainRequestCount === explainRequestsBeforeEntry && await page.locator('.generate').isDisabled())
+    await chooseCause('BOUNDARY_ERROR')
+    await page.locator('.generate').click()
     await page.locator('.explain-text').waitFor({ timeout: 10000 }).catch(() => {})
     const url = new URL(page.url())
     autoExplainDetail = JSON.stringify({ url: page.url(), explainRequestCount, mapRequestCount })
     autoExplainOk = url.searchParams.get('qId') === 'Q_0301'
       && url.searchParams.get('kpId') === 'KP0001'
       && url.searchParams.get('autoExplain') === '1'
+      && lastErrorRecordPayload?.errorType === 'BOUNDARY_ERROR' && lastErrorRecordPayload?.qId === 'Q_0301'
       && explainRequestCount === explainRequestsBeforeEntry + 1
       && mapRequestCount === mapRequestsBeforeEntry
       && (await page.locator('.explain-text').innerText().catch(() => '')).includes('本题讲解')
@@ -1043,7 +1063,7 @@ try {
       drawerText: await page.locator('.practice-drawer.open').innerText().catch(() => '')
     })
   }
-  check('练习讲解：入口带题自动开始生成', autoExplainOk, autoExplainDetail)
+  check('练习讲解：保留关联题目，选定错因后请求讲解', autoExplainOk, autoExplainDetail)
   recommendationDelayMs = 0
 
   await page.locator('.recommend-card button.question').nth(1).waitFor()
@@ -1054,9 +1074,16 @@ try {
   await page.locator('.submission-result').waitFor()
   const secondExplainRequests = explainRequestCount
   await page.getByRole('button', { name: '查看本题讲解' }).click()
+  const switched = await waitFor(async () => (await page.locator('#question-stem').inputValue()) === '题干 2')
+  check('同页带入第二题后必须重新选择错因',
+    switched && explainRequestCount === secondExplainRequests && await page.locator('.generate').isDisabled()
+    && await page.locator('.cause-check select').inputValue() === '' && !await page.locator('.explain-text').count())
+  await chooseCause('STEP_OMISSION')
+  await page.locator('.generate').click()
   const secondAutoOk = await waitFor(async () => {
     const url = new URL(page.url())
     return url.searchParams.get('qId') === 'Q_0302'
+      && lastErrorRecordPayload?.qId === 'Q_0302' && lastErrorRecordPayload?.errorType === 'STEP_OMISSION'
       && explainRequestCount === secondExplainRequests + 1
       && (await page.locator('.explain-text').innerText().catch(() => '')).includes('本题讲解')
   }, 3000)
@@ -1175,6 +1202,12 @@ try {
   await checkNext('画像：结论含掌握度', async () => (await page.locator('.hero-title').innerText()).includes('掌握度'))
 
   await open(page, '/plan')
+  const checkins = []
+  page.on('request', req => {
+    if (req.method() === 'POST' && /\/api\/plans\/\d+\/checkin$/.test(req.url())) {
+      checkins.push(req.postDataJSON())
+    }
+  })
   await checkNext('计划：7 天卡片', async () => (await page.locator('.day-card').count()) === 7)
   await page.getByRole('button', { name: '上一周' }).click(); await sleep(500)
   await checkNext('计划：非本周使用“该周”文案', async () => (await page.locator('.brief-eyebrow').innerText()).includes('该周'))
@@ -1212,6 +1245,8 @@ try {
   await page.keyboard.press('Escape'); await sleep(300)
 
   // 结果态占位文案回归：打卡判错时不得渲染“待接口返回”等内部术语（契约本就不回传错因）
+  const priorQuestion = questionDetail.questionText
+  questionDetail.questionText = '给定 F={A→B,B→C}，求 (A)+。'
   checkinIsCorrect = false
   await page.locator('.day-card').nth(4).getByRole('button', { name: '去打卡' }).first().click()
   await page.locator('.practice-drawer .el-radio').first().click()
@@ -1224,6 +1259,40 @@ try {
     !/待接口返回|待接入|TODO|占位/.test(wrongResultText) && wrongResultText.includes('错因分析详见错题本'),
     wrongResultText
   )
+  const reflection = page.locator('.practice-reflection')
+  const storeNote = reflection.getByRole('button', { name: '确认并存入错题本' })
+  await reflection.locator('textarea').fill('X0={A}\n由 B→C 得 X1={AC}\n最终闭包={ABC}')
+  check('闭包末步写对也核对中间依赖，等学生选择后才能保存',
+    /第 2 步.*B→C.*缺少 B/.test(await reflection.innerText()) && await storeNote.isDisabled()
+      && await reflection.locator('select').inputValue() === '', await reflection.innerText())
+  await reflection.locator('textarea').fill('X0={A}\n由 A→B 得 X1={AB}\n最终闭包={ABC}')
+  check('有效推导不预填错因', !(await reflection.innerText()).includes('可能是') && await storeNote.isDisabled())
+  questionDetail.questionText = priorQuestion
+  await reflection.locator('textarea').fill('7 × 8 = 54')
+  check('错因提示须由学生确认', await storeNote.isDisabled() && (await reflection.innerText()).includes('56'), await reflection.innerText())
+  await reflection.locator('textarea').fill('6 × 8 = 48\n48 + 9 = 58')
+  check('多步复盘标出首个算错的步骤', /第 2 步.*57/.test(await reflection.innerText()) && await storeNote.isDisabled(), await reflection.innerText())
+  await reflection.locator('select').selectOption('CALCULATION_ERROR')
+  await reflection.locator('textarea').fill('7 × 8 = 56')
+  check('修改过程后撤销旧选择', await storeNote.isDisabled(), await reflection.innerText())
+  await reflection.locator('select').selectOption('METHOD_MISSING')
+  const confirms = []
+  const confirmRoute = '**/api/error/records/LOGAUTO/confirm'
+  await page.route(confirmRoute, route => {
+    confirms.push(route.request().postDataJSON())
+    if (confirms.length === 1) return route.fulfill({ json: { code: 50000, message: '确认失败' } })
+    return route.fallback()
+  })
+  await storeNote.click()
+  await reflection.getByRole('alert').waitFor()
+  const originalDraft = lastErrorRecordPayload
+  await storeNote.click()
+  await reflection.getByText(/已存入错题本/).waitFor()
+  check('确认失败复用原草稿，保存学生选择和解题过程', lastErrorRecordPayload === originalDraft &&
+    !!originalDraft.qId && confirms.length === 2 && confirms.every(v =>
+      v.errorType === 'METHOD_MISSING' && v.studentNote === '7 × 8 = 56' && v.kpId === originalDraft.kpId),
+    await reflection.innerText())
+  await page.unroute(confirmRoute)
   await page.keyboard.press('Escape'); await sleep(300)
   checkinIsCorrect = true
 
@@ -1259,6 +1328,11 @@ try {
   await page.locator('.el-message-box').getByRole('button', { name: '仅记录', exact: true }).click()
   await sleep(1500)
   const completedReloads = plansRequestCount - plansBeforeRecordOnly
+  check('打卡序列的耗时由服务端决定，每次新提交有独立令牌',
+    checkins.length >= 3 && checkins.some(p => p.answered) && checkins.some(p => !p.answered)
+      && checkins.every(p => p.costSeconds == null && p.clientToken)
+      && new Set(checkins.map(p => p.clientToken)).size === checkins.length,
+    JSON.stringify(checkins.map(p => [p.qId, p.answered, p.costSeconds])))
   check(
     '抽屉：切题后关闭不重复上报 completed',
     completedReloads === 1,
@@ -1559,10 +1633,32 @@ try {
   await checkNext('403：无权访问页', async () => (await page.locator('.state-code').innerText()).trim() === '403')
 
   await open(page, '/diagnosis')
-  await page.locator('textarea').first().fill('题干')
+  await page.locator('textarea').first().fill('给定 F={A→B,B→C}，求 (A)+。')
   await page.getByRole('button', { name: '匹配知识点' }).click()
+  const scratch = page.locator('.cause-check')
+  await scratch.locator('summary').click()
+  await chooseCause('STEP_OMISSION')
+  await scratch.locator('textarea').fill('X0={A}\n由 B→C 得 X1={AC}\n最终闭包={ABC}')
+  check('诊断台按依赖提示证据，改过程后撤销旧选择',
+    (await scratch.innerText()).includes('缺少 B') && await scratch.locator('select').inputValue() === ''
+    && await page.locator('.generate').isDisabled())
+  const recorded = []
+  const captureCause = req => {
+    if (['POST','PUT'].includes(req.method()) && /\/api\/(?:error\/records(?:\/[^/]+\/confirm)?|diagnosis\/explain)$/.test(req.url())) {
+      recorded.push(req.postDataJSON())
+    }
+  }
+  page.on('request', captureCause)
+  await chooseCause()
   await page.getByRole('button', { name: '生成启发式讲解' }).click()
   await page.locator('.recommend-card .question').first().waitFor({ timeout: 10000 })
+  page.off('request', captureCause)
+  check('诊断台按学生选择建档、确认与讲解，过程留在本页',
+    recorded.length === 3 && recorded.every(r => r.errorType === 'METHOD_MISSING' && !r.studentNote
+      && !JSON.stringify(r).includes('X0=')))
+  const currentStep = page.locator('.steps [aria-current="step"]')
+  check('诊断台：生成讲解后进度到达分层练习', (await currentStep.innerText()).includes('分层练习') &&
+    await page.locator('.steps .done').count() === 3 && await page.locator('.explain-text').isVisible())
   const recommendationButton = page.locator('.recommend-card button.question').first()
   let recommendationOpened = false
   if (await recommendationButton.count()) {
@@ -1577,13 +1673,17 @@ try {
     JSON.stringify({ clickableQuestions: await recommendationButton.count(), recommendationOpened })
   )
 
+  await page.locator('textarea').first().fill('手动替换为新的题目')
+  check('诊断台：改题后撤下旧讲解、匹配和推荐',
+    (await currentStep.innerText()).includes('录入题目') && await page.locator('.match-list,.recommend-card,.explain-detail').count() === 0)
   // 新图识别期间保留旧题文本和映射时，旧操作不能继续发起诊断或讲解。
   ocrTaskDelayMs = 5000
   await open(page, '/diagnosis')
   await page.locator('textarea').first().fill('上一题文本用于检查 OCR 上传期间的旧状态')
   await page.getByRole('button', { name: '匹配知识点' }).click()
   await page.locator('.match-list').waitFor({ timeout: 5000 })
-  const oldExplainReady = await page.getByRole('button', { name: '生成启发式讲解' }).isEnabled()
+  await chooseCause()
+  const oldExplainReady = await waitFor(() => page.getByRole('button', { name: '生成启发式讲解' }).isEnabled())
   await page.locator('.ocr-upload input[type="file"]').setInputFiles({
     name: 'question.png', mimeType: 'image/png', buffer: Buffer.from('mock-image')
   })
@@ -1602,21 +1702,39 @@ try {
   await waitFor(async () => (await page.locator('textarea').first().inputValue()) === ocrStem, 8000)
 
   for (const testCase of [
-    { name: 'OCR：高置信识别自动匹配并生成讲解', confidence: 0.95, automatic: true },
-    { name: 'OCR：低置信识别明确等待人工核对', confidence: 0.5, automatic: false }
+    { name: 'OCR：高分自动匹配，等待学生确认错因', confidence: 0.95, automatic: true },
+    { name: 'OCR：整题分数较高但局部低分时先核对', confidence: 0.814, lines: [{ score: 0.7327 }, { score: 0.9 }], automatic: false },
+    { name: 'OCR：低置信识别明确等待人工核对', confidence: 0.5, automatic: false },
+    ...[0.7499, 0.75, 0.7501].flatMap(confidence => [0.7499, 0.75, 1].map(score => ({
+      name: `OCR 置信度边界，整题 ${confidence}，最低行 ${score}`,
+      confidence, lines: [{ score: 1 }, { score }, { score: 0.91 }],
+      automatic: confidence >= 0.75 && score >= 0.75
+    })))
   ]) {
     ocrConfidence = testCase.confidence
+    ocrLines = testCase.lines
     await open(page, '/diagnosis')
     const mapBeforeOcr = mapRequestCount
     const explainBeforeOcr = explainRequestCount
     lastErrorRecordPayload = null
-    await page.locator('.ocr-upload input[type="file"]').setInputFiles({
-      name: 'question.png', mimeType: 'image/png', buffer: Buffer.from('mock-image')
-    })
-    await waitFor(async () => (await page.locator('textarea').first().inputValue()) === ocrStem)
-    await sleep(300)
-    const followUp = await page.locator('.ocr-follow-up').innerText().catch(() => '')
-    const generated = (await page.locator('.explain-text').innerText().catch(() => '')).includes('本题讲解')
+    const [poll] = await Promise.all([
+      page.waitForResponse(r => r.url().endsWith('/api/error/tasks/OCR1'), { timeout: 15000 }),
+      page.locator('.ocr-upload input[type="file"]').setInputFiles({
+        name: 'question.png', mimeType: 'image/png', buffer: Buffer.from('mock-image')
+      })
+    ])
+    const received = await waitFor(async () => (await page.locator('#question-stem').inputValue()) === ocrStem)
+    if (!received || !poll.ok()) throw new Error(testCase.name + ' 未收到本次 OCR 题干')
+    // 自动匹配只到题目关联。保存与讲解必须由学生明确发起。
+    // 低分场景保留观察窗口，避免在误触发的请求发出前就判定通过。
+    if (testCase.automatic) {
+      await waitFor(async () => (await page.locator('.ocr-follow-up').innerText()).includes('已关联'))
+      await sleep(300)
+    } else {
+      await sleep(300)
+    }
+    const followUp = (await page.locator('.ocr-follow-up').allTextContents()).join('')
+    const generated = (await page.locator('.explain-text').allTextContents()).join('').includes('本题讲解')
     const actual = {
       mapRequests: mapRequestCount - mapBeforeOcr,
       explainRequests: explainRequestCount - explainBeforeOcr,
@@ -1627,19 +1745,177 @@ try {
     check(
       testCase.name,
       testCase.automatic
-        ? actual.mapRequests === 1 && actual.explainRequests === 1 && actual.generated && /自动|生成/.test(followUp)
+        ? actual.mapRequests === 1 && actual.explainRequests === 0 && !actual.generated && followUp.includes('已关联')
+          && !lastErrorRecordPayload && await page.locator('.generate').isDisabled()
         : actual.mapRequests === 0 && actual.explainRequests === 0 && !actual.generated && actual.matchDisabled && /核对/.test(followUp),
       JSON.stringify(actual)
     )
     if (testCase.automatic) {
-      check(
-        'OCR：自动讲解保留关联题目',
-        lastErrorRecordPayload?.qId === 'Q_0301',
-        JSON.stringify(lastErrorRecordPayload)
-      )
+      const choice = page.locator('.cause-check select')
+      check('高分匹配不会预选错因', await choice.inputValue() === '')
+      await chooseCause('METHOD_MISSING')
+      check('只改选择不发出写入和讲解', !lastErrorRecordPayload && explainRequestCount === explainBeforeOcr)
+      await page.locator('.generate').click()
+      await waitFor(async () => (await page.locator('.explain-text').innerText()).includes('本题讲解'))
+      check('OCR：学生确认后按关联题目与所选错因生成一次讲解',
+        lastErrorRecordPayload?.qId === 'Q_0301' && lastErrorRecordPayload?.errorType === 'METHOD_MISSING'
+        && explainRequestCount === explainBeforeOcr + 1 && (await page.locator('.explain-text').innerText()).includes('本题讲解'),
+        JSON.stringify(lastErrorRecordPayload))
+    }
+    if (!testCase.automatic) {
+      const scope = testCase.name
+      const acknowledge = page.getByRole('button', { name: '我已核对识别结果，继续' })
+      await acknowledge.click()
+      const warningCleared = await page.locator('.ocr-alert').count() === 0
+      const matchEnabled = !(await page.getByRole('button', { name: '匹配知识点' }).isDisabled())
+      const promptCleared = !(await page.locator('.ocr-follow-up').allTextContents()).some(text => text.includes('请先核对'))
+      check(`OCR：${scope}人工确认清除提醒并解锁匹配`,
+        warningCleared && promptCleared && matchEnabled && mapRequestCount === mapBeforeOcr,
+        JSON.stringify({ warningCleared, promptCleared, matchEnabled, mapRequests: mapRequestCount - mapBeforeOcr }))
+      const mapBeforeAcknowledgedMatch = mapRequestCount
+      await page.getByRole('button', { name: '匹配知识点' }).click()
+      const matchRequested = await waitFor(async () => mapRequestCount === mapBeforeAcknowledgedMatch + 1
+        && await page.locator('.match-list').isVisible())
+      check(`OCR：${scope}人工确认后允许提交知识点匹配`, matchRequested, JSON.stringify({ mapRequestCount, mapBeforeAcknowledgedMatch }))
     }
   }
   ocrConfidence = 0.95
+
+  // 纯高分也可能混入 SQL 符号和数字错误。只允许将人工改好的内容发往匹配接口。
+  const suspect = '单价不低于1的记录\nB.status=在用 AND price>二1000\nAS device-count'
+  const corrected = '单价不低于1000的记录\nB.status=在用 AND price>=1000\nAS device_count'
+  ocrInput = suspect
+  ocrLines = [{ score: 0.96 }]
+  await open(page, '/diagnosis')
+  const priorMaps = mapRequestCount
+  const priorExplanations = explainRequestCount
+  const sample = await page.screenshot({ clip: { x: 0, y: 0, width: 24, height: 24 } })
+  await page.locator('.ocr-upload input[type="file"]').setInputFiles({
+    name: 'sql.png', mimeType: 'image/png', buffer: sample
+  })
+  await waitFor(async () => (await page.locator('textarea').first().inputValue()) === suspect)
+  await sleep(300)
+  const alert = (await page.locator('.ocr-alert').allTextContents()).join(' ')
+  const matchButton = page.getByRole('button', { name: '匹配知识点' })
+  check('OCR：高分疑点按行提示并暂停自动匹配',
+    /数字/.test(alert) && /运算符/.test(alert) && /标识符/.test(alert) && !/75%/.test(alert)
+      && await matchButton.isDisabled() && priorMaps === mapRequestCount && priorExplanations === explainRequestCount,
+    JSON.stringify({ alert, priorMaps, mapRequestCount }))
+  const original = page.locator('.upload-card details')
+  check('OCR：自动展开原图，进度停在题干核对',
+    await original.locator('img').isVisible() && /核对/.test(await page.locator('.steps [aria-current="step"]').innerText()))
+  await original.locator('summary').press('Enter')
+  check('OCR：键盘能收起原图', !await original.locator('img').isVisible())
+  await original.locator('summary').press('Enter')
+  check('OCR：复核可在题干旁查看本次原图',
+    await original.locator('img').isVisible() && await original.locator('img').evaluate(img => img.naturalWidth === 24))
+  const jump = page.locator('.ocr-alert button').filter({ hasText: '运算符' }).first()
+  await jump.press('Enter')
+  const selected = await page.locator('#question-stem').evaluate(el =>
+    document.activeElement === el && el.value.slice(el.selectionStart, el.selectionEnd))
+  check('OCR：键盘可从疑点直接定位到待核对的符号', selected === '>二', JSON.stringify({ selected }))
+  await page.keyboard.insertText('>=')
+  check('OCR：修改一个符号后剩余疑点仍阻止匹配',
+    /标识符/.test(await page.locator('.ocr-alert').innerText()) && await matchButton.isDisabled()
+      && priorMaps === mapRequestCount && priorExplanations === explainRequestCount)
+  await page.locator('textarea').first().fill(corrected)
+  check('OCR：修改题干时保留展开的原图', await original.locator('img').isVisible())
+  const request = page.waitForRequest(r => r.url().endsWith('/api/diagnosis/map') && r.method() === 'POST')
+  await matchButton.click()
+  check('OCR：人工改写后使用订正题干匹配',
+    (await request).postDataJSON().text === corrected && await page.locator('.ocr-alert').count() === 0)
+  ocrInput = 'SELECT box_id, price\nFROM Goods\nWHERE b0x_id >= 20'
+  ocrConfidence = 0.998
+  ocrLines = ocrInput.split('\n').map(text => ({ text, score: 0.998 }))
+  await open(page, '/diagnosis')
+  const beforeSimilar = mapRequestCount
+  await page.locator('.ocr-upload input[type="file"]').setInputFiles({
+    name: 'similar.png', mimeType: 'image/png', buffer: sample
+  })
+  const similar = page.locator('.ocr-alert button').filter({ hasText: '形近字段' }).first()
+  await similar.click({ timeout: 12000 })
+  const focusedField = await page.locator('#question-stem').evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd))
+  check('OCR：高分形近列名拦截并定位条件列', focusedField === 'b0x_id' &&
+    await matchButton.isDisabled() && mapRequestCount === beforeSimilar, focusedField)
+  await page.keyboard.insertText('box_id')
+  check('OCR：订正形近字段后解除提醒', await matchButton.isEnabled() && await page.locator('.ocr-alert').count() === 0)
+  ocrConfidence = 0.95
+  ocrInput = ocrStem
+  ocrLines = undefined
+
+  // OCR 预选没有对应的题库题目，需给学生机会纠正前三名以外的知识点。
+  unlinkedOcr = true
+  await open(page, '/diagnosis')
+  lastErrorRecordPayload = null
+  const beforeUnlinked = explainRequestCount
+  await page.locator('.ocr-upload input[type="file"]').setInputFiles({
+    name: 'unlinked.png', mimeType: 'image/png', buffer: Buffer.from('mock-image')
+  })
+  await waitFor(async () => /请核对|讲解已生成/.test(await page.locator('.ocr-follow-up').innerText()))
+  const pendingText = await page.locator('.ocr-follow-up').innerText()
+  check('OCR：未关联题目时预选不自动写入或讲解',
+    !lastErrorRecordPayload && explainRequestCount === beforeUnlinked && /请核对/.test(pendingText),
+    JSON.stringify({ pendingText, record: lastErrorRecordPayload }))
+  const more = page.locator('.more-candidates')
+  if (await more.isVisible()) {
+    await more.click()
+    await more.locator('input').first().fill('KP0001')
+    await page.getByRole('option', { name: /KP0001/ }).click()
+    await waitFor(async () => (await page.locator('.linked-question').innerText()).includes('Q_0301'))
+    await chooseCause()
+    await page.getByRole('button', { name: '生成启发式讲解' }).click()
+    await waitFor(async () => explainRequestCount > beforeUnlinked)
+  }
+  check('诊断：可搜索第四名并用更正后的知识点和题号建档',
+    lastErrorRecordPayload?.kpId === 'KP0001' && lastErrorRecordPayload?.qId === 'Q_0301'
+      && explainRequestCount === beforeUnlinked + 1, JSON.stringify(lastErrorRecordPayload))
+  unlinkedOcr = false
+
+  // 前缀相同的题不能替学生关联到旧题。
+  ocrInput = ocrStem + '，且 Grade < 100'
+  await open(page, '/diagnosis')
+  lastErrorRecordPayload = null
+  await page.locator('.ocr-upload input[type="file"]').setInputFiles({
+    name: 'longer.png', mimeType: 'image/png', buffer: Buffer.from('mock-image')
+  })
+  await waitFor(async () => /请核对|讲解已生成/.test(await page.locator('.ocr-follow-up').innerText()))
+  check('OCR：多一个条件的题干不能预选前缀相同的题号',
+    !lastErrorRecordPayload && !(await page.locator('.linked-question').innerText()).includes('Q_0301'))
+  ocrInput = ocrStem
+
+  // 两张图片连续上传，旧任务的成功响应先于新任务返回，不能覆盖新题或触发建档。
+  await open(page, '/diagnosis')
+  const beforeSwitch = explainRequestCount
+  lastErrorRecordPayload = null
+  const taskRoute = '**/api/error/tasks/OCR1'
+  const newStem = ocrStem.replace('>', '<')
+  let taskReads = 0
+  let releaseFirst
+  const firstPending = new Promise(resolve => { releaseFirst = resolve })
+  await page.route(taskRoute, async route => {
+    const old = ++taskReads === 1
+    if (old) await firstPending
+    await route.fulfill({ json: { code: 0, data: {
+      taskId: 'OCR1', status: 'SUCCESS', confidence: 0.96, fields: { stem: old ? ocrStem : newStem }
+    } } })
+  })
+  const uploadMock = name => page.locator('.ocr-upload input[type="file"]').setInputFiles({
+    name, mimeType: 'image/png', buffer: Buffer.from('mock-image')
+  })
+  await uploadMock('first.png')
+  const firstStarted = await waitFor(() => taskReads === 1)
+  const nextUpload = page.waitForResponse(r => r.url().endsWith('/api/error/upload'))
+  await uploadMock('second.png')
+  await nextUpload
+  releaseFirst()
+  await waitFor(async () => /请核对|讲解已生成/.test(await page.locator('.ocr-follow-up').innerText()))
+  const activeText = await page.locator('textarea').first().inputValue()
+  check('OCR：换图后忽略在途旧响应并继续新任务',
+    firstStarted && taskReads === 2 && activeText === newStem, JSON.stringify({ taskReads, activeText }))
+  check('OCR：比较符不同不能把新题作为原题自动入库',
+    activeText === newStem && !lastErrorRecordPayload && explainRequestCount === beforeSwitch
+      && (await page.locator('.ocr-follow-up').innerText()).includes('请核对'), activeText)
+  await page.unroute(taskRoute)
 
   // 防并发：OCR 查询慢于轮询间隔（2000ms）时，下一 tick 必须跳过，不能叠加出并发请求
   ocrTaskDelayMs = 3500

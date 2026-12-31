@@ -34,7 +34,7 @@
                 <el-tooltip placement="bottom-start" trigger="click" :show-after="0">
                   <template #content>
                     <div class="caveat-pop">
-                      综合掌握取五维均值；正确率为前端估算（1 − 已确认错题 / 总练习），非后端口径，不用于结项/答辩；样本充分度按 20 次展示参考，非算法阈值。
+                      综合掌握度取已有维度的平均值。正确率根据练习总数和已确认错题数估算，漏记错题会使估算偏高。
                     </div>
                   </template>
                   <button type="button" class="caveat-btn" aria-label="查看口径说明">
@@ -70,23 +70,22 @@
               :value="hasSamples ? accuracyPct : null"
               :target="60"
               :danger-below="45"
-              :caption="'口径：1 − 已确认错题 / 总练习'"
+              :caption="hasSamples ? '根据已确认错题和练习次数估算' : '完成练习后显示'"
             />
           </div>
 
           <div class="confidence">
-            <div class="confidence-title">数据可信度 <span>（不是分数）</span></div>
+            <div class="confidence-title">练习记录</div>
             <MetricBar
               class="baseline-row"
-              label="样本充分度"
+              label="练习进度"
               :value="samplePct"
               tone="neutral"
               :display-value="`${portrait?.totalPractice ?? 0} / 20 次`"
-              :caption="samplePct >= 100 ? '样本充足，薄弱点排名可参考' : '样本积累中，结论仅供参考'"
+              :caption="samplePct >= 100 ? '已完成首轮 20 次练习' : '先完成 20 次练习，观察薄弱点变化'"
             />
           </div>
           <div class="hero-stats">
-            <span>训练样本 {{ portrait?.totalPractice ?? 0 }} 次</span>
             <span>已确认错误 {{ portrait?.totalError ?? 0 }} 条</span>
             <span>薄弱知识点 {{ weakest.length }} 项</span>
             <span>截至 {{ portrait?.statDate || "—" }}</span>
