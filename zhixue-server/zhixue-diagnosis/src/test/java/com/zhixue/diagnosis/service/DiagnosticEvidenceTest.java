@@ -13,6 +13,8 @@ class DiagnosticEvidenceTest {
         assertThat(MappingQuery.expand("省略 DISTINCT 时 SELECT 默认会不会保留重复的行？")).startsWith("单表查询");
         assertThat(MappingQuery.expand("请结合视图与授权，只允许医生查看自己的病人。")).startsWith("视图机制");
         assertThat(MappingQuery.expand("请创建存储过程，用游标求和并给出调用语句。")).startsWith("存储过程");
+        assertThat(MappingQuery.expand("请编写存储过程，用游标遍历发票并给出调用示例。"))
+                .startsWith("存储过程与存储函数");
         for (String text : List.of("物理设计时如何选择聚簇索引？","SELECT DISTINCT 与 UNION ALL 的默认去重有何区别？",
                 "编写存储过程，重点说明游标的逐行读取。","如何用 GRANT 授予整个表的访问权？",
                 "下列哪项正确？ A.创建索引有什么作用 B.删除索引","请不要使用视图机制进行授权。",
@@ -79,5 +81,41 @@ class DiagnosticEvidenceTest {
         assertThat(ErrorTypeClassifier.classify(q,"A",true,null,0,null)).isNull();
         assertThat(ErrorTypeClassifier.classify(q,"",false,null,0,null))
                 .isEqualTo(ErrorTypeClassifier.METHOD_MISSING);
+    }
+    @Test
+    void keepsRelationalTasksVisibleWhenThereAreManyDataValues() {
+        String division = "已知关系 P(A,B) 和 Q(B)，元组为 (a,b)、(d,b)，计算 P\u00f7Q。";
+        assertThat(MappingQuery.expand(division)).startsWith("专门关系运算").endsWith(division);
+        String er = "请画出 E-R 图，标明实体及属性，说明联系的类型和属性。";
+        assertThat(MappingQuery.expand(er)).startsWith("概念模型与 E-R 图").endsWith(er);
+        for (String other : List.of("表中备注是 '求 R\u00f7S'，请定位记录。",
+                "分数等于 P\u00f7Q，计算结果。", "把 E-R 图转换为关系模式，列出实体和联系的属性。",
+                "局部 E-R 图集成时怎样消解实体、联系和属性冲突？",
+                "下列说法正确的是（ ）。 A. 用 E-R 图标出实体、属性和联系的类型。")) {
+            assertThat(MappingQuery.expand(other)).isEqualTo(other);
+        }
+    }
+
+    @Test
+    void queriesDistinguishEvidenceFromDistractorsAndCompetingTasks() {
+        var checks = java.util.Map.of(
+                "在建表时应怎样定义实体完整性？", "实体完整性 ",
+                "使用 SQL 从 Book 表查出缺少书号的记录。", "单表查询 ",
+                "如何用 WITH 命名中间结果，在同一 SQL 语句里复用？", "WITH子句 ",
+                "使用 UNION 编写查询并说明去重差异。", "集合查询 ",
+                "在存储过程中用游标逐行统计分数。", "游标的定义与使用 ");
+        checks.forEach((text, prefix) -> {
+            String expanded = MappingQuery.expand(text);
+            org.junit.jupiter.api.Assertions.assertTrue(expanded.startsWith(prefix), text);
+            org.junit.jupiter.api.Assertions.assertTrue(expanded.endsWith(text), text);
+        });
+        for (String text : java.util.List.of(
+                "如何用 WITH RECURSIVE 递归查询并命名结果？",
+                "如何在建表时定义实体完整性与参照完整性？",
+                "选项中说法正确的是（ ）。 A. 在建表时定义实体完整性 B. 使用游标统计数据",
+                "为什么不要求使用游标逐行处理？", "SQL 查询日志里字符串 'WITH 命名中间结果' 出现的次数。",
+                "在两张表中找出没有匹配订单的记录。", "不要使用 UNION 编写查询。")) {
+            org.junit.jupiter.api.Assertions.assertEquals(text, MappingQuery.expand(text), text);
+        }
     }
 }

@@ -108,6 +108,16 @@ final class MappingQuery {
     private static final Pattern LEVEL_TASK = pattern("三级模式|外模式|内模式");
     private static final Pattern SQL_OBJECT = pattern("视图|基本表|存储文件");
     private static final Pattern BCNF = pattern(keyword("BCNF"));
+    private static final Pattern DEFINE_ENTITY = pattern(
+            "(?:建表|创建表|创建基本表|CREATE\\s+TABLE).{0,40}(?:定义|实现|保证|设置).{0,12}实体完整性");
+    private static final Pattern MISSING_COLUMN = pattern(
+            "(?:查询|找出|筛选|查出|选出|列出).{0,24}(?:缺少|缺失|未填写|为空值).{1,16}(?:行|记录|元组)");
+    private static final Pattern COMMON_TABLE = pattern(keyword("WITH"));
+    private static final Pattern NONRECURSIVE_USE = pattern("命名|中间结果|复用|临时结果");
+    private static final Pattern WITH_MODIFIER = pattern("递归|RECURSIVE|CHECK\\s+OPTION|ROLLUP|授权|GRANT|视图");
+    private static final Pattern UNION_QUERY = pattern("(?:使用|用|利用)\\s*UNION(?![A-Z0-9_]).{0,12}(?:查询|编写|写出)");
+    private static final Pattern CURSOR_TASK = pattern(
+            "(?:使用|用|打开|声明|定义)\\s*游标.{0,16}(?:统计|逐行|遍历|提取|循环|读取|处理)");
     private static final Pattern DEFINE_REFERENCE = pattern(
             "(?:建表|创建表|创建基本表|CREATE\\s+TABLE).{0,38}(?:定义|设置|声明|实现).{0,30}参照完整性");
     private static final Pattern INFER_FD = pattern("(?:推出|推断|确定|得到).{0,12}(?:哪条|哪些|哪个)函数依赖");
@@ -125,6 +135,9 @@ final class MappingQuery {
             "[A-Z_]\\w*\\s*[(（][\\w\\s,，]+[)）].{0,100}?[A-Z_]\\w*\\s*[(（][\\w\\s,，]+[)）]");
     private static final Pattern NO_MATCH = pattern(
             "(?:查询|找出|查出|列出).{0,24}(?:从未|未曾|没有).{0,16}(?:过|出现|参与|使用|参加|选修|借阅)");
+    private static final Pattern ER_RELATIONSHIP = pattern(
+            "(?:画出|绘制|写出|描述|标明|标出).{0,30}E\\s*[-－]?\\s*R\\s*图.{0,70}联系的?(?:类型|基数|属性)");
+    private static final Pattern RELATION_SCHEMA = pattern("关系\\s*[A-Z]\\s*[(（][A-Z0-9_,，\\s]{1,80}[)）]");
     private static final Pattern DEFINITIONS = pattern("含义|概念|分别是什么|定义|各指什么");
     private static final Pattern DESIGN_CHOICE = pattern(
             "作为属性.{0,12}(?:还是|或是).{0,8}实体|作为实体.{0,12}(?:还是|或是).{0,8}属性");
@@ -134,6 +147,28 @@ final class MappingQuery {
 
     // 只补充题目明确要求的操作。已有分解的判定、单表否定条件和视图用途不推断为构造任务。
     private static void addTaskIntents(String flat, List<String> intents) {
+        // 限定在题干明确要求的操作上。多目标题不强制改写，交给原候选排序。
+        if (DEFINE_ENTITY.matcher(flat).find() && !flat.contains("参照") && !flat.contains("命名")
+                && !flat.contains("外码") && !flat.contains("外键")) {
+            intents.add("实体完整性 主码 PRIMARY KEY 唯一 非空 主码约束 列级约束 表级约束");
+        }
+        if (SQL.matcher(flat).find() && MISSING_COLUMN.matcher(flat).find()
+                && !MULTIPLE_TABLES.matcher(flat).find() && !JOIN.matcher(flat).find()
+                && !SET_QUERY.matcher(flat).find() && !COMMAND.matcher(flat).find()) {
+            intents.add("单表查询 SELECT FROM WHERE 筛选满足条件的记录 IS NULL");
+        }
+        if (COMMON_TABLE.matcher(flat).find() && NONRECURSIVE_USE.matcher(flat).find()
+                && !WITH_MODIFIER.matcher(flat).find()) {
+            intents.add("WITH子句 命名的临时结果集 当前语句有效 普通表表达式 子查询");
+        }
+        if (UNION_QUERY.matcher(flat).find() && (flat.contains("去重") || flat.contains("重复"))
+                && !flat.contains("递归") && !COMMON_TABLE.matcher(flat).find()) {
+            intents.add("集合查询 SELECT 结果 集合操作 并 UNION 交 INTERSECT 差 EXCEPT 重复元组 UNION ALL");
+        }
+        if (CURSOR_TASK.matcher(flat).find() && !flat.contains("触发器")
+                && !(ROUTINE.matcher(flat).find() && CALL.matcher(flat).find())) {
+            intents.add("游标的定义与使用 多行查询 逐行提取 DECLARE CURSOR OPEN FETCH CLOSE");
+        }
         boolean bcnf = BCNF.matcher(flat).find();
         if (bcnf && LOSSLESS_TASK.matcher(flat).find()
                 && !flat.contains("是否无损") && !flat.contains("判断是否")) {
@@ -158,10 +193,11 @@ final class MappingQuery {
             intents.add("数据库系统的特点 整体数据的结构化 数据共享 冗余度低");
         }
         if (flat.contains("实体") && flat.contains("属性") && flat.contains("联系")
-                && DEFINITIONS.matcher(flat).find() && !flat.contains("集成") && !flat.contains("转换")) {
+                && (DEFINITIONS.matcher(flat).find() || ER_RELATIONSHIP.matcher(flat).find())
+                && !flat.contains("集成") && !flat.contains("转换") && !flat.contains("冲突")) {
             intents.add("概念模型与 E-R 图 实体 属性 联系 信息世界 用户观点");
         }
-        if (DEFINE_REFERENCE.matcher(flat).find() && !flat.contains("违约") && !flat.contains("级联")
+        if (DEFINE_REFERENCE.matcher(flat).find() && !flat.contains("实体完整性") && !flat.contains("违约") && !flat.contains("级联")
                 && !flat.contains("触发器") && !flat.contains("删除")) {
             intents.add("参照完整性定义 外码 FOREIGN KEY REFERENCES 参照表 被参照表 主码");
         }
@@ -322,6 +358,10 @@ final class MappingQuery {
             return ""; // 查询对象中提到的命令不构成当前要求执行的操作。
         }
         if (!QUERY.matcher(task).find() && text.contains("关系") && DIVISION.matcher(task).find()) {
+            // 已给出关系模式和成组元组时，用运算含义抵消大量无语义的属性值。
+            if (RELATION_SCHEMA.matcher(text).find() && (text.contains("数据") || text.contains("元组"))) {
+                return "专门关系运算 关系代数 除运算 投影 象集 元组 被除关系 除关系";
+            }
             return "关系运算 除运算 象集";
         }
         if (ALGEBRA.matcher(task).find() && !SET_OPERATION.matcher(task).find()) {
