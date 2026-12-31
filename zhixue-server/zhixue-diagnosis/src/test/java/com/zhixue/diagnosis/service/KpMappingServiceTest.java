@@ -141,6 +141,25 @@ class KpMappingServiceTest {
     }
 
     @Test
+    void exactDecimalLeadIsAcceptedWithoutAcceptingAnythingJustBelowIt() {
+        var semantic = new KpMappingService(knowledgePointService, aiMappingRankClient, SCORE_SCALE,
+                AUTO_THRESHOLD, MARGIN, CONFIRM_FLOOR, true, true, false,
+                1.0, 0.0, 1.0, CONFIRM_FLOOR, AUTO_THRESHOLD, MARGIN, false);
+        String text = "关系数据库原理";
+        when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(List.of(
+                profile("A", "关系", 1L, "二维表"), profile("B", "事务", 1L, "原子性")));
+        // 固定校准到 0.60 和 0.50，随后让第二名略有提高。
+        when(aiMappingRankClient.rank(eq(text), anyList(), eq(true)))
+                .thenReturn(Optional.of(Map.of("A", 0.4054651081081643, "B", 0.0)))
+                .thenReturn(Optional.of(Map.of("A", 0.4054651081081643, "B", 1e-12)));
+        var boundary = semantic.match(request(text, null));
+        assertEquals(.60, boundary.top1().score());
+        assertEquals(.50, boundary.candidates().get(1).score());
+        assertEquals("AUTO", boundary.decision());
+        assertEquals("CONFIRM", semantic.match(request(text, null)).decision());
+    }
+
+    @Test
     void semanticRankingUsesBgeWhenCompleteScoresAreAvailable() {
         String text = "甲乙丙丁戊己庚辛壬癸";
         when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(List.of(
