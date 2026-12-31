@@ -181,7 +181,8 @@ public class TeacherStudentService {
             items.add(buildItem(userId, aggregate, kpByUser.getOrDefault(userId, List.of()),
                     NameMasker.mask(names.get(userId)), planProgress.getOrDefault(userId, new int[2])));
         }
-        items.sort(comparator(sortKey));
+        // SQL 分组没有并列顺序。分页与导出统一用唯一编号收尾，避免同分学生重复跨页。
+        items.sort(comparator(sortKey).thenComparing(TeacherStudentViews.StudentItem::userId));
         return items;
     }
 
@@ -373,7 +374,8 @@ public class TeacherStudentService {
                     kp == null ? null : kp.getName(),
                     round3(aggregate.mastery()), aggregate.events(), aggregate.errorCount()));
         }
-        result.sort(Comparator.comparingDouble(TeacherStudentViews.KpMastery::mastery));
+        result.sort(Comparator.comparingDouble(TeacherStudentViews.KpMastery::mastery)
+                .thenComparing(TeacherStudentViews.KpMastery::kpId));
         return result;
     }
 
