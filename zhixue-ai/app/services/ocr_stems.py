@@ -192,13 +192,33 @@ def _round_suffix(items, gray, columns, test, refs):
     return result
 
 
+def _repeated_stem(items, gray, columns, test):
+    """同一后缀在两行都被读成 1 或 I。要求两个字形独立支持小写 l。"""
+    name = columns[1]
+    if not name.endswith(("_1", "_I")):
+        return {}
+    if any(field.strip()[:-1].casefold() == name[:-1].casefold()
+           for field in columns.string.split(",")[1:]):
+        return {}
+    edits = {}
+    for row, match in ((0, columns), (2, test)):
+        ink = _aligned_ink(gray, items[row])
+        pos = match.end(1) - 1
+        index = len("".join(match.string[:pos].split()))
+        if not ink or _letter_score(features(ink[index])) < .80:
+            return {}
+        edits[row] = match.string[:pos] + "l" + match.string[pos+1:]
+    return edits
+
+
 def _paired_column(items, gray, columns, test, refs):
     import numpy as np
 
     if len(columns[1]) != len(test[1]) or "_" not in columns[1]:
         return {}
     if columns[1] == test[1]:
-        return _round_suffix(items, gray, columns, test, refs)
+        return (_repeated_stem(items, gray, columns, test)
+                or _round_suffix(items, gray, columns, test, refs))
     diff = [i for i, (a, b) in enumerate(zip(columns[1], test[1], strict=True)) if a != b]
     if len(diff) != 1:
         return {}
@@ -245,7 +265,7 @@ def paired_fields(items, gray):
     if not columns or not table or not test:
         return {}
     name = re.fullmatch(r"[A-Za-z]{2,26}([O0])\d{1,5}", table[1], re.ASCII)
-    if not name and columns[1] == test[1] and not columns[1].endswith(("_0", "_O")):
+    if not name and columns[1] == test[1] and not columns[1].endswith(("_0", "_O", "_1", "_I")):
         return {}
     source = _aligned_ink(gray, items[1])
     refs = _round_refs(items, gray, source)

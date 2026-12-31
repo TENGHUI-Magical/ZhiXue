@@ -73,13 +73,18 @@ function checkSimilarFields(lines: string[], source: OcrSource | undefined,
       duplicates.clear();
       filtering ||= /\bWHERE\b/i.test(code);
       if (!filtering) continue;
+      for (const [, name] of code.matchAll(/\b(?:WHERE|AND|OR)\s+(\w+_\|)\s*(?=[=<>!])/gi)) {
+        note(i + 1, "字段末尾竖笔", name, name);
+      }
       for (const [, word] of code.matchAll(/\b(?:WHERE|AND|OR)\s+([a-z_]\w{3,62})\s*(?=[=<>!])/gi)) {
         const prior = fields.get(shapeKey(word));
         if (!prior?.name) continue;
         if (prior.name === word) {
           // 小写 o 没有数字笔画参照时容易在两个位置一起误读，仅提示行分偏低的一处。
           const a = score(i), b = score(prior.row);
-          if (prior.row !== i && word.endsWith("_o") && a && b && Math.min(a, b) < .97) {
+          if (prior.row !== i && word.endsWith("_I") && a && b) {
+            note(i + 1, "字段末尾竖笔", word, word);
+          } else if (prior.row !== i && word.endsWith("_o") && a && b && Math.min(a, b) < .97) {
             note((a <= b ? i : prior.row) + 1, "字母 o 与数字 0", word, word);
           }
           continue;
@@ -292,7 +297,7 @@ export function ocrReviewHints(text: string, source?: OcrSource): ReviewHint[] {
       const strong = hit?.text === line && typeof hit.score === "number" && hit.score >= .97 && hit.score <= 1
         && /^\s*(?:FROM|JOIN|INTO)\s+\w+;?\s*$/i.test(line);
       if (/[a-z]lI\d{2,}$|[A-Z]{2,}[a-z][A-Z]{2,}[a-z]/.test(name)) note(row, "表名中的大小写", name);
-      else if (/^[a-z]+[01][a-z]+\d{2,}$|^[a-z]+\d+o\d*$/i.test(name)) note(row, "表名中的数字", name);
+      else if (/^[a-z]+[01][a-z]+\d{2,}$|^[a-z]+\d+o\d*$|^[a-z]+111\d+$/i.test(name)) note(row, "表名中的数字", name);
       // 只有逐行对齐、分数很高且编号前仅有一根字母竖笔，才按常规三位编号处理。
       else if (strong && (hit.score ?? 0) >= .995 && /[^lI1][lI]1\d{2}$/.test(name)) continue;
       // 高分长编号前只有一根小写 l 时沿用普通编号规则，连续竖笔仍须复核。

@@ -4,6 +4,24 @@ import { ocrReviewHints as reviewItems } from "../src/utils/ocrReview.ts";
 
 const ocrReviewHints = text => reviewItems(text).map(hint => hint.title);
 
+test("即使两行都高分，也应定位同形竖笔、断裂后缀和表名中的连续竖笔", () => {
+  for (const [name, condition] of [["task_I", "task_|"], ["task_I", "task_I"]]) {
+    const sql = "SELECT " + name + ", fee\nFROM Yard\nWHERE " + condition + " > 15";
+    const rows = sql.split("\n").map(text => ({text, score:.999}));
+    assert.ok(reviewItems(sql, rows).some(h => h.row === 3 && h.target === condition), sql);
+  }
+  assert.equal(reviewItems("FROM We11123", [{text:"FROM We11123",score:.997}])[0]?.target, "We11123");
+  for (const [first, second] of [["mark_1", "mark_I"], ["mark_I", "mark_1"]]) {
+    const sql = "SELECT " + first + ", fee\nFROM Yard\nWHERE " + second + " > 15";
+    const rows = sql.split("\n").map(text => ({text, score:.999}));
+    assert.deepEqual(reviewItems(sql, rows), []);
+    rows[2].score = .93;
+    assert.equal(reviewItems(sql, rows)[0]?.target, second);
+  }
+  for (const text of ["WHERE flags | 2 > 0", "WHERE label = 'col_| < 5'", "FROM Unit110",
+    "SELECT code_1, code_l FROM t WHERE code_1=4"]) assert.deepEqual(reviewItems(text), []);
+});
+
 test("跨行表名、条件断词和表名中的相似笔画要复核，保留原名", () => {
   assert.match(ocrReviewHints("SELECT f\nFROM School\n28\nWHERE f > 3").join(), /表名间隔/);
   assert.match(ocrReviewHints("WHERE\nrate v >=\n3").join(), /字段间隔/);

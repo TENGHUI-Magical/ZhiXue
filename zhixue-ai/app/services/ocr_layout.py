@@ -86,10 +86,45 @@ def _blank_gap(left, right, gray) -> bool:
     return True
 
 
+def _inline_blank(item, gray):
+    """只在填空题提示词和行底细线同时存在时还原，保留正文破折号。"""
+    box, text, score = item
+    mark = re.search(r"(?:填入|使用|应为|称为|写作|记为)(—{2,4})(?=[一-鿿。；，])", text)
+    if not mark or text.count("——") != 1 or gray is None:
+        return item
+    import numpy as np
+
+    x, y, r, b = map(round, _bounds(item))
+    h, w = b-y, r-x
+    if min(x, y) < 0 or b > gray.shape[0] or r > gray.shape[1] or h < 18 or w < 3*h:
+        return item
+    patch = gray[y:b, x:r]
+    dark, paper = np.percentile(patch, [5, 85])
+    if paper-dark < 60:
+        return item
+    mask = patch < (dark+paper)/2
+    # 取空白线中间的连续笔迹，排除两边文字与穿过整行的横格。
+    center = round(w*(mark.start(1) + 1)/len(text))
+    columns = np.flatnonzero(mask.any(axis=0) & (mask.sum(axis=0) <= .20*h))
+    if not len(columns):
+        return item
+    for run in np.split(columns, np.flatnonzero(np.diff(columns) > 2)+1):
+        if len(run) < .52*h or not run[0]-.20*h <= center <= run[-1]+.20*h:
+            continue
+        rows = np.nonzero(mask[:, run])[0]
+        if np.quantile(rows, .10) < .60*h or np.ptp(rows) > .22*h:
+            continue
+        if len(run) > .75*w:
+            continue
+        return (box, text[:mark.start(1)] + "______" + text[mark.end(1):], score)
+    return item
+
+
 def restore_blanks(items: list, gray) -> list:
     """填空线按转写规范统一为六个下划线，合并时保留较低行分。"""
     result = []
-    for item in items:
+    for raw in items:
+        item = _inline_blank(raw, gray)
         if result and re.search(r"[一-鿿]$", result[-1][1]) and re.match(r"[一-鿿]", item[1]):
             left = result[-1]
             if _blank_gap(left, item, gray):
