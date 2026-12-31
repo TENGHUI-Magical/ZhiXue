@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: 智学领航 API
-  version: 2.3.3
+  version: 2.3.4
   description: |
     高校课程学情诊断系统接口契约 V2（唯一机器可读源）。
     人读语义、状态机与降级规则见 docs/01-接口契约V2.md；本文档只定义结构与字段，不重复业务解释。
@@ -262,7 +262,7 @@ paths:
   /api/error/records/{logId}/confirm:
     put:
       tags: [error]
-      summary: 确认错题（DRAFT → CONFIRMED，触发映射与推荐）
+      summary: 确认错题（DRAFT → CONFIRMED，原因不明允许 UNCLASSIFIED）
       parameters:
         - $ref: '#/components/parameters/LogId'
       requestBody:
@@ -276,7 +276,7 @@ paths:
                 kpId: { type: string, example: KP0201 }
                 errorType:
                   type: string
-                  enum: [CONCEPT_CONFUSION, METHOD_MISSING, STEP_OMISSION, CALCULATION_ERROR, BOUNDARY_ERROR]
+                  enum: [CONCEPT_CONFUSION, METHOD_MISSING, STEP_OMISSION, CALCULATION_ERROR, BOUNDARY_ERROR, UNCLASSIFIED]
                 correctedText: { type: string, maxLength: 2000 }
                 studentNote: { type: string, maxLength: 500 }
       responses:
@@ -975,7 +975,7 @@ components:
         errorType:
           type: [string, "null"]
           nullable: true
-          enum: [CONCEPT_CONFUSION, METHOD_MISSING, STEP_OMISSION, CALCULATION_ERROR, BOUNDARY_ERROR, null]
+          enum: [CONCEPT_CONFUSION, METHOD_MISSING, STEP_OMISSION, CALCULATION_ERROR, BOUNDARY_ERROR, UNCLASSIFIED, null]
         studentNote: { type: string, nullable: true, maxLength: 500 }
     ErrorRecordResponse:
       allOf:
@@ -1052,7 +1052,7 @@ components:
         kpId: { type: string, example: KP0201, maxLength: 32 }
         errorType:
           type: string
-          enum: [CONCEPT_CONFUSION, METHOD_MISSING, STEP_OMISSION, CALCULATION_ERROR, BOUNDARY_ERROR]
+          enum: [CONCEPT_CONFUSION, METHOD_MISSING, STEP_OMISSION, CALCULATION_ERROR, BOUNDARY_ERROR, UNCLASSIFIED]
         questionText: { type: string, nullable: true, maxLength: 2000 }
         forceRefresh: { type: boolean, default: false }
     ExplainDone:

@@ -11,17 +11,22 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class RequestPropertyTest {
     @Test
-    void confirmationAndDraftAllowExactlyTheFiveDeclaredCausesButOnlyDraftAllowsNull() {
+    void confirmationAndDraftAllowExactlyTheDeclaredCausesButOnlyDraftAllowsNull() {
         try (var factory = Validation.buildDefaultValidatorFactory()) {
             var validator = factory.getValidator();
             for (String key : List.of("CONCEPT_CONFUSION", "METHOD_MISSING", "STEP_OMISSION",
-                    "CALCULATION_ERROR", "BOUNDARY_ERROR")) {
+                    "CALCULATION_ERROR", "BOUNDARY_ERROR", "UNCLASSIFIED")) {
                 for (String value : new String[]{null, key, key.toLowerCase(Locale.ROOT),
-                        key + " ", key.substring(1), "UNCLASSIFIED", "", "OTHER"}) {
+                        key + " ", key.substring(1), "UNKNOWN", "", "OTHER"}) {
                     var confirm = new ConfirmRequest();
                     confirm.setKpId("K");
                     confirm.setErrorType(value);
                     var draft = new ErrorRecordCreate(1L, "token", "Q", "K", null, null, null, null, value, null);
+                    var explanation = new ExplainRequest();
+                    explanation.setLogId("L");
+                    explanation.setKpId("K");
+                    explanation.setErrorType(value);
+                    assertEquals(key.equals(value), validator.validate(explanation).isEmpty(), value);
                     assertEquals(key.equals(value), validator.validate(confirm).isEmpty(), value);
                     assertEquals(value == null || key.equals(value), validator.validate(draft).isEmpty(), value);
                 }
