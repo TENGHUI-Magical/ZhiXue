@@ -71,6 +71,108 @@ class PlanServiceTest {
     }
 
     @Test
+    void propertyOnlyMondayCanReachCourseLookupAcrossYearAndLeapDay() {
+        when(courseService.getActiveById(1L)).thenThrow(new BizException(ErrorCode.NOT_FOUND, "课程不存在"));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (LocalDate start : List.of(LocalDate.of(2024, 2, 26), LocalDate.of(2026, 12, 28))) {
+                for (int offset = 0; offset < 14; offset++) {
+                    LocalDate date = start.plusDays(offset);
+                    var req = new com.zhixue.plan.dto.PlanGenerateRequest(1L, date, 3 + offset % 3);
+                    var error = org.junit.jupiter.api.Assertions.assertThrows(BizException.class, () -> service.generate(req));
+                    assertEquals(offset % 7 == 0 ? ErrorCode.NOT_FOUND : ErrorCode.PARAM_ERROR,
+                            error.getErrorCode(), date.toString());
+                }
+            }
+        }
+    }
+
+    @Test
+    void propertyRecordOnlyWindowAndReplaysNeverCreatePractice() {
+        var plan = new StudyPlan();
+        plan.setPlanId(1L);
+        plan.setUserId(2L);
+        plan.setPlanCount(3);
+        plan.setDoneCount(1);
+        plan.setStatus("PENDING");
+        when(planMapper.selectById(1L)).thenReturn(plan);
+        var item = new StudyPlanItem();
+        item.setPlanId(1L);
+        item.setItemId(1L);
+        item.setQId("Q");
+        item.setIsDone(0);
+        when(itemMapper.selectOne(any())).thenReturn(item);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (int age = -2; age <= 10; age++) {
+                plan.setPlanDate(LocalDate.now(ZoneId.of("Asia/Shanghai")).minusDays(age));
+                var req = new CheckinRequest("Q", "token-" + age, false, null, null, null, null, null);
+                if (age < 0 || age > 7) {
+                    var err = org.junit.jupiter.api.Assertions.assertThrows(BizException.class, () -> service.checkin(1L, req));
+                    assertEquals(ErrorCode.PARAM_ERROR, err.getErrorCode(), "age=" + age);
+                    continue;
+                }
+                when(itemMapper.update(any(), any())).thenReturn(1, 0);
+                var first = service.checkin(1L, req);
+                assertFalse(first.duplicate());
+                assertEquals(2, first.doneCount());
+                for (int retry = 0; retry < 3; retry++) {
+                    var replay = service.checkin(1L, req);
+                    assertEquals(true, replay.duplicate());
+                    assertEquals(first.doneCount(), replay.doneCount());
+                    assertFalse(replay.verified());
+                    org.junit.jupiter.api.Assertions.assertNull(replay.practiceId());
+                }
+                var other = new CheckinRequest("Q", "new-" + age, false, null, null, null, null, null);
+                var err = org.junit.jupiter.api.Assertions.assertThrows(BizException.class, () -> service.checkin(1L, other));
+                assertEquals(ErrorCode.DUPLICATE_SUBMIT, err.getErrorCode());
+            }
+        }
+        org.mockito.Mockito.verifyNoInteractions(practiceService);
+        org.mockito.Mockito.verify(planMapper, org.mockito.Mockito.times(8)).refreshProgress(1L);
+    }
+
+    @Test
+    void propertyObjectivePlanIgnoresCostAndSelfReportTogether() {
+        var plan = new StudyPlan();
+        plan.setUserId(2L);
+        plan.setPlanId(1L);
+        plan.setPlanCount(3);
+        plan.setDoneCount(0);
+        var item = new StudyPlanItem();
+        item.setQId("Q");
+        item.setKpId("K");
+        item.setItemId(5L);
+        item.setIsDone(0);
+        var q = new QuestionBank();
+        q.setQuestionType("单选");
+        q.setAnswerText("B");
+        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(itemMapper.selectOne(any())).thenReturn(item);
+        when(itemMapper.update(any(), any())).thenReturn(1);
+        when(questionBankService.getById("Q")).thenReturn(q);
+        when(practiceService.recordPlanCompletion(anyLong(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+                .thenAnswer(call -> {
+                    org.junit.jupiter.api.Assertions.assertNull(call.getArgument(6));
+                    return new PracticeService.PlanCompletion(8L, "Q", "PLAN", call.getArgument(5), false);
+                });
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (Integer cost : new Integer[]{null, 0, 1, 599, 86400}) {
+                for (boolean reported : List.of(true, false)) {
+                    for (String answer : List.of("A", "B")) {
+                        var req = new CheckinRequest("Q", "t-" + cost + reported + answer,
+                                true, answer, reported, cost, null, null);
+                        var result = service.checkin(1L, req);
+                        assertEquals(answer.equals("B"), result.isCorrect());
+                        assertEquals("AUTO", result.gradingMode());
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void duplicateCheckinReturns40900() {
         StudyPlan plan = new StudyPlan();
         plan.setPlanId(1L);
@@ -364,6 +466,31 @@ class PlanServiceTest {
             org.junit.jupiter.api.Assertions.assertFalse(result.verified());
             org.junit.jupiter.api.Assertions.assertFalse(result.duplicate());
             org.junit.jupiter.api.Assertions.assertEquals(1, result.doneCount());
+        }
+    }
+
+    @Test
+    void propertyOnlyUnfinishedPendingPlansBecomeOverdueAndReadingNeverMutatesRows() {
+        var plan = new StudyPlan();
+        plan.setPlanId(7L);
+        plan.setPlanCount(3);
+        when(planMapper.selectList(any())).thenReturn(List.of(plan));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (int offset : new int[]{-30, -1, 0, 1, 7}) {
+                LocalDate date = LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(offset);
+                plan.setPlanDate(date);
+                for (String status : List.of("PENDING", "DONE")) {
+                    plan.setStatus(status);
+                    for (int count = 0; count <= 3; count++) {
+                        plan.setDoneCount(count);
+                        var view = service.list(date, date).getFirst();
+                        assertEquals(offset < 0 && count < 3 && status.equals("PENDING")
+                                ? "OVERDUE" : status, view.status());
+                        assertEquals(status, plan.getStatus());
+                    }
+                }
+            }
         }
     }
 

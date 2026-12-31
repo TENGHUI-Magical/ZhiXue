@@ -131,7 +131,7 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
             FROM (
               <!-- 同日同题只取最优 1 次：答对优先；同日全错取当天最后一次错误（错因随最后一次），
                    其余重复作答不重复计权，避免同日刷分（docs/05 §2.3） -->
-              SELECT /*+ INDEX(practice_record idx_user_window) */
+              SELECT <if test="userIds != null and userIds.size() > 0">/*+ INDEX(practice_record idx_user_window) */</if>
                      user_id, kp_id, q_id, is_correct, error_type, created_at, practice_id,
                      ROW_NUMBER() OVER (
                        PARTITION BY user_id, q_id, DATE(created_at)
