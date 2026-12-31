@@ -300,6 +300,14 @@ export const streamExplain = async (
     const reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    const deliver = (frame: string) => {
+      try {
+        parseSseFrame(frame, onFrame);
+      } catch {
+        // 消费者异常只影响当前帧，包括没有空行结尾的最后一帧。
+        return;
+      }
+    };
     for (;;) {
       const { done, value } = await new Promise<ReadableStreamReadResult<Uint8Array>>(
         (resolve, reject) => {
@@ -324,17 +332,14 @@ export const streamExplain = async (
         throw toApiError(error, "讲解生成中断（30 秒无新内容），请重试");
       });
       if (done) break;
-      // 修复：归一化 CRLF 帧界（代理/HTTP2 可能发出 \r\n\r\n），与 parseSseFrame 的容错口径一致
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      const frames = buffer.split("\n\n");
+      // CR 和 LF 可能分属两个网络包，必须在拼接后识别完整的空行。
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() ?? "";
-      // 修复：onFrame 异常不中断整条流（坏回调只丢弃当前帧）
-      frames.forEach((frame) => {
-        try { parseSseFrame(frame, onFrame); } catch { /* 单帧异常不断流 */ }
-      });
+      frames.forEach(deliver);
     }
     buffer += decoder.decode();
-    if (buffer.trim()) parseSseFrame(buffer, onFrame);
+    if (buffer.trim()) deliver(buffer);
   } finally {
     disarm();
     signal.removeEventListener("abort", abortFromCaller);
