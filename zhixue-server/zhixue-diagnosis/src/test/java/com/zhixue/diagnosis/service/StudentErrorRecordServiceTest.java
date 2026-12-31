@@ -95,6 +95,64 @@ class StudentErrorRecordServiceTest {
 
     /** 边界探针 E06：Long.MAX 这类"正数但不存在"的 courseId 必须在落库前判 40400 */
     @Test
+    void propertyInvalidQuestionCannotLeaveAnOrphanRecord() {
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (long course : List.of(1L, 9L, 321L)) {
+                var inactive = question(course);
+                inactive.setIsActive(0);
+                for (var q : new QuestionBank[]{null, inactive, question(course + 1)}) {
+                    when(questionBankService.getById("Q_0201")).thenReturn(q);
+                    var draft = new ErrorRecordCreate(course, "token-" + course, "Q_0201",
+                            null, null, null, null, null, null, null);
+                    assertThatThrownBy(() -> service.create(draft)).isInstanceOf(BizException.class)
+                            .extracting("errorCode").isEqualTo(q == null || q.getIsActive() == 0
+                                    ? ErrorCode.NOT_FOUND : ErrorCode.PARAM_ERROR);
+                }
+            }
+        }
+        verify(mapper, never()).insert(any(StudentErrorRecord.class));
+    }
+
+    @Test
+    void propertyConfirmationRejectsInactiveAndMismatchedKnowledgePointsBeforeWriting() {
+        var draft = record("L", "DRAFT");
+        draft.setQId("Q_0201");
+        when(mapper.selectById("L")).thenReturn(draft);
+        when(questionBankService.getById("Q_0201")).thenReturn(question(1L));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (Integer active : new Integer[]{null, 0, 1}) {
+                for (Long course : new Long[]{null, 1L, 2L}) {
+                    if (Integer.valueOf(1).equals(active) && Long.valueOf(1).equals(course)) continue;
+                    var point = kp();
+                    point.setCourseId(course);
+                    point.setIsActive(active);
+                    when(knowledgePointService.getById("KP0201")).thenReturn(point);
+                    assertThatThrownBy(() -> service.confirm("L", confirmRequest())).isInstanceOf(BizException.class)
+                            .extracting("errorCode").isEqualTo(ErrorCode.PARAM_ERROR);
+                }
+            }
+        }
+        verify(mapper, never()).update(any(), any());
+    }
+
+    @Test
+    void propertyInvalidPageAndSizeNeverReachTheErrorList() {
+        for (int page : List.of(-1, 0, 1001, Integer.MAX_VALUE)) {
+            for (int size : List.of(1, 20, 50)) {
+                assertThatThrownBy(() -> service.page(page, size, null, null)).isInstanceOf(BizException.class)
+                        .extracting("errorCode").isEqualTo(ErrorCode.PARAM_ERROR);
+            }
+        }
+        for (int size : List.of(-1, 0, 51, Integer.MAX_VALUE)) {
+            assertThatThrownBy(() -> service.page(1, size, null, null)).isInstanceOf(BizException.class)
+                    .extracting("errorCode").isEqualTo(ErrorCode.PARAM_ERROR);
+        }
+        org.mockito.Mockito.verifyNoInteractions(mapper);
+    }
+
+    @Test
     void createRejectsNonexistentCourse() {
         when(mapper.selectOne(any())).thenReturn(null);
         lenient().when(courseService.getActiveById(999L))

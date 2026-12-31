@@ -335,6 +335,58 @@ class TeacherStudentServiceTest {
     }
 
     @Test
+    void propertyProgressIsNeverSwappedAndOffsetsCannotWrapToAnExistingStudent() {
+        when(courseService.getActiveById(1L)).thenReturn(courseOwnedBy(2L));
+        when(questionBankService.listQidsByCourse(1L)).thenReturn(List.of("Q"));
+        when(practiceRecordMapper.aggregateByUser(anyList(), any(), any())).thenReturn(List.of(
+                agg(2L, 5, 2, 1, 10, LocalDateTime.of(2026, 1, 1, 12, 0))));
+        when(practiceRecordMapper.aggregateByUserKp(anyList(), any(), eq(30.0), any(), any()))
+                .thenReturn(List.of(kp(2L, "K", 5, 1.0, 2)));
+        var progress = new UserPlanAgg();
+        progress.setUserId(2L);
+        when(studyPlanMapper.aggregateProgress(any(), any(), any())).thenReturn(List.of(progress));
+        when(userQueryService.findDisplayNames(any())).thenReturn(Map.of(2L, "张三"));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (int total : List.of(1, 3, 7, 20)) {
+                progress.setPlanTotal(total);
+                for (int done = 0; done <= total; done++) {
+                    progress.setPlanDone(done);
+                    var row = service.page(1L, 1, 20, "lastActiveDesc").records().getFirst();
+                    assertEquals(done, row.planDone());
+                    assertEquals(total, row.planTotal());
+                    assertEquals("张*", row.displayName());
+                }
+            }
+            for (int size : List.of(2, 3, 4, 20, 32, 50)) {
+                for (int page : List.of(Integer.MAX_VALUE / size + 2, 1073741825, Integer.MAX_VALUE)) {
+                    var result = service.page(1L, page, size, "lastActiveDesc");
+                    assertEquals(1, result.total());
+                    assertTrue(result.records().isEmpty(), page + "/" + size);
+                }
+            }
+        }
+    }
+
+    @Test
+    void propertyUnassignedOrForeignCourseBlocksAllTeacherViews() {
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (Long teacher : new Long[]{null, 1L, 3L, 99999L}) {
+                var course = courseOwnedBy(2L);
+                course.setTeacherId(teacher);
+                when(courseService.getActiveById(1L)).thenReturn(course);
+                assertEquals(ErrorCode.FORBIDDEN, assertThrows(BizException.class,
+                        () -> service.page(1L, 1, 1, "lastActiveDesc")).getErrorCode());
+                assertEquals(ErrorCode.FORBIDDEN, assertThrows(BizException.class,
+                        () -> service.learningRecords(1L, 2L, null, null, 1, 1)).getErrorCode());
+                assertEquals(ErrorCode.FORBIDDEN, assertThrows(BizException.class,
+                        () -> service.exportCsv(1L, "lastActiveDesc")).getErrorCode());
+            }
+        }
+    }
+
+    @Test
     void pageWithHugePageNumberReturnsEmptyInsteadOfServerError() {
         when(courseService.getActiveById(1L)).thenReturn(courseOwnedBy(2L));
         List<String> qIds = List.of("Q_1");

@@ -96,6 +96,51 @@ class RecommendationServiceTest {
     }
 
     @Test
+    void propertyLayerSelectionAvoidsDuplicatesAndPrioritizesFreshQuestions() {
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (int size = 0; size <= 6; size++) {
+                List<QuestionView> pool = java.util.stream.IntStream.range(0, size)
+                        .mapToObj(i -> question("Q" + i, 2)).toList();
+                when(questionBankService.listByKp(1L, "KP0201")).thenReturn(pool);
+                for (int mask = 0; mask < (1 << size); mask++) {
+                    var recent = new java.util.ArrayList<String>();
+                    for (int i = 0; i < size; i++) {
+                        if ((mask & (1 << i)) != 0) recent.add("Q" + i);
+                    }
+                    when(practiceRecordMapper.selectPracticedQids(eq(2L), eq(1L), any())).thenReturn(recent);
+                    var result = service.recommend(null, "KP0201", 1L);
+                    assertThat(result).hasSize(Math.min(size, 3));
+                    assertThat(result).extracting(Recommendation::qId).doesNotHaveDuplicates();
+                    assertThat(result).extracting(Recommendation::layer).doesNotHaveDuplicates();
+                    assertThat(result.stream().limit(size - recent.size()).map(Recommendation::qId)
+                            .noneMatch(recent::contains)).as("题池 %s，冷却 %s", size, recent).isTrue();
+                }
+            }
+        }
+        org.mockito.Mockito.verifyNoInteractions(recommendationRecordMapper);
+    }
+
+    @Test
+    void propertyAdvancePrefersNextDifficultyRegardlessOfLinkedPoolOrder() {
+        when(questionBankService.listByKp(1L, "KP0201")).thenReturn(List.of(question("A", 1), question("B", 2)));
+        when(knowledgePointService.successors("KP0201")).thenReturn(List.of("K2", "K3"));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (int index = 0; index <= 4; index++) {
+                var pool = new java.util.ArrayList<QuestionView>();
+                for (int i = 0; i < 4; i++) pool.add(question("C" + i, 2));
+                pool.add(index, question("hard", 3));
+                when(questionBankService.listByKpIdsIncludeSecondary(1L, List.of("K2", "K3"))).thenReturn(pool);
+                var result = service.recommend(null, "KP0201", 1L);
+                assertThat(result).extracting(Recommendation::qId).containsExactly("B", "A", "hard");
+            }
+        }
+        verify(questionBankService, org.mockito.Mockito.times(5))
+                .listByKpIdsIncludeSecondary(1L, List.of("K2", "K3"));
+    }
+
+    @Test
     void advancePrefersAvgPlusOne() {
         when(questionBankService.listByKp(1L, "KP0201"))
                 .thenReturn(List.of(question("Q_0201", 1), question("Q_0213", 2)));
@@ -273,6 +318,44 @@ class RecommendationServiceTest {
      * 事务内 REPEATABLE READ 快照看不到并发方已提交行（selectOne 返回 null 即等价模拟），
      * 只有事务结束后的新连接查询才能取到已落库批次。修复前直接抛 DuplicateKeyException。
      */
+    @Test
+    void propertyConcurrentWinnerIsReadAfterRollbackAtEveryFailurePosition() {
+        var record = new StudentErrorRecord();
+        record.setLogId("L");
+        record.setQId("skip");
+        record.setKpId("KP0201");
+        when(errorRecordService.getConfirmed("L")).thenReturn(record);
+        when(questionBankService.listByKp(1L, "KP0201")).thenReturn(List.of(
+                question("skip", 2), question("A", 2), question("B", 1), question("C", 3)));
+        var batch = new java.util.ArrayList<RecommendationRecord>();
+        for (int i = 0; i < 3; i++) {
+            var row = new RecommendationRecord();
+            row.setQId(List.of("A", "B", "C").get(i));
+            row.setRecommendationId(100L + i);
+            row.setIsAdopted(i % 2);
+            batch.add(row);
+        }
+        when(recommendationRecordMapper.selectList(any())).thenReturn(batch);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (int position = 0; position < 3; position++) {
+                var remaining = new java.util.concurrent.atomic.AtomicInteger(position);
+                org.mockito.Mockito.doAnswer(call -> {
+                    if (remaining.getAndDecrement() == 0) throw new DuplicateKeyException("duplicate");
+                    return 1;
+                }).when(recommendationRecordMapper).insert(any(RecommendationRecord.class));
+                org.mockito.Mockito.clearInvocations(transactionManager, recommendationRecordMapper);
+                var result = service.recommend("L", null, 1L);
+                assertThat(result).extracting(Recommendation::qId).containsExactly("A", "B", "C");
+                assertThat(result).extracting(Recommendation::isAdopted).containsExactly(false, true, false);
+                assertThat(result).extracting(Recommendation::recommendationId).containsExactly(100L, 101L, 102L);
+                var order = org.mockito.Mockito.inOrder(transactionManager, recommendationRecordMapper);
+                order.verify(transactionManager).rollback(any());
+                order.verify(recommendationRecordMapper).selectList(any());
+            }
+        }
+    }
+
     @Test
     void duplicatePersistReloadsExistingBatchAfterTransactionEnds() {
         StudentErrorRecord record = new StudentErrorRecord();

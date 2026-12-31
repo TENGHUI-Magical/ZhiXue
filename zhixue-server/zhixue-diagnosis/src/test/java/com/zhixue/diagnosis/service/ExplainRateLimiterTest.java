@@ -32,6 +32,33 @@ class ExplainRateLimiterTest {
     }
 
     @Test
+    void propertyEveryEndpointRespectsItsBudgetAndKeepsUsersSeparate() {
+        var limiter = new ExplainRateLimiter(redisTemplate);
+        var counter = new AtomicLong();
+        var keys = new java.util.HashSet<String>();
+        when(valueOperations.increment(anyString())).thenAnswer(call -> {
+            String key = call.getArgument(0);
+            keys.add(key.substring(0, key.lastIndexOf(':')));
+            return counter.get();
+        });
+        for (long user : new long[]{2, 7, 22}) {
+            for (String endpoint : java.util.List.of("recommendations", "portrait-me", "portrait-class")) {
+                for (int limit : new int[]{0, 1, 10, 30}) {
+                    long max = limit == 0 ? 10 : limit;
+                    for (long n : new long[]{1, max, max + 1, max + 5}) {
+                        counter.set(n);
+                        var result = limiter.check(endpoint, user, limit);
+                        assertThat(result.allowed()).isEqualTo(n <= max);
+                        if (n > max) assertThat(result.retryAfterSeconds()).isBetween(1L, 60L);
+                        else assertThat(result.retryAfterSeconds()).isZero();
+                    }
+                }
+            }
+        }
+        assertThat(keys).hasSize(9);
+    }
+
+    @Test
     void allowsTenRequestsAndRejectsEleventh() {
         AtomicLong counter = new AtomicLong();
         when(valueOperations.increment(anyString())).thenAnswer(invocation -> counter.incrementAndGet());
