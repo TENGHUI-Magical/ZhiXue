@@ -8,6 +8,7 @@
  * 依赖：playwright-core + axe-core（devDependencies，不进 bundle）；本机需安装 Edge。
  * 脚本会在 5174 未启动时自动拉起 Vite，结束后关闭。
  */
+import { diagnosisProperties } from './diagnosis-invariants.mjs'
 import { chromium } from 'playwright-core'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -84,6 +85,7 @@ let dueReviewsMock = defaultDueReviews
 let explainRequestCount = 0
 let mapRequestCount = 0
 let ocrConfidence = 0.95
+let ocrLineScore
 let recommendationDelayMs = 0
 // 打卡判分开关：回归“判错结果态不得出现内部占位文案”时置 false
 let checkinIsCorrect = true
@@ -114,7 +116,7 @@ function reply(method, pathname, role, search = '') {
     return { code: 0, data: { taskId: 'OCR1' }, timestamp: Date.now() }
   }
   if (method === 'GET' && pathname === '/api/error/tasks/OCR1') {
-    return { code: 0, data: { taskId: 'OCR1', status: 'SUCCESS', confidence: ocrConfidence, fields: { stem: ocrStem } }, timestamp: Date.now() }
+    return { code: 0, data: { taskId: 'OCR1', status: 'SUCCESS', confidence: ocrConfidence, fields: { stem: ocrStem, lines: ocrLineScore == null ? [] : [{ text: ocrStem, score: ocrLineScore }] } }, timestamp: Date.now() }
   }
   if (method === 'POST' && pathname === '/api/diagnosis/map') {
     mapRequestCount += 1
@@ -951,6 +953,13 @@ try {
 
   // ---------- 学生桌面 ----------
   setStage('学生桌面')
+  const diagnosisCtx = await newContext(browser, 'STUDENT', 'glass', { width: 1280, height: 844 })
+  try {
+    await diagnosisProperties(await diagnosisCtx.newPage(), check, open)
+  } finally {
+    await diagnosisCtx.close()
+  }
+
   const studentCtx = await newContext(browser, 'STUDENT', 'glass', { width: 1440, height: 900 })
   const page = await studentCtx.newPage()
   const runtimeLogs = []
@@ -1603,9 +1612,11 @@ try {
 
   for (const testCase of [
     { name: 'OCR：高置信识别自动匹配并生成讲解', confidence: 0.95, automatic: true },
+    { name: 'OCR：整页高分且一行略低于阈值时要求人工核对', confidence: 0.95, lineScore: 0.74996, automatic: false },
     { name: 'OCR：低置信识别明确等待人工核对', confidence: 0.5, automatic: false }
   ]) {
     ocrConfidence = testCase.confidence
+    ocrLineScore = testCase.lineScore
     await open(page, '/diagnosis')
     const mapBeforeOcr = mapRequestCount
     const explainBeforeOcr = explainRequestCount
