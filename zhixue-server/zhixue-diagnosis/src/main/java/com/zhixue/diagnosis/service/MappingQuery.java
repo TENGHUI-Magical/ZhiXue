@@ -5,7 +5,7 @@ import java.util.regex.Pattern;
 
 /**
  * 把数据库操作的自然语言表达扩展为检索词。仅用于候选排序，原始题面始终完整保留。
- * 无明确操作、选择题及可能跨领域的题目沿用原文，避免把选项或例子当成提问。
+ * 概念题仅从题干找证据。操作类扩展跳过选择题，避免误用选项。
  */
 final class MappingQuery {
     private static final int MAX_LENGTH = 3000; // MapRequest.text 与 RagMapRankRequest.text 的共同上限
@@ -24,6 +24,7 @@ final class MappingQuery {
             "(?:CREATE|ALTER|DROP)\\s+TABLE|CREATE\\s+(?:VIEW|INDEX)|INSERT|UPDATE|DELETE|UNION|INTERSECT|EXCEPT"
                     + "|建立视图|创建视图|(?:建立|创建|删除)(?:普通|唯一|聚簇)?索引"
                     + "|(?:建立|创建|定义)\\s*(?:基本表|数据表|[a-z_]\\w{0,63}\\s*[(（])");
+    private static final Pattern COMMAND = pattern(SQL_COMMAND_MENTION);
     private static final Pattern QUERY_MENTION = pattern(
             "(?:SELECT|SQL).{0,80}" + SQL_COMMAND_MENTION
                     + ".{0,60}(?:出现|次数|数量|记录|日志|操作|命令|备注|字段|说明文本)|"
@@ -64,14 +65,228 @@ final class MappingQuery {
         return "(?<![A-Z0-9_])(?:" + alternatives + ")(?![A-Z0-9_])";
     }
 
+    // 只从题干提取相互排斥的概念。保留原文和选项供融合排序，不向模型提供题号或答案。
+    private static final Pattern BLANK = pattern("[（(]\\s*[）)]");
+    private static final Pattern OPTION_START = pattern("(?:^|[\\s？?。；])A(?:[.．:：)）]|、(?![A-Z]\\s*(?:决定|→|->)))\\s*");
+    private static final Pattern MIXED_FORM = pattern("第三范式|3NF|BCNF|4NF|第四范式|第二范式|2NF");
+    private static final Pattern REFERENCING = pattern(
+            "(?:取自|来自|引用|参照|存在于|对应于|匹配).{0,24}(?:主码|主键|候选码)");
+    private static final Pattern REFERENTIAL_ACTION = pattern(
+            "级联|违约|删除|更新|撤销|置空|置为空|REFERENCES|CREATE\\s+TABLE");
+    private static final Pattern NAME_CONSTRAINT = pattern(
+            "(?:约束|CHECK|检查规则).{0,12}(?:命名|起名|指定名|取名)|(?:命名|起名|指定名).{0,10}约束");
+    private static final Pattern NULL_COMPARISON = pattern(
+            "(?:<>|!=|=)\\s*NULL(?![A-Z0-9_])");
+    private static final Pattern CLOSURE = pattern("属性(?:集|集合)?.{0,12}闭包|闭包算法");
+    private static final Pattern GROUP_FILTER = pattern(
+            "筛选分组|(?:计数|总量|总数|平均值|合计).{0,14}(?:超过|不足|大于|小于|至少).{0,10}(?:组|分组)");
+    private static final Pattern STORAGE = pattern(
+            "(?:文件组织|存储位置|磁盘存放).{0,15}(?:存取路径|访问路径)");
+    private static final Pattern SECOND_NORMAL = pattern("第二范式|2NF");
+    private static final Pattern FOURTH_NORMAL = pattern("第四范式|4NF");
+
+    // 区分任务要求和题目背景。选项、字符串内容以及多个相互冲突的目标不能充当检索证据。
+    private static final Pattern INDEX_PURPOSE = pattern(
+            "(?:创建|建立|设置|使用|定义|建)?索引.{0,9}(?:目的|用途|作用|用处|为了)|为什么.{0,8}(?:建|建立|创建)索引");
+    private static final Pattern PHYSICAL = pattern("物理设计|物理结构|聚簇|哈希|存储结构|B\\+?树|存取方法");
+    private static final Pattern DISTINCT = pattern(keyword("DISTINCT"));
+    private static final Pattern SELECT = pattern(keyword("SELECT"));
+    private static final Pattern SET_QUERY = pattern(keyword("UNION|INTERSECT|EXCEPT|JOIN|COUNT|SUM|AVG")
+            + "|集合查询|子查询|派生表|并集|交集|差集");
+    private static final Pattern DEFAULT_ROWS = pattern("省略|默认|缺省|不写|不指定|重复(?:行|元组|记录)");
+    private static final Pattern ACCESS = pattern("授权|授予|权限|" + keyword("GRANT"));
+    private static final Pattern LIMITED = pattern("只能|只允许|仅能|仅允许|自己|本人|无权|不能查|隐藏|限制|保密");
+    private static final Pattern ROUTINE = pattern("(?:编写|创建|写出|定义|设计|实现)\\s*(?:一个|一个带参数的)?存储(?:过程|函数)"
+            + "|" + keyword("CREATE\\s+(?:PROCEDURE|FUNCTION)"));
+    private static final Pattern CALL = pattern("调用|输入参数|输出参数|传出参数|返回参数|" + keyword("CALL|INOUT|OUT"));
+    private static final Pattern FORBID = pattern("不(?:要|得|能|允许|可)?(?:使用|用|创建|建立)|不属于|哪项错误|禁止|无需|不要求");
+
+    private static final Pattern FD_CONTEXT = pattern("函数依赖|依赖集|(?<![A-Z0-9_])F\\s*=\\s*[\\{｛]");
+    private static final Pattern CLOSURE_TASK = pattern(
+            "(?:求出?|计算)\\s*(?:属性集)?\\s*(?:[（(][A-Z,， ]{1,32}[）)]\\s*[+⁺](?!\\s*\\w)|[A-Z]{1,12}的闭包)");
+    private static final Pattern KEY_TASK = pattern("(?:求出?|计算|列出)\\s*(?:[A-Z]{1,12}\\s*的)?(?:全部|所有)?候选(?:码|键)");
+    private static final Pattern LEVEL_TASK = pattern("三级模式|外模式|内模式");
+    private static final Pattern SQL_OBJECT = pattern("视图|基本表|存储文件");
+    private static final Pattern BCNF = pattern(keyword("BCNF"));
+    private static final Pattern DEFINE_REFERENCE = pattern(
+            "(?:建表|创建表|创建基本表|CREATE\\s+TABLE).{0,38}(?:定义|设置|声明|实现).{0,30}参照完整性");
+    private static final Pattern INFER_FD = pattern("(?:推出|推断|确定|得到).{0,12}(?:哪条|哪些|哪个)函数依赖");
+    private static final Pattern ANALYZE_REQUIREMENTS = pattern("访谈|调查用户|收集.{0,6}需求|业务流程");
+    private static final Pattern TABLE_SCHEMA = pattern(keyword("CREATE\\s+TABLE") + "\\s+\\w+\\s*[(（]");
+    private static final Pattern LOSSLESS_TASK = pattern(
+            "(?:给出|求出?|进行|完成|实施|执行|写出|构造).{0,24}(?:无损(?:连接)?分解|分解到.{0,8}BCNF)");
+    private static final Pattern THIRD_TARGET = pattern(
+            "分解(?:到|至|为|成)\\s*(?:(?:第二范式|2NF)\\s*[、,，和及]\\s*)?(?:第三范式|3NF)");
+    private static final Pattern VIEW_QUERY = pattern(
+            "(?:建立|创建|定义)\\s*(?:一个)?视图.{0,100}(?:再|随后|然后|并).{0,25}(?:查询|查出|检索)"
+                    + "|(?:创建|定义).{0,40}(?:命名查询|虚表).{0,25}(?:后续|引用|查询)"
+                    + "|查询结果.{0,30}定义.{0,30}虚表");
+    private static final Pattern MULTIPLE_TABLES = pattern(
+            "[A-Z_]\\w*\\s*[(（][\\w\\s,，]+[)）].{0,100}?[A-Z_]\\w*\\s*[(（][\\w\\s,，]+[)）]");
+    private static final Pattern NO_MATCH = pattern(
+            "(?:查询|找出|查出|列出).{0,24}(?:从未|未曾|没有).{0,16}(?:过|出现|参与|使用|参加|选修|借阅)");
+    private static final Pattern DEFINITIONS = pattern("含义|概念|分别是什么|定义|各指什么");
+    private static final Pattern DESIGN_CHOICE = pattern(
+            "作为属性.{0,12}(?:还是|或是).{0,8}实体|作为实体.{0,12}(?:还是|或是).{0,8}属性");
+    private static final Pattern INDEPENDENCE = pattern(
+            "数据(?:与|和)(?:应用)?程序.{0,8}独立性|(?:应用)?程序(?:与|和)数据.{0,8}独立性");
+    private static final Pattern SYSTEM_DIFFERENCE = pattern("(?:根本|本质)(?:差异|区别|不同)");
+
+    // 只补充题目明确要求的操作。已有分解的判定、单表否定条件和视图用途不推断为构造任务。
+    private static void addTaskIntents(String flat, List<String> intents) {
+        boolean bcnf = BCNF.matcher(flat).find();
+        if (bcnf && LOSSLESS_TASK.matcher(flat).find()
+                && !flat.contains("是否无损") && !flat.contains("判断是否")) {
+            intents.add("无损分解算法 BCNF 无损连接分解 违反依赖 子模式 算法6.5");
+        }
+        if (THIRD_TARGET.matcher(flat).find() && !bcnf && !FOURTH_NORMAL.matcher(flat).find()
+                && !flat.contains("无损") && !flat.contains("保持")) {
+            intents.add("第三范式 3NF 消除非主属性对码的传递函数依赖");
+        }
+        if (VIEW_QUERY.matcher(flat).find() && !ACCESS.matcher(flat).find() && !flat.contains("作用")
+                && !flat.contains("用途") && !flat.contains("好处") && !flat.contains("优点")) {
+            intents.add("视图的定义 查询与更新 虚表 建立视图 CREATE VIEW AS 子查询 视图消解");
+        }
+        if (SQL.matcher(flat).find() && NO_MATCH.matcher(flat).find() && MULTIPLE_TABLES.matcher(flat).find()
+                && !JOIN.matcher(flat).find() && !SET_QUERY.matcher(flat).find() && !COMMAND.matcher(flat).find()) {
+            intents.add("嵌套查询 相关子查询 NOT EXISTS 父查询 不存在匹配元组");
+        }
+        if (INDEPENDENCE.matcher(flat).find() && !flat.contains("视图") && !flat.contains("文件系统")) {
+            intents.add("数据独立性 数据库的二级映像 逻辑独立性 物理独立性 外模式 模式 内模式");
+        }
+        if (flat.contains("文件系统") && flat.contains("数据库系统") && SYSTEM_DIFFERENCE.matcher(flat).find()) {
+            intents.add("数据库系统的特点 整体数据的结构化 数据共享 冗余度低");
+        }
+        if (flat.contains("实体") && flat.contains("属性") && flat.contains("联系")
+                && DEFINITIONS.matcher(flat).find() && !flat.contains("集成") && !flat.contains("转换")) {
+            intents.add("概念模型与 E-R 图 实体 属性 联系 信息世界 用户观点");
+        }
+        if (DEFINE_REFERENCE.matcher(flat).find() && !flat.contains("违约") && !flat.contains("级联")
+                && !flat.contains("触发器") && !flat.contains("删除")) {
+            intents.add("参照完整性定义 外码 FOREIGN KEY REFERENCES 参照表 被参照表 主码");
+        }
+        // 同时要求列、主外码和取值范围的完整建表任务，不能只按某一个约束排序。
+        if (TABLE_SCHEMA.matcher(flat).find() && WRITE.matcher(flat).find()
+                && (flat.contains("主码") || flat.contains("主键"))
+                && (flat.contains("外码") || flat.contains("外键"))
+                && (flat.contains("非空") || flat.contains("范围") || flat.contains("检查"))) {
+            intents.add("数据定义 基本表的定义 CREATE TABLE 列名 数据类型 列级完整性约束 表级完整性约束");
+        }
+        if (INFER_FD.matcher(flat).find() && !flat.contains("闭包") && !flat.contains("范式")) {
+            intents.add("函数依赖的定义 属性组 X 唯一确定 Y 相同的 X 值 决定因素");
+        }
+        if (ANALYZE_REQUIREMENTS.matcher(flat).find() && flat.contains("数据流图") && flat.contains("阶段")) {
+            intents.add("需求分析 数据流图 数据字典 调查用户需求 数据库设计阶段");
+        }
+        if (DESIGN_CHOICE.matcher(flat).find()) {
+            intents.add("实体与属性划分 E-R图集成 概念结构设计 属性不可再分");
+        }
+    }
+
+    private static String taskTerms(String stem) {
+        String flat = stem.replaceAll("\\s+", " ");
+        if (FORBID.matcher(flat).find()) {
+            return "";
+        }
+        List<String> intents = new java.util.ArrayList<>();
+        addTaskIntents(flat, intents);
+        // 用任务和上下文共同区分“按依赖求码”与“码的定义”，不使用章节号或题库编号。
+        if (flat.contains("闭包算法") && (flat.contains("判断") || flat.contains("检验"))
+                && !flat.contains("分解") && !flat.contains("最小覆盖")) {
+            intents.add("属性集闭包 函数依赖公理系统 Armstrong 闭包算法 判断函数依赖");
+        } else if (FD_CONTEXT.matcher(flat).find() && !flat.contains("分解") && !flat.contains("最小覆盖")
+                && !flat.contains("范式") && !flat.contains("最小依赖")) {
+            if (CLOSURE_TASK.matcher(flat).find()) {
+                intents.add("属性集闭包 函数依赖公理系统 Armstrong 闭包算法");
+            }
+            if (KEY_TASK.matcher(flat).find()) {
+                intents.add("函数依赖 候选码 属性组 完全函数依赖 超码 关系模式 R(U,F)");
+            }
+        }
+        if (SQL.matcher(flat).find() && LEVEL_TASK.matcher(flat).find()
+                && SQL_OBJECT.matcher(flat).find() && flat.contains("对应")) {
+            intents.add("SQL 概述 关系数据库标准语言 SQL 三级模式对应 基本表 视图 存储文件");
+        }
+        if (INDEX_PURPOSE.matcher(flat).find() && !PHYSICAL.matcher(flat).find()) {
+            intents.add("数据定义 索引 CREATE INDEX 建立索引 加快查询速度");
+        }
+        if (SELECT.matcher(flat).find() && DISTINCT.matcher(flat).find()
+                && DEFAULT_ROWS.matcher(flat).find() && !SET_QUERY.matcher(flat).find()) {
+            intents.add("单表查询 SELECT ALL DISTINCT 目标列表达式");
+        }
+        if (flat.contains("视图") && ACCESS.matcher(flat).find() && LIMITED.matcher(flat).find()) {
+            intents.add("视图机制 视图安全保护 限制用户可访问的数据范围 存取谓词 CREATE VIEW WITH CHECK OPTION");
+        }
+        if (ROUTINE.matcher(flat).find() && CALL.matcher(flat).find()) {
+            intents.add("存储过程与存储函数 CREATE PROCEDURE 输入参数 输出参数 IN OUT INOUT CALL 调用过程");
+        }
+        return intents.size() == 1 ? intents.get(0) : "";
+    }
+
+    private static String conceptTerms(String text) {
+        var option = OPTION_START.matcher(text);
+        String stem = option.find() ? text.substring(0, option.start()) : text;
+        // 历史回放有不带 A/B 标签的选项，空括号后的干扰项不能当成编程任务。
+        // “A 决定 B、B 决定 C”里的属性不是选项，选项列表已在上面截断。
+        var blank = BLANK.matcher(stem);
+        String focus = taskTerms(blank.find() ? stem.substring(0, blank.start()) : stem);
+        if (!focus.isEmpty()) {
+            return focus;
+        }
+        // 写操作题中常附带 NULL、命名等次要概念，不能用这些词替代主任务。
+        if (WRITE.matcher(stem).find() && (SQL.matcher(stem).find()
+                || COMMAND.matcher(stem).find())) {
+            return "";
+        }
+        if (CHOICE.matcher(stem).find() || NEGATIVE.matcher(stem).find()
+                || stem.contains("不属于") || stem.contains("哪项错误")) {
+            return "";
+        }
+        var forms = MIXED_FORM.matcher(stem);
+        if (forms.find() && forms.find()) {
+            return "";
+        }
+        List<String> signals = new java.util.ArrayList<>();
+        if (REFERENCING.matcher(stem).find() && !REFERENTIAL_ACTION.matcher(stem).find()) {
+            signals.add("参照完整性 外码 被参照关系");
+        }
+        if (NAME_CONSTRAINT.matcher(stem).find()) {
+            signals.add("完整性约束命名 CONSTRAINT 约束名");
+        }
+        if (SECOND_NORMAL.matcher(stem).find() && stem.contains("部分") && stem.contains("依赖")) {
+            signals.add("第二范式 2NF 非主属性 完全函数依赖");
+        }
+        if (FOURTH_NORMAL.matcher(stem).find() && stem.contains("多值依赖")) {
+            signals.add("多值依赖 第四范式 4NF");
+        }
+        if (CLOSURE.matcher(stem).find()) {
+            signals.add("函数依赖公理系统 属性集闭包 Armstrong");
+        }
+        if (NULL_COMPARISON.matcher(stem).find() && !stem.contains("约束")) {
+            signals.add("空值 三值逻辑 UNKNOWN IS NULL");
+        }
+        if (GROUP_FILTER.matcher(stem).find() && !stem.contains("子查询")) {
+            signals.add("单表查询 GROUP BY HAVING 分组过滤");
+        }
+        if (STORAGE.matcher(stem).find() && stem.contains("设计")) {
+            signals.add("数据库物理结构设计 存取方法");
+        }
+        return signals.size() == 1 ? signals.get(0) : "";
+    }
+
     static String expand(String text) {
+        String unquoted = QUOTED.matcher(text).replaceAll(" ");
+        String concept = conceptTerms(unquoted);
+        if (!concept.isEmpty() && concept.length() + 1 + text.length() <= MAX_LENGTH) {
+            return concept + " " + text;
+        }
         var options = OPTION.matcher(text);
         if (CHOICE.matcher(text).find() || (options.find() && options.find())
                 || OTHER_TOPIC.matcher(text).find() || NEGATIVE.matcher(text).find()) {
             return text;
         }
         // 只在识别操作时屏蔽字符串常量和带引号的标识符，送入模型的题面仍保留这些信息。
-        String terms = terms(QUOTED.matcher(text).replaceAll(" "));
+        String terms = terms(unquoted);
         if (terms.isEmpty() || terms.length() + 1 + text.length() > MAX_LENGTH) {
             return text;
         }

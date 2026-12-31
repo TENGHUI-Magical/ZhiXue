@@ -309,8 +309,8 @@ public class PracticeService {
 
     /**
      * 推断并归一错因（05 §2.2）：答对返回 null；答错返回五类之一或 UNCLASSIFIED。
-     * 客观题按题型/干扰项/难度/首次作答/距上次练习规则推断；主观题采用学生自评。
-     * 无法细分时（题库缺标准答案、主观题未选错因）落 UNCLASSIFIED 并记日志，可从日志看出原因。
+     * 客观题仅依据空答或明确端点规则推断；主观题采用学生自评。
+     * 证据不足时落 UNCLASSIFIED，题库缺标准答案时记日志。
      * 供提交练习与计划打卡共用，避免两处口径。
      */
     public String resolveErrorType(long userId, QuestionBank question, String myAnswer,
@@ -323,24 +323,7 @@ public class PracticeService {
         if (question.getAnswerText() == null || question.getAnswerText().isBlank()) {
             log.warn("题目 {} 缺少标准答案，错因无法细分，按 UNCLASSIFIED 落库", question.getQId());
         }
-        // 快路径：主观题/未作答/题库答案缺失等分支不依赖历史信号，跳过 DB 查询
-        var quick = ErrorTypeClassifier.quickVerdict(question, myAnswer, selfReported);
-        if (quick.isPresent()) {
-            return quick.get();
-        }
-        int priorAttempts = practiceRecordMapper.countByUserAndQid(userId, question.getQId());
-        // 距上次练习天数只影响多选「部分选中」的 CONCEPT/STEP 区分；
-        // 其余题型查了也用不上，省一次热路径往返
-        Integer days = null;
-        String type = question.getQuestionType() == null ? "" : question.getQuestionType().trim();
-        if ("多选".equals(type) && kpId != null && !kpId.isBlank()) {
-            LocalDateTime lastPracticedAt = practiceRecordMapper.selectLastPracticedAt(userId, kpId);
-            days = lastPracticedAt == null ? null
-                    : (int) Math.max(0, Duration.between(lastPracticedAt, LocalDateTime.now(ZONE))
-                            .toDays());
-        }
-        return ErrorTypeClassifier.classify(question, myAnswer, false, selfReported,
-                priorAttempts, days);
+        return ErrorTypeClassifier.classify(question, myAnswer, false, selfReported);
     }
 
     /** 计划打卡幂等查询：返回首次 PLAN 作答；不存在返回 null。 */

@@ -343,25 +343,27 @@ class PracticeServiceTest {
     }
 
     @Test
-    void objectiveWrongPersistsRuleInferredErrorType() {
-        // 首次作答、难度 3、误选干扰项 → BOUNDARY_ERROR（05 §2.7）
+    void hardQuestionWithoutEvidencePersistsUnclassified() {
+        // 题目难度不作为边界错误的证据。
         Submission submission = submit(question("单选", "B", 3),
                 requestWith(false, "A", "token-err-1"));
-        assertEquals("BOUNDARY_ERROR", submission.record().getErrorType());
+        assertEquals("UNCLASSIFIED", submission.record().getErrorType());
     }
 
     @Test
     void objectiveIgnoresClientReportedErrorType() {
         Submission submission = submit(question("单选", "B", 2),
                 requestWith(false, "A", "token-err-2", "CALCULATION_ERROR"));
-        assertEquals("CONCEPT_CONFUSION", submission.record().getErrorType());
+        assertEquals("UNCLASSIFIED", submission.record().getErrorType());
     }
 
     @Test
-    void multiChoicePartialPersistsStepOmission() {
+    void multiChoicePartialPersistsUnclassifiedWithoutLookingUpInterval() {
         Submission submission = submit(question("多选", "ABC", 2),
                 requestWith(false, "AC", "token-err-3"));
-        assertEquals("STEP_OMISSION", submission.record().getErrorType());
+        verify(practiceRecordMapper, never()).countByUserAndQid(anyLong(), anyString());
+        verify(practiceRecordMapper, never()).selectLastPracticedAt(anyLong(), anyString());
+        assertEquals("UNCLASSIFIED", submission.record().getErrorType());
     }
 
     @Test
@@ -485,13 +487,13 @@ class PracticeServiceTest {
         verify(practiceRecordMapper, never()).selectLastPracticedAt(anyLong(), anyString());
     }
 
-    /** 单选只看重复作答次数；「距上次练习」仅多选题需要。 */
+    /** 单选和多选都无需查询距上次练习的天数。 */
     @Test
     void singleChoiceSkipsDaysSinceLastPracticeQuery() {
         QuestionBank question = question("单选", "B");
-        assertEquals(ErrorTypeClassifier.CONCEPT_CONFUSION,
+        assertEquals(ErrorTypeClassifier.UNCLASSIFIED,
                 service.resolveErrorType(2L, question, "A", false, null, "KP0201"));
-        verify(practiceRecordMapper).countByUserAndQid(2L, "Q_0201");
+        verify(practiceRecordMapper, never()).countByUserAndQid(anyLong(), anyString());
         verify(practiceRecordMapper, never()).selectLastPracticedAt(anyLong(), anyString());
     }
 

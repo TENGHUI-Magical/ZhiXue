@@ -1085,4 +1085,50 @@ class KpMappingServiceTest {
             assertEquals(expectedSwap, right, "差异只允许是前两位互换");
         }
     }
+
+    @Test
+    void distinguishDependencyTasksFromDefinitionsAndSqlLevelsFromGeneralArchitecture() {
+        assertTrue(MappingQuery.expand("关系 R 中 F={A→B}，求所有候选码。").startsWith("函数依赖 候选码 "));
+        assertTrue(MappingQuery.expand("F={A→B}，求 (A)+，判断 A 是否为候选码。").startsWith("属性集闭包 "));
+        assertTrue(MappingQuery.expand("已知依赖集 F={B→A}，计算 (B)⁺。").startsWith("属性集闭包 "));
+        assertTrue(MappingQuery.expand("SQL 的三级模式中视图对应（ ）。").startsWith("SQL 概述 "));
+        for (String text : List.of("数据库三级模式中外模式是什么？", "列出候选码的定义。",
+                "F={A→B}，求最小覆盖。", "关系实例中有字段 'F={A→B}'，求所有候选码。",
+                "哪个选项正确？（ ） A. SQL 的三级模式中视图对应外模式。", "表 T 的列 (a)+1 如何计算？")) {
+            assertEquals(text, MappingQuery.expand(text));
+        }
+    }
+
+    @Test
+    void distinguishConceptChecksFromImplementationAndProcessQuestions() {
+        assertTrue(MappingQuery.expand("设 A 决定 B、B 决定 C，用属性集闭包算法判断 A 能否确定 C。")
+                .startsWith("属性集闭包 "));
+        assertTrue(MappingQuery.expand("编写 SQL，在建表时定义学生外码的参照完整性约束。").startsWith("参照完整性定义 "));
+        assertTrue(MappingQuery.expand("为什么相同订单号必须对应相同客户？能推出哪条函数依赖？").startsWith("函数依赖的定义 "));
+        assertTrue(MappingQuery.expand("通过访谈收集用户需求并绘制数据流图，属于数据库设计的哪一阶段？")
+                .startsWith("需求分析 "));
+        assertTrue(MappingQuery.expand("给出满足 bcnf 的无损连接分解。").startsWith("无损分解算法 "));
+        for (String text : List.of("什么是参照完整性约束？", "不要求给出 BCNF 无损分解。",
+                "编写触发器维护参照完整性约束。", "已创建视图 V，再查询该视图有什么好处？",
+                "任选一项。A. 需求分析时绘制数据流图 B. 建立索引",
+                "什么是数据库设计阶段？", "哪个选项正确？（ ） A. 给出 BCNF 无损分解。")) {
+            assertEquals(text, MappingQuery.expand(text));
+        }
+    }
+
+    @Test
+    void distinguishTasksFromNearbyConceptsAndIgnoreDistractors() {
+        assertTrue(MappingQuery.expand("请给出 BCNF 无损分解并列出子模式。").startsWith("无损分解算法 "));
+        assertTrue(MappingQuery.expand("从 2NF 进一步分解到 3NF。").startsWith("第三范式 "));
+        assertTrue(MappingQuery.expand("数据与程序的独立性靠什么保证？").startsWith("数据独立性 "));
+        assertTrue(MappingQuery.expand("文件系统与数据库系统的本质区别是什么？").startsWith("数据库系统的特点 "));
+        assertTrue(MappingQuery.expand("创建视图 V 再查询该视图。").startsWith("视图的定义 "));
+        assertTrue(MappingQuery.expand("设 R(A,B)、S(A,C)，写 SQL 找出从未出现在 S 中的编号。")
+                .startsWith("嵌套查询 "));
+        for (String text : List.of("解释 BCNF 的定义。", "如何判断已有的 BCNF 分解是否无损？",
+                "解释视图的作用。", "如何比较第二范式和第三范式？", "禁止使用子查询，写 SQL 查询从未借书的学生。",
+                "选出正确选项（ ） A. 数据库系统和文件系统的本质区别", "说明 '请给出 BCNF 无损分解' 的字数。")) {
+            assertEquals(text, MappingQuery.expand(text));
+        }
+    }
 }
