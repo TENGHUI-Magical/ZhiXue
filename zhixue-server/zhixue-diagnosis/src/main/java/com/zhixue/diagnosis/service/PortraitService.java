@@ -181,6 +181,7 @@ public class PortraitService {
         Map<String, KnowledgePoint> kpMap = knowledgePointService.findByIds(kpByStudents.keySet());
         List<KpAgg> aggregates = new ArrayList<>();
         for (Map.Entry<String, List<MasteryAggregationService.KpMastery>> entry : kpByStudents.entrySet()) {
+            if (!active(kpMap.get(entry.getKey()))) continue;
             int errors = 0;
             double masterySum = 0.0;
             int studentCnt = 0;
@@ -266,7 +267,7 @@ public class PortraitService {
         Map<String, double[]> dimStats = new LinkedHashMap<>();
         for (MasteryAggregationService.KpMastery stat : kpStats.values()) {
             KnowledgePoint kp = kpMap.get(stat.kpId());
-            if (kp == null || isBlank(kp.getDimensionKey())) {
+            if (!active(kp) || isBlank(kp.getDimensionKey())) {
                 continue;
             }
             double[] dim = dimStats.computeIfAbsent(kp.getDimensionKey(), key -> new double[2]);
@@ -284,7 +285,9 @@ public class PortraitService {
             scores.put(key, dim == null || dim[1] == 0 ? null : round3(dim[0] / dim[1]));
         }
 
+        // 历史练习与错因仍可统计，只把当前能继续学习的知识点列入薄弱项。
         List<PortraitView.WeakestKp> weakest = kpStats.values().stream()
+                .filter(stat -> active(kpMap.get(stat.kpId())))
                 .filter(stat -> stat.events() >= minSamples && stat.errorCount() > 0)
                 .map(stat -> new PortraitView.WeakestKp(
                         stat.kpId(), kpName(kpMap, stat.kpId()), round3(stat.mastery()),
@@ -424,6 +427,10 @@ public class PortraitService {
             log.warn("画像快照字段 {} 解析失败，按空列表降级", label, e);
             return List.of();
         }
+    }
+
+    private static boolean active(KnowledgePoint kp) {
+        return kp != null && Integer.valueOf(1).equals(kp.getIsActive());
     }
 
     private String kpName(Map<String, KnowledgePoint> kpMap, String kpId) {

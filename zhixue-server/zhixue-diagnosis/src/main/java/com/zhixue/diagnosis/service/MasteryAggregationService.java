@@ -121,7 +121,8 @@ public class MasteryAggregationService {
         }
         // 同一 q_id 恒定落在同一 qBatch、同一 user_id 恒定落在同一 uBatch（partition 内去重），
         // 故 ROW_NUMBER() PARTITION BY user_id, q_id, DATE(created_at) 的分区不会被拆到两块。
-        List<List<String>> qBatches = qChunks(qIds);
+        // 空题库不能向 Mapper 传空 IN 参数，否则会省略题号条件，读到课程范围外的练习。
+        List<List<String>> qBatches = partition(qIds, IN_CHUNK);
         List<List<Long>> uBatches = partition(userIds, IN_CHUNK);
         for (List<String> qBatch : qBatches) {
             for (List<Long> uBatch : uBatches) {
@@ -146,7 +147,8 @@ public class MasteryAggregationService {
             }
             return new CourseMastery(onlyPractice, uploadedDist);
         }
-        Map<Long, Set<String>> practicedByUser = practicedQidsByUser(userIds);
+        Map<Long, Set<String>> practicedByUser = qBatches.isEmpty()
+                ? Map.of() : practicedQidsByUser(userIds);
         // P1-2：CONFIRMED 上传错题同样按 userIds 分块，避免无界 IN
         List<StudentErrorRecord> uploads = new ArrayList<>();
         for (List<Long> uBatch : uBatches) {
@@ -164,7 +166,7 @@ public class MasteryAggregationService {
         for (StudentErrorRecord record : uploads) {
             Long userId = record.getUserId();
             if (userId == null || !allowedUsers.contains(userId)
-                    || (!courseKps.isEmpty() && !courseKps.contains(record.getKpId()))) {
+                    || !courseKps.contains(record.getKpId())) {
                 continue;
             }
             uploadsByUser.computeIfAbsent(userId, key -> new ArrayList<>()).add(record);
@@ -173,7 +175,7 @@ public class MasteryAggregationService {
             UploadedStats part = mergeUploads(
                     byUser.computeIfAbsent(entry.getKey(), key -> new HashMap<>()),
                     entry.getValue(), practicedByUser.getOrDefault(entry.getKey(), Set.of()),
-                    courseKps.isEmpty() ? null : courseKps, now);
+                    courseKps, now);
             for (Map.Entry<String, Integer> dist : part.dist().entrySet()) {
                 uploadedDist.merge(dist.getKey(), dist.getValue(), Integer::sum);
             }
@@ -220,19 +222,6 @@ public class MasteryAggregationService {
             result.add(current);
         }
         return result;
-    }
-
-    /**
-     * P1-2：qIds 为空/为 null 时返回单个空块——mapper 的
-     * {@code <if test="qIds != null and qIds.size() > 0">} 会跳过 IN，语义等价于原 null。
-     */
-    private static List<List<String>> qChunks(List<String> qIds) {
-        if (qIds == null || qIds.isEmpty()) {
-            List<List<String>> single = new ArrayList<>();
-            single.add(List.of());
-            return single;
-        }
-        return partition(qIds, IN_CHUNK);
     }
 
     /** 每个学生已练题目集合（批量、分块，一次有界 SQL/块，避免逐学生 N+1 与无界 IN）。 */

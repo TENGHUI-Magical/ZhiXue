@@ -127,12 +127,16 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
                          END
                        ELSE 0 END) AS severitySum,
                    SUM(CASE WHEN pr.is_correct = 0 THEN 1 ELSE 0 END) AS errorCount,
-                   MAX(CASE WHEN pr.is_correct = 1 THEN pr.created_at END) AS lastCorrectAt
+                   MAX(pr.latest_correct) AS lastCorrectAt
             FROM (
               <!-- 同日同题只取最优 1 次：答对优先；同日全错取当天最后一次错误（错因随最后一次），
                    其余重复作答不重复计权，避免同日刷分（docs/05 §2.3） -->
               SELECT /*+ INDEX(practice_record idx_user_window) */
                      user_id, kp_id, q_id, is_correct, error_type, created_at, practice_id,
+                     <!-- 保留率按窗口内末次答对计时，不能用首个正确代表行的时间替代。 -->
+                     MAX(CASE WHEN is_correct = 1 THEN created_at END) OVER (
+                       PARTITION BY user_id, q_id, DATE(created_at), kp_id
+                     ) AS latest_correct,
                      ROW_NUMBER() OVER (
                        PARTITION BY user_id, q_id, DATE(created_at)
                        <!-- 答对优先；同日多次答对取最早一次正确（重复作答不改变当日衰减权重）；

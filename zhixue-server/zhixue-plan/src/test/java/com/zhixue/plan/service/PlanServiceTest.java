@@ -71,6 +71,30 @@ class PlanServiceTest {
     }
 
     @Test
+    void shortWeekPoolCanRepeatOnlyQuestionsOfActiveTopics() {
+        var course = new com.zhixue.course.entity.Course();
+        course.setCourseId(1L);
+        var live = new com.zhixue.course.entity.KnowledgePoint();
+        live.setKpId("LIVE");
+        live.setIsActive(1);
+        when(courseService.getActiveById(1L)).thenReturn(course);
+        when(repairPriorityService.rank(2L, 1L)).thenReturn(
+                new RepairPriorityService.RankedCourse(List.of(live), java.util.Map.of()));
+        when(questionBankService.listByCourse(1L)).thenReturn(List.of(
+                new com.zhixue.course.dto.QuestionView("O", "OLD", "单选", "已停用", List.of(), 1, "自编"),
+                new com.zhixue.course.dto.QuestionView("A", "LIVE", "单选", "仍可练", List.of(), 1, "自编")));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            var week = service.generate(new com.zhixue.plan.dto.PlanGenerateRequest(
+                    1L, LocalDate.of(2026, 12, 28), 3));
+            assertEquals(7, week.size());
+            for (var day : week) {
+                assertEquals(List.of("A"), day.items().stream().map(PlanView.PlanItemView::qId).toList());
+            }
+        }
+    }
+
+    @Test
     void duplicateCheckinReturns40900() {
         StudyPlan plan = new StudyPlan();
         plan.setPlanId(1L);

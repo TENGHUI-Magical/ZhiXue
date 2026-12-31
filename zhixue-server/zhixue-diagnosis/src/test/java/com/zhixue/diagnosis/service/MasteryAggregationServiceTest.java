@@ -52,6 +52,25 @@ class MasteryAggregationServiceTest {
      * 旧实现里学生端含上传错题、教师端只算 practice_record，同一学生两端数字不同。
      */
     @Test
+    void emptyCourseCannotPickUpUnrelatedPracticesButStillCountsItsUploads() {
+        var since = NOW.minusDays(180);
+        var none = service.courseMastery(List.of(), List.of(), List.of(2L), NOW, since);
+        assertTrue(none.byUser().isEmpty());
+        org.mockito.Mockito.verifyNoInteractions(practiceRecordMapper, errorRecordMapper);
+        var own = upload(null, "METHOD_MISSING", NOW);
+        var other = upload("Q2", "BOUNDARY_ERROR", NOW);
+        other.setKpId("KP02");
+        when(errorRecordMapper.selectList(any())).thenReturn(List.of(own, other));
+        var uploaded = service.courseMastery(List.of(), List.of("KP01"), List.of(2L), NOW, since);
+        assertEquals(1, uploaded.byUser().get(2L).size());
+        assertEquals(1, uploaded.byUser().get(2L).getFirst().errorCount());
+        assertEquals(java.util.Map.of("METHOD_MISSING", 1), uploaded.uploadedErrorDist());
+        org.mockito.Mockito.verifyNoInteractions(practiceRecordMapper);
+        assertTrue(service.studentCourseMastery(null, List.of(), 2L, NOW, since).kps().isEmpty());
+        org.mockito.Mockito.verifyNoInteractions(practiceRecordMapper);
+    }
+
+    @Test
     void studentAndCourseEntryProduceSameMastery() {
         UserKpAgg practice = kp("KP01", 4, 1, 3.0, 1.0, NOW.minusDays(10));
         when(practiceRecordMapper.aggregateByUserKp(any(), any(), anyDouble(), any(), any()))
