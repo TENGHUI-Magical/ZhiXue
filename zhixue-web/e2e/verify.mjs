@@ -927,6 +927,34 @@ async function warmUpRoutes() {
   while (Date.now() - lastViteNoticeAt < 3000 && Date.now() - settleStart < 15000) await sleep(300)
 }
 
+async function verifyRecordOnlyRetry(browser) {
+  const ctx = await newContext(browser, 'STUDENT', 'glass', { width: 1440, height: 900 })
+  const attempts = []
+  try {
+    const page = await ctx.newPage()
+    await page.route('**/api/plans/*/checkin', async route => {
+      attempts.push(route.request().postDataJSON())
+      const data = { verified: false, duplicate: true, isCorrect: null, practiceId: null }
+      const body = attempts.length === 1 ? { code: 50000, message: '模拟回执中断' } : { code: 0, data }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
+    })
+    await open(page, '/plan')
+    await page.getByRole('button', { name: '去打卡' }).first().click()
+    for (let i = 0; i < 2; i++) {
+      await page.getByRole('button', { name: '仅记录进度（未作答）' }).click()
+      const sent = page.waitForResponse(res => res.url().endsWith('/checkin'))
+      await page.locator('.el-message-box').getByRole('button', { name: '仅记录', exact: true }).click()
+      await sent
+      await page.locator('.el-message-box').waitFor({ state: 'hidden' })
+    }
+    await page.locator('.practice-drawer.open').waitFor({ state: 'hidden' })
+    check('进度回执中断后重试复用同一令牌', attempts.length === 2 && attempts.every(x =>
+      !x.answered && x.qId === attempts[0].qId && x.clientToken && x.clientToken === attempts[0].clientToken))
+  } finally {
+    await ctx.close()
+  }
+}
+
 const server = await ensureServer()
 setStage('冷启动预取')
 await prewarmModules()
@@ -957,6 +985,7 @@ try {
   // 冷缓存 Vite 的依赖预构建 reload 必须先被消化掉，否则会打断断言（见 warmUpRoutes 注释）
   setStage('预热')
   await warmUpRoutes()
+  await verifyRecordOnlyRetry(browser)
 
   // ---------- 学生桌面 ----------
   setStage('学生桌面')
@@ -986,11 +1015,18 @@ try {
     const visiblePrimary = await page.locator('.el-button--primary:visible').count()
     return heroPrimary === 1 && recommendationPrimary === 0 && visiblePrimary === 1
   })
+  const practiceOrder = []
+  const trackPractice = request => {
+    const path = new URL(request.url()).pathname
+    if (path.endsWith('/answer') || path === '/api/practices') practiceOrder.push(path)
+  }
+  page.on('request', trackPractice)
   await page.locator('.rec-card').first().getByRole('button', { name: '开始练习' }).click()
   await page.locator('.practice-drawer.open').waitFor()
   await page.locator('.practice-drawer .el-radio').first().click()
   await page.getByRole('button', { name: '查看参考答案' }).click()
   await page.locator('.answer-panel').waitFor()
+  check('核对首答阶段不请求或显示参考答案', practiceOrder.length === 0 && await page.locator('.answer-panel .answer').count() === 0)
   recommendationDelayMs = 500
   await page.getByRole('button', { name: '提交本题（系统判分）' }).click()
   await sleep(300)
@@ -1002,6 +1038,8 @@ try {
     drawerStillOpen && resultVisible && await explainEntry.count() === 1,
     JSON.stringify({ drawerStillOpen, resultVisible, explainEntries: await explainEntry.count() })
   )
+  page.off('request', trackPractice)
+  check('先提交首答再取参考答案', practiceOrder.join(',') === '/api/practices,/api/questions/Q_0301/answer', JSON.stringify(practiceOrder))
   const answerComparison = await page.locator('.answer-compare').innerText().catch(() => '')
   const reasonText = await page.locator('.result-reason').innerText().catch(() => '')
   const progressText = await page.locator('.result-progress').innerText().catch(() => '')
@@ -1022,76 +1060,28 @@ try {
     await page.locator('.cause-check select').selectOption(value)
   }
   const explainRequestsBeforeEntry = explainRequestCount
-  const savedBeforeEntry = lastErrorRecordPayload
   const mapRequestsBeforeEntry = mapRequestCount
-  let autoExplainOk = false
-  let autoExplainDetail = '讲解入口不存在'
-  if (await explainEntry.count()) {
-    await page.evaluate(() => document.addEventListener('click', (event) => {
-      window.__lastClickedButton = event.target.closest('button')?.innerText || event.target.textContent || ''
-    }, true))
-    await explainEntry.click()
-    await page.waitForURL((url) => new URL(url).pathname === '/diagnosis', { timeout: 10000 }).catch(() => {})
-    await page.locator('.cause-check select').waitFor({ timeout: 10000 })
-    check('带题进入时等待本人选择错因，不自动建档',
-      await page.locator('.cause-check select').inputValue() === '' && savedBeforeEntry === lastErrorRecordPayload
-      && explainRequestCount === explainRequestsBeforeEntry && await page.locator('.generate').isDisabled())
-    await chooseCause('BOUNDARY_ERROR')
-    await page.locator('.generate').click()
-    await page.locator('.explain-text').waitFor({ timeout: 10000 }).catch(() => {})
-    const url = new URL(page.url())
-    autoExplainDetail = JSON.stringify({ url: page.url(), explainRequestCount, mapRequestCount })
-    autoExplainOk = url.searchParams.get('qId') === 'Q_0301'
-      && url.searchParams.get('kpId') === 'KP0001'
-      && url.searchParams.get('autoExplain') === '1'
-      && lastErrorRecordPayload?.errorType === 'BOUNDARY_ERROR' && lastErrorRecordPayload?.qId === 'Q_0301'
-      && explainRequestCount === explainRequestsBeforeEntry + 1
-      && mapRequestCount === mapRequestsBeforeEntry
-      && (await page.locator('.explain-text').innerText().catch(() => '')).includes('本题讲解')
-  }
-  if (!autoExplainOk) {
-    const screenshot = 'auto-explain-failure.png'
-    await page.screenshot({ path: path.join(OUT, screenshot), fullPage: true })
-    autoExplainDetail = JSON.stringify({
-      url: page.url(),
-      explainRequestCount,
-      mapRequestCount,
-      runtimeLogs,
-      screenshot,
-      lastClickedButton: await page.evaluate(() => window.__lastClickedButton || ''),
-      navigationType: await page.evaluate(() => performance.getEntriesByType('navigation')[0]?.type || ''),
-      drawerText: await page.locator('.practice-drawer.open').innerText().catch(() => '')
-    })
-  }
-  check('练习讲解：保留关联题目，选定错因后请求讲解', autoExplainOk, autoExplainDetail)
+  const lastDraft = lastErrorRecordPayload
+  await explainEntry.click()
+  await page.locator('.submission-result .explain-text').waitFor()
+  check('答对后查看题库解析不记录错题', lastPracticePayload.myAnswer === 'A'
+    && (await page.locator('.submission-result .explain-text').innerText()).includes(answer.analysisText)
+    && lastErrorRecordPayload === lastDraft && explainRequestCount === explainRequestsBeforeEntry
+    && mapRequestCount === mapRequestsBeforeEntry && new URL(page.url()).pathname === '/today')
   recommendationDelayMs = 0
-
-  await page.locator('.recommend-card button.question').nth(1).waitFor()
-  await page.locator('.recommend-card button.question').nth(1).click()
-  await page.locator('.practice-drawer .el-radio').first().click()
+  const nextPractice = page.getByRole('button', { name: '下一题' })
+  await nextPractice.click()
+  await page.locator('.practice-drawer .el-radio').nth(1).click()
   await page.getByRole('button', { name: '查看参考答案' }).click()
+  await page.locator('.answer-panel').waitFor()
+  check('练习首答在查看答案后锁定', await page.locator('.practice-drawer input[type=radio]').first().isDisabled())
   await page.getByRole('button', { name: '提交本题（系统判分）' }).click()
   await page.locator('.submission-result').waitFor()
-  const secondExplainRequests = explainRequestCount
   await page.getByRole('button', { name: '查看本题讲解' }).click()
-  const switched = await waitFor(async () => (await page.locator('#question-stem').inputValue()) === '题干 2')
-  check('同页带入第二题后必须重新选择错因',
-    switched && explainRequestCount === secondExplainRequests && await page.locator('.generate').isDisabled()
-    && await page.locator('.cause-check select').inputValue() === '' && !await page.locator('.explain-text').count())
-  await chooseCause('STEP_OMISSION')
-  await page.locator('.generate').click()
-  const secondAutoOk = await waitFor(async () => {
-    const url = new URL(page.url())
-    return url.searchParams.get('qId') === 'Q_0302'
-      && lastErrorRecordPayload?.qId === 'Q_0302' && lastErrorRecordPayload?.errorType === 'STEP_OMISSION'
-      && explainRequestCount === secondExplainRequests + 1
-      && (await page.locator('.explain-text').innerText().catch(() => '')).includes('本题讲解')
-  }, 3000)
-  check(
-    '练习讲解：同页第二次入口按新题重新生成',
-    secondAutoOk,
-    JSON.stringify({ url: page.url(), before: secondExplainRequests, after: explainRequestCount })
-  )
+  check('同页下一题解析不串题且无自动确认', lastPracticePayload.qId === 'Q_0302' && lastPracticePayload.myAnswer === 'B'
+    && (await page.locator('.submission-result .explain-text').innerText()).includes(nextAnswer.analysisText)
+    && lastErrorRecordPayload === lastDraft && explainRequestCount === explainRequestsBeforeEntry)
+  await page.keyboard.press('Escape')
 
   await open(page, '/today')
   await page.locator('.rec-card').first().getByRole('button', { name: '开始练习' }).click()
@@ -1119,7 +1109,7 @@ try {
     // 空态已升级为 BrandEmpty：断言"说清原因 + 给出动作"，比只认旧文案更强
     const emptyText = await page.locator('.due-card .brand-empty').innerText().catch(() => '')
     const emptyAction = await page.locator('.due-card .brand-empty button').count()
-    return metricCount === 3 && emptyText.includes('到期') && emptyAction === 1
+    return metricCount === 3 && emptyText.includes('到期') && emptyAction === 1 && !emptyText.includes('连续答对')
   })
   dueReviewsMock = defaultDueReviews
   check('今日：无横向溢出', await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1))
@@ -1196,7 +1186,7 @@ try {
 
   await open(page, '/portrait')
   await checkNext('画像：同基线三条', async () => (await page.locator('.metric-bar').count()) === 3)
-  await checkNext('画像：正确率标注估算', async () => (await page.getByText('作答正确率（估算）').count()) >= 1)
+  await checkNext('画像：展示同日去重的有效记录占比', async () => (await page.getByText('有效记录正确占比').count()) >= 1)
   check('画像：三环已移除', await page.locator('.rings').count() === 0)
   await checkNext('画像：薄弱点可点击', async () => (await page.locator('button.weak-item').count()) >= 1)
   await checkNext('画像：结论含掌握度', async () => (await page.locator('.hero-title').innerText()).includes('掌握度'))
@@ -1256,7 +1246,7 @@ try {
   const wrongResultText = await page.locator('.submission-result').innerText()
   check(
     '计划打卡：判错结果态无内部占位文案',
-    !/待接口返回|待接入|TODO|占位/.test(wrongResultText) && wrongResultText.includes('错因分析详见错题本'),
+    !/待接口返回|待接入|TODO|占位/.test(wrongResultText) && wrongResultText.includes('确认后再存入错题本'),
     wrongResultText
   )
   const reflection = page.locator('.practice-reflection')
@@ -1652,6 +1642,7 @@ try {
   await chooseCause()
   await page.getByRole('button', { name: '生成启发式讲解' }).click()
   await page.locator('.recommend-card .question').first().waitFor({ timeout: 10000 })
+  await page.locator('.explain-done').waitFor()
   page.off('request', captureCause)
   check('诊断台按学生选择建档、确认与讲解，过程留在本页',
     recorded.length === 3 && recorded.every(r => r.errorType === 'METHOD_MISSING' && !r.studentNote
@@ -1676,6 +1667,33 @@ try {
   await page.locator('textarea').first().fill('手动替换为新的题目')
   check('诊断台：改题后撤下旧讲解、匹配和推荐',
     (await currentStep.innerText()).includes('录入题目') && await page.locator('.match-list,.recommend-card,.explain-detail').count() === 0)
+  await open(page, '/diagnosis')
+  await page.route('**/api/diagnosis/explain', route => route.fulfill({
+    contentType: 'text/event-stream', body: 'event:error\ndata:{"code":60001,"message":"讲解未完成"}\n\n'
+  }))
+  await page.locator('#question-stem').fill('SQL 分组时应如何筛选整个分组')
+  await page.getByRole('button', { name: '匹配知识点' }).click()
+  await chooseCause('UNCLASSIFIED')
+  await page.getByRole('button', { name: '生成启发式讲解' }).click()
+  await page.locator('.error-bar').waitFor()
+  await page.locator('.recommend-card .question').first().waitFor()
+  check('讲解失败后仍能获取练习，确认保留未归类',
+    lastErrorRecordPayload.errorType === 'UNCLASSIFIED' && await page.locator('.explain-done').count() === 0)
+  await page.unroute('**/api/diagnosis/explain')
+  for (const [qId, cause] of [['Q_0301','BOUNDARY_ERROR'], ['Q_0302','STEP_OMISSION']]) {
+    const priorDraft = lastErrorRecordPayload
+    const before = explainRequestCount
+    await open(page, '/diagnosis?autoExplain=1&kpId=KP0001&qId=' + qId)
+    await page.locator('.cause-check select').waitFor()
+    check('旧练习链接只带入题目，等待学生确认 ' + qId,
+      await page.locator('.cause-check select').inputValue() === '' && priorDraft === lastErrorRecordPayload
+      && explainRequestCount === before && await page.locator('.generate').isDisabled())
+    await chooseCause(cause)
+    await page.locator('.generate').click()
+    await page.locator('.explain-done').waitFor()
+    check('按本题选择生成一次讲解 ' + qId, lastErrorRecordPayload?.qId === qId
+      && lastErrorRecordPayload.errorType === cause && explainRequestCount === before + 1)
+  }
   // 新图识别期间保留旧题文本和映射时，旧操作不能继续发起诊断或讲解。
   ocrTaskDelayMs = 5000
   await open(page, '/diagnosis')

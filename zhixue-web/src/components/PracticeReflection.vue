@@ -1,6 +1,9 @@
 <template>
   <section class="practice-reflection" aria-label="错题复盘">
-    <p v-if="saved" role="status">已存入错题本 · {{ label(choice) }}</p>
+    <div v-if="saved" role="status">
+      <p>已存入错题本 · {{ label(choice) }}</p>
+      <el-button type="primary" plain @click="openSaved">根据已确认的错因生成讲解</el-button>
+    </div>
     <template v-else>
       <label>
         <strong>回看解题过程</strong>
@@ -15,11 +18,11 @@
       </p>
       <label>我认为的错因
         <select v-model="choice" :disabled="busy">
-          <option value="">暂不确定，先跳过</option>
+          <option value="">选择错因，也可以先跳过</option>
           <option v-for="item in options" :key="item.value" :value="item.value">{{ item.label }}</option>
         </select>
       </label>
-      <p>确认后教师可查看解题过程，本次判分不变。</p>
+      <p>教师可在评阅时查看过程。讲解只采用题目、作答和已选错因。</p>
       <el-button type="primary" :loading="busy" :disabled="!choice || busy" @click="save">
         确认并存入错题本
       </el-button>
@@ -30,6 +33,7 @@
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useRouter } from "vue-router";
 import { confirmErrorRecord, createErrorRecord, DEFAULT_COURSE_ID, newClientToken } from "../api/diagnosis";
 import { getErrorRecord } from "../api/errorBook";
 import { describeError, isConflict } from "../api/errors";
@@ -39,7 +43,8 @@ import { ERROR_TYPE_OPTIONS, reflect, reflectionExample, sameReflection } from "
 const props = defineProps<{
   qId: string; kpId: string; question: string; answer: string; standard: string; type: string;
 }>();
-const options = ERROR_TYPE_OPTIONS.filter(item => item.value !== "UNCLASSIFIED");
+const options = ERROR_TYPE_OPTIONS;
+const router = useRouter();
 const label = (value: string) => options.find(item => item.value === value)?.label;
 const stepExample = computed(() => "选填。" + reflectionExample(props.question));
 const steps = ref("");
@@ -50,6 +55,7 @@ const failure = ref("");
 const hint = computed(() => reflect({ ...props, steps: steps.value }));
 const clientToken = newClientToken();
 let logId = "";
+const openSaved = () => router.push({ path: "/diagnosis", query: { record: logId } });
 
 async function save() {
   if (busy.value || saved.value || !label(choice.value)) return;

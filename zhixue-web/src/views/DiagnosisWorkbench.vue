@@ -30,7 +30,7 @@
       <el-card class="upload-card">
         <div class="card-head">原题</div>
         <el-upload
-          class="ocr-upload" :class="{ compact: originalPhoto }"
+          class="ocr-upload" :disabled="explaining" :class="{ compact: originalPhoto }"
           drag
           accept="image/jpeg,image/png"
           :show-file-list="false"
@@ -77,7 +77,7 @@
         />
         <label class="label" for="question-stem">题干</label>
         <el-input
-          id="question-stem" v-model="questionText"
+          id="question-stem" v-model="questionText" :readonly="explaining"
           type="textarea"
           :rows="5"
           maxlength="3000"
@@ -98,7 +98,7 @@
           <el-button
             type="primary"
             :loading="matching"
-            :disabled="parsing || needsReview || answerKeyDetected"
+            :disabled="explaining || parsing || needsReview || answerKeyDetected"
             @click="analyze"
           >
             匹配知识点
@@ -113,7 +113,7 @@
         <el-skeleton v-if="matching" :rows="3" animated class="skeleton" />
         <div v-else-if="candidates.length" class="match-list">
           <div class="label">选择最符合题意的一项</div>
-          <el-radio-group v-model="selectedKpId">
+          <el-radio-group v-model="selectedKpId" :disabled="explaining">
             <el-radio
               v-for="item in candidates"
               :key="item.kpId"
@@ -126,7 +126,7 @@
           </el-radio-group>
           <el-select
             v-if="otherCandidates.length"
-            v-model="otherKpId"
+            v-model="otherKpId" :disabled="explaining"
             filterable
             class="full-select more-candidates"
             aria-label="搜索其余知识点"
@@ -153,8 +153,8 @@
             filterable
             class="full-select"
             :loading="linkedLoading"
-            :disabled="!!logId"
-            placeholder="选定后可在错题本中直接练习"
+            :disabled="!!logId || explaining"
+            placeholder="选择一道题库题目，错题本即可直接练习"
           >
             <el-option
               v-for="(item, index) in linkedQuestions"
@@ -167,10 +167,10 @@
             错题记录已创建，关联题目已固定。如需更换，请修改题干或知识点后重新分析。
           </p>
           <p v-else-if="!linkedLoading && !linkedQuestions.length" class="linked-hint">
-            该知识点暂无题目。可先保存错题，之后在错题本查看。
+            暂未关联题目，确认后将保存错题并提供教材学习卡。
           </p>
           <p v-else class="linked-hint">
-            没有找到原题时，可以跳过这一步。
+            确认后将保存到错题本。未关联原题时提供教材学习卡。
           </p>
         </div>
         <div v-if="selectedKpId && !parsing" class="cause-check">
@@ -187,7 +187,7 @@
             <p>过程只在本页核对，不会随错题保存。</p>
           </details>
           <label>我认为的错因
-            <select v-model="errorType" :disabled="explaining">
+            <select v-model="errorType" :disabled="explaining || !!logId">
               <option value="">请根据自己的解题过程选择</option>
               <option v-for="item in causes" :key="item.value" :value="item.value">{{ item.label }}</option>
             </select>
@@ -224,6 +224,7 @@
         class="explain-text"
         aria-live="polite"
       >{{ explainText }}</div>
+      <p v-if="priorReturn && reviewResult == null" role="status">上次讲解被退回，教师意见为“{{ priorReturn }}”。本次讲解待复核。</p>
       <ReviewStatus v-if="explainText" :result="reviewResult" :comment="reviewComment" />
       <div
         v-if="completed && !explaining && !errorMsg && !blocked"
@@ -231,8 +232,8 @@
         role="status"
       >
         <div class="done-copy">
-          <strong>讲解已生成，错题已归档</strong>
-          <span>本次诊断已保存，可继续去错题本复盘或安排练习。</span>
+          <strong>{{ degradeLevel === "L3" ? "已展示教材学习卡" : "讲解已生成" }}，错题已归档</strong>
+          <span>{{ linkedQId ? "可在错题本查看教师复核意见，或继续练习。" : "未关联题库原题，本次学习卡不进入常规教师评阅队列。" }}</span>
         </div>
         <div class="done-actions">
           <el-button type="primary" size="small" @click="goErrorBook">去错题本</el-button>
@@ -248,7 +249,7 @@
       </div>
     </el-card>
 
-    <el-card v-if="completed || questions.length || recommendFailed || recommendLoading" class="recommend-card">
+    <el-card v-if="logId || questions.length || recommendFailed || recommendLoading" class="recommend-card">
       <div class="card-head">分层练习</div>
       <div v-if="!questions.length" class="recommend-empty">
         <p>{{ recommendLoading ? "正在准备练习…" : recommendFailed ? "练习加载失败，请重试。" : "暂无同类练习，可以先去错题本复习。" }}</p>
@@ -300,6 +301,7 @@ import { Check, Upload as UploadIcon } from "@lucide/vue";
 import { ApiError } from "../api/request";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import ReviewStatus from "../components/ReviewStatus.vue";
+import { getErrorRecord } from "../api/errorBook";
 import { getQuestionDetail } from "../api/questions";
 import { ocrReviewHints, type ReviewHint } from "../utils/ocrReview";
 import BrandMark from "../components/BrandMark.vue";
@@ -316,7 +318,6 @@ import {
   newClientToken,
   streamExplain,
   uploadOcrImage,
-  type ErrorRecord,
   type MapResult,
   type Recommendation,
   type SourceRef
@@ -331,7 +332,7 @@ import { clearSession } from "../utils/authSession";
 import { reportError } from "../utils/telemetry";
 import { ERROR_TYPE_OPTIONS, reflect, reflectionExample } from "../utils/practiceReflection";
 
-const causes = ERROR_TYPE_OPTIONS.filter(item => item.value !== "UNCLASSIFIED");
+const causes = ERROR_TYPE_OPTIONS;
 const causeLabel = (type: string) => causes.find(item => item.value === type)?.label;
 
 const LAYER_LABELS: Record<string, string> = {
@@ -393,6 +394,8 @@ const completed = ref(false);
 const reviewResult = ref<"PASS" | "RETURN" | null>(null);
 const reviewComment = ref<string | null>(null);
 const logId = ref("");
+const priorReturn = ref("");
+let draftToken = "";
 /** 本轮讲解对应的 DRAFT 记录：confirm 失败重试时复用，不重复建草稿 */
 const draftLogId = ref("");
 
@@ -633,7 +636,7 @@ const loadLinkedQuestions = async () => {
   linkedLoading.value = true;
   try {
     const data = await listQuestionsByKp(kp, 20);
-    if (seq !== linkedSeq) return;
+    if (seq !== linkedSeq || logId.value) return;
     linkedQuestions.value = data ?? [];
     const target = questionText.value.trim();
     if (target.length >= 10) {
@@ -662,7 +665,7 @@ const degradeLabel = computed(() => {
   return "简化讲解";
 });
 const degradeTip = computed(() => {
-  if (degradeLevel.value === "L3") return "当前用教材原文作答，未调用大模型";
+  if (degradeLevel.value === "L3") return "显示本地课程资料和自查建议";
   if (degradeLevel.value === "L4") return "知识点原文缺失，暂无法生成讲解，请联系教师补全";
   if (degradeLevel.value === "L2") return "当前讲解由备用通道生成或只返回了部分内容，可重试获取完整讲解";
   return "当前讲解未完整返回，可重试获取完整讲解";
@@ -699,7 +702,7 @@ const resetDiagnosis = () => {
   explaining.value = false;
   resetExplainState();
   logId.value = "";
-  draftLogId.value = "";
+  draftLogId.value = draftToken = priorReturn.value = "";
   mapResult.value = null;
   selectedKpId.value = "";
 };
@@ -821,7 +824,6 @@ const handleFrame = (event: string, payload: Record<string, unknown>) => {
       completed.value = true;
       explainId.value = String(payload.explainId ?? explainId.value);
 
-      void loadRecommend();
       void loadReviewState(explainId.value);
       break;
     case "error":
@@ -855,6 +857,11 @@ let explainRunSeq = 0;
 const startExplain = async () => {
   if (!canExplain.value || explaining.value) return;
   ocrFollowUp.value = "";
+  if (questionText.value.length > 2000) {
+    errorMsg.value = "讲解题干最多 2000 字，请保留本题的题干、条件和选项。";
+    return;
+  }
+  if (reviewResult.value === "RETURN") priorReturn.value = reviewComment.value || "请核对原讲解";
   const seq = ++explainRunSeq;
   const streamController = new AbortController();
   controller?.abort();
@@ -866,13 +873,14 @@ const startExplain = async () => {
     // 契约前置：先落一条 CONFIRMED 错题记录，再请求讲解
     const recordId = await ensureRecord(seq);
     if (!recordId || seq !== explainRunSeq) return;
+    void loadRecommend();
     await streamExplain(
       {
         logId: recordId,
         kpId: selectedKpId.value,
         errorType: errorType.value,
         questionText: questionText.value,
-        forceRefresh: false
+        forceRefresh: !!priorReturn.value
       },
       (event, payload) => {
         if (seq === explainRunSeq) handleFrame(event, payload);
@@ -902,41 +910,53 @@ const startExplain = async () => {
 };
 
 let autoExplainSeq = 0;
-watch(
-  () => [route.query.autoExplain, route.query.qId, route.query.kpId] as const,
-  async ([autoExplain, qId, kpId]) => {
-    const seq = ++autoExplainSeq;
-    explainRunSeq += 1;
-    controller?.abort();
-    controller = null;
-    explaining.value = false;
-    if (autoExplain !== "1" || typeof qId !== "string" || typeof kpId !== "string") return;
-    resetDiagnosis();
-    clearCause();
-    matching.value = true;
-    try {
-      const detail = await getQuestionDetail(qId);
-      if (seq !== autoExplainSeq) return;
-      questionText.value = detail.questionText || "";
-      answerKeyDetected.value = false;
-      selectedKpId.value = detail.kpId || kpId;
-      // 练习入口只带入题目与知识点，沿用原链接参数，仍由学生选错因。
-      await nextTick();
-      await pendingLink;
-      if (seq !== autoExplainSeq) return;
-      linkedQId.value = qId;
-      if (!questionText.value.trim()) throw new Error("题目缺少题干，无法生成讲解");
+// 旧练习链接仅预填。已确认的错题可从复盘或错题本直接生成讲解，复用同一记录。
+watch(() => [route.query.record, route.query.autoExplain, route.query.qId] as const, async ([id, auto, qId]) => {
+  const seq = ++autoExplainSeq;
+  const saved = typeof id === "string" && !!id;
+  if (route.query.explainId || (!saved && (auto !== "1" || typeof qId !== "string"))) return;
+  practiceVisible.value = parsing.value = false;
+  uploadSeq += 1;
+  stopPolling();
+  clearPhoto();
+  clearReview();
+  resetDiagnosis();
+  clearCause();
+  ocrFollowUp.value = ocrError.value = "";
+  answerKeyDetected.value = false;
+  matching.value = true;
+  try {
+    const row = saved ? await getErrorRecord(id) : null;
+    if (seq !== autoExplainSeq) return;
+    if (saved && (!row || row.status !== "CONFIRMED" || !row.kpId || !row.qId || row.logId !== id))
+      throw new Error("请在错题本核对原题和确认状态。");
+    const key = row?.qId || String(qId);
+    const detail = row?.correctedText ? null : await getQuestionDetail(key);
+    if (seq !== autoExplainSeq) return;
+    questionText.value = row?.correctedText || detail?.questionText || "";
+    selectedKpId.value = row?.kpId || detail?.kpId || "";
+    if (!questionText.value.trim() || !selectedKpId.value) throw new Error("题目缺少题干或知识点");
+    await nextTick();
+    await pendingLink;
+    if (seq !== autoExplainSeq) return;
+    linkedQId.value = key;
+    if (!row) {
       ocrFollowUp.value = "已带入练习题，请核对知识点并选择错因";
-    } catch (error) {
-      if (seq === autoExplainSeq) {
-        errorMsg.value = error instanceof Error ? error.message : "本题讲解准备失败";
-      }
-    } finally {
-      if (seq === autoExplainSeq) matching.value = false;
+      return;
     }
-  },
-  { immediate: true }
-);
+    errorType.value = row.errorType || "UNCLASSIFIED";
+    await nextTick();
+    if (seq !== autoExplainSeq) return;
+    logId.value = row.logId;
+    if (row.reviewResult === "RETURN") priorReturn.value = row.reviewComment || "请核对原讲解";
+    matching.value = false;
+    await startExplain();
+  } catch (err) {
+    if (seq === autoExplainSeq) errorMsg.value = err instanceof Error ? err.message : "读取错题失败";
+  } finally {
+    if (seq === autoExplainSeq) matching.value = false;
+  }
+}, { immediate: true });
 
 /** 用户主动中断流式讲解；abort 后 finally 会复位 explaining，不落错误提示 */
 const stopExplain = () => {
@@ -946,34 +966,30 @@ const stopExplain = () => {
 const goErrorBook = () => router.push("/error-book");
 const goPlan = () => router.push("/plan");
 
-/** 创建并确认错题记录：讲解必须基于 CONFIRMED 记录（契约前置）。
- *  create 成功但 confirm 失败时复用同一 DRAFT 重试确认，避免每次失败都多落一条孤儿草稿；
- *  confirm 返回 40900 视为上次确认已生效（响应丢失），直接复用该记录。 */
-const ensureRecord = async (seq: number): Promise<string | null> => {
+/** 只在学生明确生成时确认。超时复用同一令牌，冲突时核对已保存内容。 */
+const ensureRecord = async (seq: number) => {
   if (logId.value) return logId.value;
+  const qId = linkedQId.value || undefined;
+  const payload = { kpId: selectedKpId.value, errorType: errorType.value, correctedText: questionText.value };
   if (!draftLogId.value) {
-    const created = await createErrorRecord({
-      courseId: DEFAULT_COURSE_ID,
-      clientToken: newClientToken(),
-      qId: linkedQId.value || undefined,
-      kpId: selectedKpId.value,
-      errorType: errorType.value,
-      correctedText: questionText.value
-    });
-    if (seq !== explainRunSeq) return null;
+    draftToken ||= newClientToken();
+    const created = await createErrorRecord({ ...payload, courseId: DEFAULT_COURSE_ID, clientToken: draftToken, qId });
+    if (seq !== explainRunSeq) return;
     draftLogId.value = created.logId;
   }
-  const confirmed = await confirmErrorRecord(draftLogId.value, {
-    kpId: selectedKpId.value,
-    errorType: errorType.value,
-    correctedText: questionText.value
-  }).catch((error: unknown) => {
-    if (error instanceof ApiError && error.code === 40900) return null;
-    throw error;
-  });
-  if (seq !== explainRunSeq) return null;
-  logId.value = confirmed ? confirmed.logId : draftLogId.value;
-  return logId.value;
+  const id = draftLogId.value;
+  try {
+    const confirmed = await confirmErrorRecord(id, payload);
+    if (confirmed.status !== "CONFIRMED" || confirmed.logId !== id) throw new Error("请重试确认错题");
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.code !== 40900) throw err;
+    const saved = await getErrorRecord(id);
+    if (saved.status !== "CONFIRMED" || saved.kpId !== payload.kpId || saved.errorType !== payload.errorType
+        || saved.correctedText !== payload.correctedText || (saved.qId || undefined) !== qId) throw err;
+  }
+  if (seq !== explainRunSeq) return;
+  logId.value = id;
+  return id;
 };
 
 const openPractice = (question: Recommendation) => {
@@ -1011,11 +1027,11 @@ const loadRecommend = async () => {
 // 只改错因时记录需重建，但关联题目仍有效，不能静默清空。
 const resetForChange = (clearLinkedQuestion: boolean) => {
   logId.value = "";
-  draftLogId.value = "";
+  draftLogId.value = draftToken = priorReturn.value = "";
   if (clearLinkedQuestion) {
     linkedQId.value = "";
   }
-  if (explaining.value || completed.value || explainText.value) {
+  if (explaining.value || completed.value || explainText.value || questions.value.length || recommendLoading.value || recommendFailed.value) {
     explainRunSeq += 1;
     controller?.abort();
     controller = null;
@@ -1028,8 +1044,7 @@ watch([questionText, selectedKpId], () => {
   resetForChange(true);
 });
 watch(errorType, () => resetForChange(false));
-// 低置信或关键字符疑点（契约 §4）：只认“手动改题干”或“显式点我已核对”，
-// 不能靠改错因/重选知识点绕过；否则用户没看 OCR 文本也能继续。
+watch(linkedQId, () => { if (!logId.value && draftToken) resetForChange(false); });
 
 /** 用户在题干框手动输入 / 粘贴：视为完成人工核对，解除低置信禁止 */
 const onManualInput = () => {
@@ -1067,7 +1082,7 @@ onMounted(() => {
     // 隐私模式/存储被禁用：按未预填处理，不阻断诊断
     prefill = "";
   }
-  if (route.query.autoExplain === "1" || !prefill) return;
+  if (route.query.record || route.query.autoExplain || !prefill) return;
   if (!questionText.value.trim()) {
     questionText.value = prefill;
     answerKeyDetected.value = isAnswerKeyText(prefill);

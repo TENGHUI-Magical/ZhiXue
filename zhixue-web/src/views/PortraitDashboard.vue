@@ -34,7 +34,7 @@
                 <el-tooltip placement="bottom-start" trigger="click" :show-after="0">
                   <template #content>
                     <div class="caveat-pop">
-                      综合掌握度取已有维度的平均值。正确率根据练习总数和已确认错题数估算，漏记错题会使估算偏高。
+                      综合掌握度取已有维度的平均值。同日同题只计一次，包含主观题自评和未重复的确认错题。
                     </div>
                   </template>
                   <button type="button" class="caveat-btn" aria-label="查看口径说明">
@@ -66,11 +66,11 @@
           <div class="baseline-grid">
             <MetricBar
               class="baseline-row"
-              label="作答正确率（估算）"
+              label="有效记录正确占比"
               :value="hasSamples ? accuracyPct : null"
               :target="60"
               :danger-below="45"
-              :caption="hasSamples ? '根据已确认错题和练习次数估算' : '完成练习后显示'"
+              :caption="hasSamples ? '含自评与确认错题，同一天同一道题答对优先' : '完成练习后显示'"
             />
           </div>
 
@@ -82,11 +82,11 @@
               :value="samplePct"
               tone="neutral"
               :display-value="`${portrait?.totalPractice ?? 0} / 20 次`"
-              :caption="samplePct >= 100 ? '已完成首轮 20 次练习' : '先完成 20 次练习，观察薄弱点变化'"
+              :caption="samplePct >= 100 ? '已积累 20 条有效记录' : '先积累 20 条记录，观察薄弱点变化'"
             />
           </div>
           <div class="hero-stats">
-            <span>已确认错误 {{ portrait?.totalError ?? 0 }} 条</span>
+            <span>错误记录 {{ portrait?.totalError ?? 0 }} 条</span>
             <span>薄弱知识点 {{ weakest.length }} 项</span>
             <span>截至 {{ portrait?.statDate || "—" }}</span>
           </div>
@@ -192,7 +192,7 @@
             </button>
           </div>
           <div class="advice-foot">
-            <span>数据口径：{{ portrait?.totalPractice ?? 0 }} 次训练样本 · {{ portrait?.totalError ?? 0 }} 条已确认错误</span>
+            <span>数据口径：{{ portrait?.totalPractice ?? 0 }} 条有效记录 · {{ portrait?.totalError ?? 0 }} 条错误记录</span>
             <el-button v-if="adviceItems.length" link type="primary" @click="router.push('/diagnosis')">查看诊断 →</el-button>
           </div>
         </el-card>
@@ -223,7 +223,7 @@ const ERROR_LABELS: Record<string, string> = {
   METHOD_MISSING: "方法缺失",
   STEP_OMISSION: "步骤遗漏",
   CALCULATION_ERROR: "计算失误",
-  BOUNDARY_ERROR: "边界条件"
+  BOUNDARY_ERROR: "边界条件", UNCLASSIFIED: "暂不确定"
 };
 
 const weakest = computed(() =>
@@ -248,7 +248,7 @@ const masteryPct = computed(() => {
   return Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 100);
 });
 
-/** 仅前端展示的估算：1 - 已确认错题/总练习；非后端口径，结项材料不引用 */
+/** 分母是同日同题去重后的有效事件，包括未重复的上传记录。 */
 const accuracyPct = computed(() => {
   const total = portrait.value?.totalPractice ?? 0;
   const errors = portrait.value?.totalError ?? 0;
