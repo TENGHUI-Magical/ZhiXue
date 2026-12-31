@@ -108,7 +108,8 @@ public class RecommendationService {
         long resolvedCourseId = resolveCourseId(kp, courseId);
         long userId = StpUtil.getLoginIdAsLong();
 
-        int avgDiff = recentAvgDifficulty(userId, resolvedKp);
+        List<PracticeRecord> history = recentPractices(userId, resolvedKp);
+        int avgDiff = recentAvgDifficulty(history);
         String currentQid = record == null ? null : record.getQId();
         // 冷却基准来自 recommend.cooldown-days（05 §0），与计划排题、到期复习共用同一参数
         Set<String> cooldownBase = practicedQids(userId, resolvedCourseId, cooldownDays);
@@ -122,17 +123,25 @@ public class RecommendationService {
         Set<String> picked = new HashSet<>();
         List<Recommendation> result = new ArrayList<>(3);
 
-        addIfPresent(result, pick(same, picked, currentQid, cooldownBase, cooldownRelaxed, avgDiff, avgDiff,
-                d -> d <= avgDiff), "CONSOLIDATE", REASON_CONSOLIDATE, picked);
+        // 按知识点继续练习时，最近两次答对不同题才允许在缺题时提高一档。
+        // 学生刚确认的错题仍按原难度巩固，不把同题反复订正当成两份成功证据。
+        boolean stepUp = record == null && history.size() >= 2
+                && !Objects.equals(history.get(0).getQId(), history.get(1).getQId())
+                && history.stream().limit(2).allMatch(r -> Integer.valueOf(1).equals(r.getIsCorrect())
+                        && cooldownBase.contains(r.getQId()))
+                && same.stream().noneMatch(q -> !cooldownBase.contains(q.qId()) && difficulty(q) <= avgDiff);
+        int ceiling = stepUp ? Math.min(MAX_DIFFICULTY, avgDiff + 1) : avgDiff;
+        addIfPresent(result, pick(same, picked, currentQid, cooldownBase, cooldownRelaxed, avgDiff,
+                d -> d <= ceiling), "CONSOLIDATE", REASON_CONSOLIDATE, picked);
 
         List<QuestionView> variantPool = prereq.isEmpty() ? same : prereq;
-        addIfPresent(result, pick(variantPool, picked, currentQid, cooldownBase, cooldownRelaxed, avgDiff,
+        addIfPresent(result, pick(variantPool, picked, currentQid, cooldownBase, cooldownRelaxed,
                 avgDiff, d -> Math.abs(d - avgDiff) <= 1), "VARIANT", REASON_VARIANT, picked);
 
         List<QuestionView> advancePool = successor.isEmpty() ? same : successor;
         // 05 §3.2：拓展层优先 min(3, 均值+1)，候选不足才放宽为 ≥ 均值
         int advanceTarget = Math.min(MAX_DIFFICULTY, avgDiff + 1);
-        addIfPresent(result, pick(advancePool, picked, currentQid, cooldownBase, cooldownRelaxed, avgDiff,
+        addIfPresent(result, pick(advancePool, picked, currentQid, cooldownBase, cooldownRelaxed,
                 advanceTarget, d -> d >= avgDiff), "ADVANCE", REASON_ADVANCE, picked);
 
         // 05 §3.7：与计划生成共用补漏排序，按先修权重 × 遗忘紧迫度 × 错因可修复性重排三层，
@@ -163,7 +172,7 @@ public class RecommendationService {
      * 四轮是 05 §3.2/§3.3 放宽语义的落地。
      */
     private QuestionView pick(List<QuestionView> pool, Set<String> picked, String currentQid,
-                              Set<String> cooldown7, Set<String> cooldown3, int avgDiff,
+                              Set<String> cooldown7, Set<String> cooldown3,
                               int targetDifficulty, IntPredicate difficultyRange) {
         List<java.util.function.Predicate<QuestionView>> rounds = List.of(
                 q -> !cooldown7.contains(q.qId()),
@@ -284,12 +293,16 @@ public class RecommendationService {
     }
 
     /** 05 §3.2：最近 5 条该知识点练习的题目难度均值（四舍五入）；无记录取 2 */
-    private int recentAvgDifficulty(long userId, String kpId) {
-        List<PracticeRecord> recent = practiceRecordMapper.selectList(new LambdaQueryWrapper<PracticeRecord>()
+    private List<PracticeRecord> recentPractices(long userId, String kpId) {
+        return practiceRecordMapper.selectList(new LambdaQueryWrapper<PracticeRecord>()
                 .eq(PracticeRecord::getUserId, userId)
                 .eq(PracticeRecord::getKpId, kpId)
+                .orderByDesc(PracticeRecord::getCreatedAt)
                 .orderByDesc(PracticeRecord::getPracticeId)
                 .last("LIMIT " + RECENT_PRACTICE_LIMIT));
+    }
+
+    private int recentAvgDifficulty(List<PracticeRecord> recent) {
         if (recent.isEmpty()) {
             return DEFAULT_AVG_DIFFICULTY;
         }
@@ -322,45 +335,41 @@ public class RecommendationService {
      * 并把正常并发请求打成 500（与 PracticeService.start 同一处理口径）。
      */
     private List<Recommendation> persistIdempotent(String logId, long userId, List<Recommendation> result) {
-        try {
-            return transactionTemplate.execute(status -> persist(logId, userId, result));
-        } catch (DuplicateKeyException e) {
-            List<Recommendation> restored = reloadExisting(logId, userId, result);
-            if (!restored.isEmpty()) {
-                return restored;
+        if (result.isEmpty()) return List.of();
+        List<String> qIds = result.stream().map(Recommendation::qId).toList();
+        for (int attempt = 0; ; attempt++) {
+            try {
+                return transactionTemplate.execute(status -> {
+                    // 首条读锁定父记录，避免多请求同时插入相同题号引发唯一键死锁。
+                    errorRecordService.lockForRecommendation(logId, userId);
+                    Map<String, RecommendationRecord> existing = new HashMap<>();
+                    recommendationRecordMapper.selectList(new LambdaQueryWrapper<RecommendationRecord>()
+                            .eq(RecommendationRecord::getUserId, userId)
+                            .eq(RecommendationRecord::getLogId, logId)
+                            .in(RecommendationRecord::getQId, qIds))
+                            .forEach(row -> existing.put(row.getQId(), row));
+                    return persist(logId, userId, result, existing);
+                });
+            } catch (DuplicateKeyException conflict) {
+                // 兼容未取得父记录锁的旧写入方。回滚后再取新快照，最多重试本批题数次。
+                if (attempt >= result.size()) throw conflict;
             }
-            throw e;
         }
     }
 
-    /** 事务结束后的新连接回查已落库批次（并发方已提交，快照可见） */
-    private List<Recommendation> reloadExisting(String logId, long userId, List<Recommendation> result) {
-        List<RecommendationRecord> rows = recommendationRecordMapper.selectList(
-                new LambdaQueryWrapper<RecommendationRecord>()
-                        .eq(RecommendationRecord::getUserId, userId)
-                        .eq(RecommendationRecord::getLogId, logId)
-                        .orderByAsc(RecommendationRecord::getRankNo));
-        Map<String, Recommendation> byQid = new HashMap<>();
-        for (Recommendation item : result) {
-            byQid.put(item.qId(), item);
-        }
-        List<Recommendation> restored = new ArrayList<>(rows.size());
-        for (RecommendationRecord row : rows) {
-            Recommendation item = byQid.get(row.getQId());
-            if (item == null) {
-                continue;
-            }
-            boolean adopted = row.getIsAdopted() != null && row.getIsAdopted() == 1;
-            restored.add(new Recommendation(row.getRecommendationId(), row.getQId(), row.getLayer(),
-                    row.getReason(), item.difficulty(), adopted, item.questionText(), item.top1Reason()));
-        }
-        return restored;
-    }
-
-    private List<Recommendation> persist(String logId, long userId, List<Recommendation> result) {
+    private List<Recommendation> persist(String logId, long userId, List<Recommendation> result,
+                                         Map<String, RecommendationRecord> existing) {
         List<Recommendation> persisted = new ArrayList<>(result.size());
         int rankNo = 1;
         for (Recommendation item : result) {
+            RecommendationRecord saved = existing.get(item.qId());
+            if (saved != null) {
+                persisted.add(new Recommendation(saved.getRecommendationId(), item.qId(), item.layer(),
+                        item.reason(), item.difficulty(), Integer.valueOf(1).equals(saved.getIsAdopted()),
+                        item.questionText(), item.top1Reason()));
+                rankNo++;
+                continue;
+            }
             RecommendationRecord row = new RecommendationRecord();
             row.setUserId(userId);
             row.setLogId(logId);

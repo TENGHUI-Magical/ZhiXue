@@ -21,6 +21,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -47,13 +48,21 @@ public class PracticeService {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     /** 服务端计时上限（毫秒）：超过 30 分钟视为挂机，不计入进步证据（截断值仍是假数据） */
     static final long MAX_COST_MILLIS = 30 * 60 * 1000L;
-    /** begin 打点 Redis 前缀（对齐 zhixue: 命名空间，IT cleanData 可统一清理）；TTL 24h 兜底防泄漏，提交成功后主动删除 */
-    private static final String START_KEY_PREFIX = "zhixue:practice:start:";
+    private static final String START_KEY_PREFIX = "zhixue:practice:start:open:";
     private static final Duration START_TTL = Duration.ofHours(24);
-    /** A4：单用户打点计数键，与打点键共用 24h TTL；配合 begin 限流防 abandoned 键无界增长 */
-    private static final String START_COUNT_PREFIX = "zhixue:practice:start:count:";
-    /** A4：单用户最多同时持有 200 个未提交的打点，超过按 RATE_LIMITED 拒绝 */
     private static final int MAX_OPEN_STARTS_PER_USER = 200;
+    // 每人一个有界集合，分值为首次打点时刻。清理、查重、占用名额在同一次原子操作完成。
+    private static final DefaultRedisScript<String> BEGIN = new DefaultRedisScript<>("""
+            local k, member = KEYS[1], ARGV[1]
+            local now, ttl = tonumber(ARGV[2]), tonumber(ARGV[3])
+            redis.call('ZREMRANGEBYSCORE', k, '-inf', now - ttl)
+            local first = redis.call('ZSCORE', k, member)
+            if first then return first end
+            if redis.call('ZCARD', k) >= tonumber(ARGV[4]) then return 'FULL' end
+            redis.call('ZADD', k, now, member)
+            redis.call('PEXPIRE', k, ttl)
+            return ARGV[2]
+            """, String.class);
     private static final DateTimeFormatter DATE_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
@@ -79,38 +88,22 @@ public class PracticeService {
     }
 
     /**
-     * 开始作答打点（进步证据的服务端计时入口，防伪造方案）：
-     * 时间戳全部由服务端时钟产生并存 Redis，客户端只持有令牌——
-     * 伪造令牌无记录（计 null）、重放打点不重置（setIfAbsent 首次为准）、
-     * 拖后提交只会让时长变大（无收益）。剩余信任假设：Redis 与应用同机同时钟（单机部署成立）。
-     * 幂等：同 clientToken 重复打点返回首次开始时刻。
-     * <p>
-     * A4：写入前用同一 Redis 连接做单用户当日打点计数限流（INCR + EXPIRE 24h），
-     * 防 abandoned 打点键无界增长；超过 200 抛 42900，成功提交时 decrement 释放计数。
-     * 正常路径的返回契约与降级行为保持原样。
+     * 服务端按学生、题目和令牌计时。即使已达上限，同一打点仍返回首次时间。
      */
     public PracticeStartView begin(PracticeStartRequest request) {
         // 题目必须存在且启用：不存在就地 40400，避免发一个提交时必然失败的打点令牌（探针 H03）
         // 错误码复用 QuestionBankService#getById 的既有 "题目不存在" 口径，不新造码
         questionBankService.getById(request.qId());
         long userId = StpUtil.getLoginIdAsLong();
-        String key = START_KEY_PREFIX + userId + ":" + request.clientToken();
-        String countKey = START_COUNT_PREFIX + userId;
         String now = String.valueOf(System.currentTimeMillis());
         String startedAt = now;
         try {
-            // A4：同一 Redis 连接先做单用户打点计数限流，再写入打点键
-            Long opens = redisTemplate.opsForValue().increment(countKey);
-            if (opens != null && opens == 1L) {
-                redisTemplate.expire(countKey, START_TTL);
-            }
-            if (opens != null && opens > MAX_OPEN_STARTS_PER_USER) {
-                redisTemplate.opsForValue().decrement(countKey);
+            String stored = redisTemplate.execute(BEGIN, List.of(START_KEY_PREFIX + userId),
+                    startMember(request.qId(), request.clientToken()), now,
+                    String.valueOf(START_TTL.toMillis()), String.valueOf(MAX_OPEN_STARTS_PER_USER));
+            if ("FULL".equals(stored)) {
                 throw new BizException(ErrorCode.RATE_LIMITED, "待提交的作答打点过多，请先完成已有练习");
             }
-            Boolean first = redisTemplate.opsForValue()
-                    .setIfAbsent(key, now, START_TTL);
-            String stored = Boolean.TRUE.equals(first) ? now : redisTemplate.opsForValue().get(key);
             if (stored != null && !stored.isBlank()) {
                 Long.parseLong(stored); // 损坏值按本次 now，避免下面格式化时抛 NumberFormatException
                 startedAt = stored;
@@ -149,16 +142,18 @@ public class PracticeService {
         return (int) (diff / 1000);
     }
 
+    private String startMember(String qId, String token) {
+        return qId.length() + ":" + qId + ":" + token;
+    }
+
     /** 取 begin 打点时刻并计算耗时；打点令牌无效或 Redis 不可用时返回 null（不阻断提交）。 */
-    private Integer resolveServerCostSeconds(long userId, String startToken) {
+    private Integer resolveServerCostSeconds(long userId, String qId, String startToken) {
         if (startToken == null || startToken.isBlank()) {
             return null;
         }
         try {
-            String stored = redisTemplate.opsForValue()
-                    .get(START_KEY_PREFIX + userId + ":" + startToken);
-            return stored == null ? null
-                    : computeCostSeconds(Long.parseLong(stored), System.currentTimeMillis());
+            Double stored = redisTemplate.opsForZSet().score(START_KEY_PREFIX + userId, startMember(qId, startToken));
+            return stored == null ? null : computeCostSeconds(stored.longValue(), System.currentTimeMillis());
         } catch (Exception e) {
             // Redis 故障不阻断作答提交（降级为无计时），原因可从日志追
             log.warn("作答计时读取失败，本次 costSeconds 记 null: {}", e.getMessage());
@@ -174,8 +169,7 @@ public class PracticeService {
         long userId = StpUtil.getLoginIdAsLong();
         PracticeRecord existing = findByClientToken(userId, request.clientToken());
         if (existing != null) {
-            return new PracticeResultView(existing.getPracticeId(), true, null,
-                    toBoolean(existing.getIsCorrect()), existing.getCostSeconds());
+            return replay(existing, request);
         }
 
         validateLength(request);
@@ -185,6 +179,9 @@ public class PracticeService {
             throw new BizException(ErrorCode.PARAM_ERROR, "题目与知识点不属于同一课程");
         }
 
+        if (question.getPrimaryKpId() != null && !question.getPrimaryKpId().equals(request.kpId())) {
+            throw new BizException(ErrorCode.PARAM_ERROR, "题目与主知识点不一致");
+        }
         // 客观题由服务端按 answerText 判分，客户端 isCorrect 不参与；主观题保留自评
         AnswerGrader.Grading grading = AnswerGrader.grade(question, request.myAnswer(),
                 request.isCorrect());
@@ -224,7 +221,7 @@ public class PracticeService {
         }
 
         // 服务端计时（进步证据）：带 startToken 才有值，客户端自报 costSeconds 不落库（防伪造）
-        Integer serverCost = resolveServerCostSeconds(userId, request.startToken());
+        Integer serverCost = resolveServerCostSeconds(userId, request.qId(), request.startToken());
 
         PracticeRecord record = new PracticeRecord();
         record.setUserId(userId);
@@ -258,22 +255,15 @@ public class PracticeService {
             // 此处事务已回滚结束，回查开新连接，能看到并发方已提交的首次记录
             PracticeRecord winner = findByClientToken(userId, request.clientToken());
             if (winner != null) {
-                return new PracticeResultView(winner.getPracticeId(), true, null,
-                        toBoolean(winner.getIsCorrect()), winner.getCostSeconds());
+                return replay(winner, request);
             }
             throw e;
         }
         // 提交成功后清掉打点（防同令牌二次计时污染；失败不影响主流程，TTL 24h 兜底）
         if (request.startToken() != null && !request.startToken().isBlank()) {
             try {
-                redisTemplate.delete(START_KEY_PREFIX + userId + ":" + request.startToken());
-                // A4：打点已消费，用 decrement 释放计数（不能 delete 整键：并发中的其它
-                // 未完成打点会被一并清零，导致限流窗口被绕过）；下限保护防止减成负数
-                String countKey = START_COUNT_PREFIX + userId;
-                Long left = redisTemplate.opsForValue().decrement(countKey);
-                if (left != null && left < 0) {
-                    redisTemplate.opsForValue().set(countKey, "0");
-                }
+                redisTemplate.opsForZSet().remove(START_KEY_PREFIX + userId,
+                        startMember(request.qId(), request.startToken()));
             } catch (Exception e) {
                 log.warn("作答打点清理失败（TTL 兜底）: {}", e.getMessage());
             }
@@ -282,6 +272,20 @@ public class PracticeService {
         PracticeRecord saved = practiceRecordMapper.selectById(record.getPracticeId());
         return new PracticeResultView(saved == null ? record.getPracticeId() : saved.getPracticeId(),
                 false, grading.mode(), isCorrect, serverCost);
+    }
+
+    private PracticeResultView replay(PracticeRecord record, PracticeCreateRequest request) {
+        String source = request.source() == null
+                ? (request.recommendationId() == null ? "SELF" : "RECOMMEND") : request.source();
+        if (!Objects.equals(record.getQId(), request.qId())
+                || (record.getKpId() != null && !record.getKpId().equals(request.kpId()))
+                || (record.getSource() != null && !record.getSource().equals(source))
+                || !SOURCES.contains(source)
+                || !Objects.equals(record.getRecommendationId(), request.recommendationId())) {
+            throw new BizException(ErrorCode.DUPLICATE_SUBMIT, "clientToken 已用于其他作答");
+        }
+        return new PracticeResultView(record.getPracticeId(), true, null,
+                toBoolean(record.getIsCorrect()), record.getCostSeconds());
     }
 
     /** 按 userId + clientToken 查首次作答。 */
@@ -317,11 +321,6 @@ public class PracticeService {
                                    boolean isCorrect, String selfReported, String kpId) {
         if (isCorrect) {
             return null;
-        }
-        // 客观题缺标准答案时判分已按错误记录（AnswerGrader），错因同样无法细分：这是题库数据问题，
-        // 记 warn 便于内容线定位；主观题未选错因是正常用户行为，不刷告警。
-        if (question.getAnswerText() == null || question.getAnswerText().isBlank()) {
-            log.warn("题目 {} 缺少标准答案，错因无法细分，按 UNCLASSIFIED 落库", question.getQId());
         }
         return ErrorTypeClassifier.classify(question, myAnswer, false, selfReported);
     }

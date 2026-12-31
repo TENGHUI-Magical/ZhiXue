@@ -120,9 +120,9 @@ class PortraitServiceTest {
         when(practiceRecordMapper.aggregateByUserKp(isNull(), anyList(), anyDouble(), any(),
                 any())).thenReturn(kpAggs);
         when(practiceRecordMapper.aggregateErrorType(isNull(), any(), any())).thenReturn(errorAggs);
-        when(practiceRecordMapper.aggregateByUser(isNull(), anyList(), any()))
+        org.mockito.Mockito.lenient().when(practiceRecordMapper.aggregateByUser(isNull(), anyList(), any()))
                 .thenReturn(userTotals == null ? List.of() : List.of(userTotals));
-        when(practiceRecordMapper.selectDistinctQidsByUser(2L)).thenReturn(practicedQids);
+        when(practiceRecordMapper.selectDistinctQidsByUser(org.mockito.ArgumentMatchers.eq(2L), any())).thenReturn(practicedQids);
     }
 
     private ErrorTypeAgg errorAgg(String type, int cnt) {
@@ -156,7 +156,6 @@ class PortraitServiceTest {
 
     @Test
     void noSnapshotAndNoPracticeReturnsNull() {
-        when(snapshotMapper.selectOne(any())).thenReturn(null);
         mockAggregates(List.of(), List.of(), null, List.of());
         when(errorRecordMapper.selectList(any())).thenReturn(List.of());
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -166,15 +165,30 @@ class PortraitServiceTest {
     }
 
     @Test
-    void snapshotIsMappedToContractView() {
+    void repeatedPracticeTotalsMatchTheSameDayEvidenceUsedForRanking() {
+        mockAggregates(List.of(kpAgg("KP0201", 1, 0, 1.0, 0.0)), List.of(),
+                totals(4, 3), List.of("Q_0201"));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            var view = service.me();
+            assertEquals(1, view.totalPractice());
+            assertEquals(0, view.totalError());
+            assertEquals(List.of(), view.weakestKps());
+        }
+    }
+
+    @Test
+    void sameDaySnapshotCannotMaskNewEvidence() {
         LearningPortraitSnapshot snapshot = new LearningPortraitSnapshot();
-        snapshot.setStatDate(LocalDate.now()); // P0 修复：新鲜度门限要求快照在 3 天内
+        snapshot.setStatDate(LocalDate.now(ZONE));
         snapshot.setDimensionScores("{\"concept\":0.72}");
         snapshot.setWeakestKps("[{\"kpId\":\"KP0201\",\"mastery\":0.4,\"sampleCount\":3}]");
         snapshot.setErrorDist("{\"CONCEPT_CONFUSION\":2}");
         snapshot.setTotalPractice(5);
         snapshot.setTotalError(2);
-        when(snapshotMapper.selectOne(any())).thenReturn(snapshot);
+        org.mockito.Mockito.lenient().when(snapshotMapper.selectOne(any())).thenReturn(snapshot);
+        mockAggregates(List.of(kpAgg("KP0201", 6, 2, 4.0, 2.0)),
+                List.of(errorAgg("CONCEPT_CONFUSION", 2)), totals(6, 2), List.of("Q_0201"));
 
         when(knowledgePointService.findByIds(any()))
                 .thenReturn(Map.of("KP0201", kp("KP0201", "关系模型", "concept")));
@@ -182,8 +196,10 @@ class PortraitServiceTest {
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
             PortraitView view = service.me();
-            assertEquals(LocalDate.now(), view.statDate());
-            assertEquals(0.72, view.dimensionScores().get("concept"));
+            assertEquals(LocalDate.now(ZONE), view.statDate());
+            assertEquals(6, view.totalPractice());
+            assertEquals(0.6, view.dimensionScores().get("concept"));
+            assertEquals(6, view.weakestKps().get(0).sampleCount());
             assertEquals("关系模型", view.weakestKps().get(0).name());
             assertEquals(2, view.errorDist().get("CONCEPT_CONFUSION"));
         }
@@ -191,7 +207,6 @@ class PortraitServiceTest {
 
     @Test
     void transientPortraitComputesDimensionAndWeakKp() {
-        when(snapshotMapper.selectOne(any())).thenReturn(null);
         // SQL 聚合口径：3 事件（1 对 2 错，今日）→ sw=1.0、sev=2.0（概念混淆 1.0×2）
         mockAggregates(List.of(kpAgg("KP0201", 3, 2, 1.0, 2.0)),
                 List.of(errorAgg("CONCEPT_CONFUSION", 2)),
@@ -218,7 +233,6 @@ class PortraitServiceTest {
 
     @Test
     void confirmedUploadWithoutPracticeIsMergedAsOneErrorEvent() {
-        when(snapshotMapper.selectOne(any())).thenReturn(null);
         // 练习侧聚合：1 对（今日）→ sw=1.0；错题 Q_0999 无对应练习，将补一条错误事件
         mockAggregates(List.of(kpAgg("KP0201", 1, 0, 1.0, 0.0)),
                 List.of(), totals(1, 0), List.of("Q_0201"));
@@ -242,7 +256,6 @@ class PortraitServiceTest {
 
     @Test
     void errorUploadedTwiceIsCountedOnce() {
-        when(snapshotMapper.selectOne(any())).thenReturn(null);
         // 练习侧已含 Q_0201 的错误；错题同 qId → 跳过，不重复计入
         mockAggregates(List.of(kpAgg("KP0201", 1, 1, 0.0, 1.0)),
                 List.of(errorAgg("CONCEPT_CONFUSION", 1)), totals(1, 1), List.of("Q_0201"));
@@ -264,7 +277,6 @@ class PortraitServiceTest {
 
     @Test
     void oldErrorDecaysByHalfLife() {
-        when(snapshotMapper.selectOne(any())).thenReturn(null);
         // SQL 半衰后的聚合：今日 1 对（sw=1.0）+ 30 天前的错误（sev=1.0×0.5=0.5）。
         // 半衰由 SQL 完成，此处给聚合结果；真库口径由 IT classPortrait...HalfLife 锁定
         mockAggregates(List.of(kpAgg("KP0201", 2, 1, 1.0, 0.5)),
@@ -284,7 +296,6 @@ class PortraitServiceTest {
 
     @Test
     void severityDiffersByErrorType() {
-        when(snapshotMapper.selectOne(any())).thenReturn(null);
         // SQL 聚合：1 错（计算失误 sev=0.6）+ 1 对（sw=1.0）
         mockAggregates(List.of(kpAgg("KP0201", 2, 1, 1.0, 0.6)),
                 List.of(errorAgg("CALCULATION_ERROR", 1)), totals(2, 1), List.of("Q_0201", "Q_0202"));

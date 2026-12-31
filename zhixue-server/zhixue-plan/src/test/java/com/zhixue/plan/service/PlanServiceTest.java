@@ -95,7 +95,7 @@ class PlanServiceTest {
         plan.setPlanCount(3);
         plan.setDoneCount(1);
         plan.setStatus("PENDING");
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
         var item = new StudyPlanItem();
         item.setPlanId(1L);
         item.setItemId(1L);
@@ -147,14 +147,14 @@ class PlanServiceTest {
         var q = new QuestionBank();
         q.setQuestionType("单选");
         q.setAnswerText("B");
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
         when(itemMapper.selectOne(any())).thenReturn(item);
         when(itemMapper.update(any(), any())).thenReturn(1);
         when(questionBankService.getById("Q")).thenReturn(q);
         when(practiceService.recordPlanCompletion(anyLong(), any(), any(), any(), any(), anyBoolean(), any(), any()))
                 .thenAnswer(call -> {
                     org.junit.jupiter.api.Assertions.assertNull(call.getArgument(6));
-                    return new PracticeService.PlanCompletion(8L, "Q", "PLAN", call.getArgument(5), false);
+                    return new PracticeService.PlanCompletion(8L, "Q", "PLAN", false, call.getArgument(5));
                 });
         try (var stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
@@ -173,13 +173,106 @@ class PlanServiceTest {
     }
 
     @Test
+    void recordOnlyReplayBelongsToTheRequestedPlan() {
+        StudyPlan plan = new StudyPlan();
+        plan.setUserId(2L);
+        plan.setPlanId(1L);
+        plan.setPlanCount(1);
+        plan.setDoneCount(0);
+        var item = new StudyPlanItem();
+        item.setItemId(101L);
+        item.setQId("Q");
+        when(planMapper.selectForCheckin(anyLong())).thenReturn(plan);
+        when(itemMapper.selectOne(any())).thenReturn(item);
+        when(itemMapper.update(any(), any())).thenReturn(1, 1, 0);
+        var req = new CheckinRequest("Q", "reused", false, null, null, null, null, null);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            assertEquals(1L, service.checkin(1L, req).planId());
+            plan.setPlanId(2L);
+            item.setItemId(102L);
+            assertEquals(2L, service.checkin(2L, req).planId());
+            assertEquals(2L, service.checkin(2L, req).planId());
+        }
+    }
+
+    @Test
+    void answeredReplayMustAlreadyBelongToTheSameItem() {
+        var plan = new StudyPlan();
+        plan.setUserId(2L);
+        plan.setPlanId(2L);
+        plan.setPlanCount(1);
+        plan.setDoneCount(0);
+        var item = new StudyPlanItem();
+        item.setItemId(20L);
+        item.setQId("Q");
+        item.setIsDone(0);
+        when(planMapper.selectForCheckin(2L)).thenReturn(plan);
+        when(itemMapper.selectOne(any())).thenReturn(item);
+        when(practiceService.findCompletionByToken(2L, "old"))
+                .thenReturn(new PracticeService.PlanCompletion(55L, "Q", "PLAN", true, true));
+        var q = new QuestionBank();
+        q.setQuestionType("单选");
+        q.setAnswerText("A");
+        when(questionBankService.findByIds(List.of("Q"))).thenReturn(java.util.Map.of("Q", q));
+        org.mockito.Mockito.lenient().when(itemMapper.update(any(), any())).thenReturn(1);
+        var req = new CheckinRequest("Q", "old", true, "B", false, null, null, null);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (int done : List.of(0, 1)) {
+                item.setIsDone(done);
+                item.setPracticeId(done == 0 ? null : 99L);
+                var failure = org.junit.jupiter.api.Assertions.assertThrows(BizException.class,
+                        () -> service.checkin(2L, req));
+                assertEquals(ErrorCode.DUPLICATE_SUBMIT, failure.getErrorCode());
+            }
+            item.setPracticeId(55L);
+            var replay = service.checkin(2L, req);
+            assertEquals(true, replay.duplicate());
+            assertEquals(true, replay.isCorrect());
+            assertEquals("AUTO", replay.gradingMode());
+            q.setIsActive(0);
+            q.setAnswerText(null);
+            assertEquals(true, service.checkin(2L, req).isCorrect());
+            org.mockito.Mockito.verify(itemMapper, org.mockito.Mockito.never()).update(any(), any());
+        }
+    }
+
+    @Test
+    void concurrentWinnerFromAnotherPlanCannotCompleteCurrentItem() {
+        var plan = new StudyPlan();
+        plan.setPlanId(2L);
+        plan.setUserId(2L);
+        var item = new StudyPlanItem();
+        item.setQId("Q");
+        item.setIsDone(0);
+        item.setItemId(20L);
+        var q = new QuestionBank();
+        q.setQuestionType("单选");
+        q.setAnswerText("A");
+        when(planMapper.selectForCheckin(2L)).thenReturn(plan);
+        when(itemMapper.selectOne(any())).thenReturn(item);
+        when(questionBankService.getById("Q")).thenReturn(q);
+        when(practiceService.recordPlanCompletion(anyLong(), any(), any(), any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(new PracticeService.PlanCompletion(55L, "Q", "PLAN", true, true));
+        var req = new CheckinRequest("Q", "race", true, "B", true, null, null, null);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            var failure = org.junit.jupiter.api.Assertions.assertThrows(BizException.class,
+                    () -> service.checkin(2L, req));
+            assertEquals(ErrorCode.DUPLICATE_SUBMIT, failure.getErrorCode());
+            org.mockito.Mockito.verify(itemMapper, org.mockito.Mockito.never()).update(any(), any());
+        }
+    }
+
+    @Test
     void duplicateCheckinReturns40900() {
         StudyPlan plan = new StudyPlan();
         plan.setPlanId(1L);
         plan.setUserId(2L);
         plan.setPlanCount(3);
         plan.setStatus("PENDING");
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
 
         StudyPlanItem item = new StudyPlanItem();
         item.setItemId(5L);
@@ -204,7 +297,7 @@ class PlanServiceTest {
         StudyPlan plan = new StudyPlan();
         plan.setPlanId(1L);
         plan.setUserId(99L);
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
@@ -223,7 +316,7 @@ class PlanServiceTest {
         plan.setPlanCount(3);
         plan.setDoneCount(0);
         plan.setStatus("PENDING");
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
 
         StudyPlanItem item = new StudyPlanItem();
         item.setItemId(5L);
@@ -258,7 +351,7 @@ class PlanServiceTest {
         plan.setPlanCount(3);
         plan.setDoneCount(0);
         plan.setStatus("PENDING");
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
 
         StudyPlanItem item = new StudyPlanItem();
         item.setItemId(5L);
@@ -302,7 +395,7 @@ class PlanServiceTest {
         plan.setPlanCount(3);
         plan.setDoneCount(0);
         plan.setStatus("PENDING");
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
 
         StudyPlanItem item = new StudyPlanItem();
         item.setItemId(5L);
@@ -346,7 +439,7 @@ class PlanServiceTest {
         plan.setPlanCount(3);
         plan.setDoneCount(0);
         plan.setStatus("PENDING");
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
 
         StudyPlanItem item = new StudyPlanItem();
         item.setItemId(5L);
@@ -403,7 +496,7 @@ class PlanServiceTest {
         plan.setPlanId(1L);
         plan.setUserId(2L);
         plan.setPlanDate(LocalDate.now(ZoneId.of("Asia/Shanghai")).plusDays(1));
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
@@ -422,7 +515,7 @@ class PlanServiceTest {
         plan.setPlanId(1L);
         plan.setUserId(2L);
         plan.setPlanDate(LocalDate.now(ZoneId.of("Asia/Shanghai")).minusDays(8));
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
@@ -447,7 +540,7 @@ class PlanServiceTest {
         plan.setPlanCount(3);
         plan.setDoneCount(0);
         plan.setStatus("PENDING");
-        when(planMapper.selectById(1L)).thenReturn(plan);
+        when(planMapper.selectForCheckin(1L)).thenReturn(plan);
 
         StudyPlanItem item = new StudyPlanItem();
         item.setItemId(5L);

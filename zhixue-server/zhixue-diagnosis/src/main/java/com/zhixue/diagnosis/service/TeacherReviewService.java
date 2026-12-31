@@ -302,7 +302,7 @@ public class TeacherReviewService {
         // 历史无题干日志可浏览、可 RETURN，不锁死队列。
         if ("PASS".equals(result) && !hasReviewEvidence(row)) {
             throw new BizException(ErrorCode.PARAM_ERROR,
-                    "PASS 需要题干与参考答案证据；缺证据仅允许 RETURN");
+                    "PASS 需要题干与参考答案证据，并且必须有可评阅的讲解正文");
         }
         int rows = logMapper.update(null, new LambdaUpdateWrapper<AiGenerationLog>()
                 .eq(AiGenerationLog::getLogPk, logPk)
@@ -334,7 +334,8 @@ public class TeacherReviewService {
         }
         QuestionBank question = questionBankService.findByIds(List.of(error.getQId()))
                 .get(error.getQId());
-        return question != null
+        return question != null && row.getContentText() != null && !row.getContentText().isBlank()
+                && !Integer.valueOf(1).equals(row.getIsBlocked()) && !"L4".equals(row.getDegradeLevel())
                 && question.getQuestionText() != null && !question.getQuestionText().isBlank()
                 && question.getAnswerText() != null && !question.getAnswerText().isBlank();
     }
@@ -401,7 +402,8 @@ public class TeacherReviewService {
             result.add(new ReviewItemView(
                     row.getLogPk(), row.getExplainId(), userName, kpId,
                     error == null ? null : error.getErrorType(), row.getModel(),
-                    Objects.equals(row.getIsDegraded(), 1), content, sources,
+                    Objects.equals(row.getIsDegraded(), 1),
+                    Integer.valueOf(1).equals(row.getIsBlocked()) || "L4".equals(row.getDegradeLevel()) ? "" : content, sources,
                     row.getCreatedAt() == null ? null : DATE_TIME.format(row.getCreatedAt()),
                     question == null ? null : question.getQuestionText(),
                     question == null ? null : question.getQuestionType(),

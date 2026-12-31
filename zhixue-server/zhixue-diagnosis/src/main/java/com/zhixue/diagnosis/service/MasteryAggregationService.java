@@ -92,12 +92,14 @@ public class MasteryAggregationService {
                 null, List.of(userId), halfLifeDays, now, since)) {
             addPractice(accs, agg);
         }
-        Set<String> practicedQids = new HashSet<>(practiceRecordMapper.selectDistinctQidsByUser(userId));
+        Set<String> practicedQids = new HashSet<>(practiceRecordMapper.selectDistinctQidsByUser(userId, since));
         List<StudentErrorRecord> uploads = errorRecordMapper.selectList(
                 new LambdaQueryWrapper<StudentErrorRecord>()
                         .eq(StudentErrorRecord::getUserId, userId)
                         .eq(StudentErrorRecord::getStatus, STATUS_CONFIRMED)
-                        .ge(StudentErrorRecord::getCreatedAt, since)
+                        .and(since != null, w -> w.ge(StudentErrorRecord::getConfirmedAt, since)
+                                .or(v -> v.isNull(StudentErrorRecord::getConfirmedAt)
+                                        .ge(StudentErrorRecord::getCreatedAt, since)))
                         .select(StudentErrorRecord::getLogId, StudentErrorRecord::getQId,
                                 StudentErrorRecord::getKpId, StudentErrorRecord::getErrorType,
                                 StudentErrorRecord::getConfirmedAt, StudentErrorRecord::getCreatedAt));
@@ -146,7 +148,7 @@ public class MasteryAggregationService {
             }
             return new CourseMastery(onlyPractice, uploadedDist);
         }
-        Map<Long, Set<String>> practicedByUser = practicedQidsByUser(userIds);
+        Map<Long, Set<String>> practicedByUser = practicedQidsByUser(userIds, since);
         // P1-2：CONFIRMED 上传错题同样按 userIds 分块，避免无界 IN
         List<StudentErrorRecord> uploads = new ArrayList<>();
         for (List<Long> uBatch : uBatches) {
@@ -154,7 +156,9 @@ public class MasteryAggregationService {
                     new LambdaQueryWrapper<StudentErrorRecord>()
                             .in(StudentErrorRecord::getUserId, uBatch)
                             .eq(StudentErrorRecord::getStatus, STATUS_CONFIRMED)
-                            .ge(StudentErrorRecord::getCreatedAt, since)
+                            .and(since != null, w -> w.ge(StudentErrorRecord::getConfirmedAt, since)
+                                .or(v -> v.isNull(StudentErrorRecord::getConfirmedAt)
+                                        .ge(StudentErrorRecord::getCreatedAt, since)))
                             .select(StudentErrorRecord::getLogId, StudentErrorRecord::getUserId,
                                     StudentErrorRecord::getQId, StudentErrorRecord::getKpId,
                                     StudentErrorRecord::getErrorType,
@@ -236,10 +240,10 @@ public class MasteryAggregationService {
     }
 
     /** 每个学生已练题目集合（批量、分块，一次有界 SQL/块，避免逐学生 N+1 与无界 IN）。 */
-    private Map<Long, Set<String>> practicedQidsByUser(Collection<Long> userIds) {
+    private Map<Long, Set<String>> practicedQidsByUser(Collection<Long> userIds, LocalDateTime since) {
         Map<Long, Set<String>> result = new HashMap<>();
         for (List<Long> uBatch : partition(userIds, IN_CHUNK)) {
-            for (UserQid row : practiceRecordMapper.selectDistinctQidsByUsers(uBatch)) {
+            for (UserQid row : practiceRecordMapper.selectDistinctQidsByUsers(uBatch, since)) {
                 if (row.getUserId() == null || row.getQId() == null) {
                     continue;
                 }
@@ -292,7 +296,7 @@ public class MasteryAggregationService {
             String key = (qId == null || qId.isBlank() ? "log:" + record.getLogId() : qId)
                     + "|" + at.toLocalDate();
             StudentErrorRecord previous = perDay.get(key);
-            if (previous == null || eventTime(previous).isBefore(at)) {
+            if (previous == null || newerUpload(record, previous)) {
                 perDay.put(key, record);
             }
         }
@@ -308,14 +312,21 @@ public class MasteryAggregationService {
             acc.severitySum += masteryCalculator.errorWeight(record.getErrorType(), at, now);
             events++;
             errors++;
-            if (record.getErrorType() != null && !record.getErrorType().isBlank()) {
-                dist.merge(record.getErrorType(), 1, Integer::sum);
-            }
+            String type = record.getErrorType();
+            dist.merge(type == null || type.isBlank() ? ErrorTypeClassifier.UNCLASSIFIED : type,
+                    1, Integer::sum);
         }
         return new UploadedStats(events, errors, dist);
     }
 
-    private LocalDateTime eventTime(StudentErrorRecord record) {
+    /** 时间精度到秒。同一秒内按唯一编号取确定的代表行，避免画像和推荐随读取顺序改变。 */
+    static boolean newerUpload(StudentErrorRecord candidate, StudentErrorRecord previous) {
+        int time = eventTime(candidate).compareTo(eventTime(previous));
+        return time > 0 || (time == 0 && String.valueOf(candidate.getLogId())
+                .compareTo(String.valueOf(previous.getLogId())) > 0);
+    }
+
+    private static LocalDateTime eventTime(StudentErrorRecord record) {
         return record.getConfirmedAt() != null ? record.getConfirmedAt() : record.getCreatedAt();
     }
 

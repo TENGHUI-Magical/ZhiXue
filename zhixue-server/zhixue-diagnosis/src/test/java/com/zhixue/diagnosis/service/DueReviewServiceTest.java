@@ -45,6 +45,8 @@ class DueReviewServiceTest {
     @Mock
     private PortraitService portraitService;
     @Mock
+    private com.zhixue.diagnosis.mapper.StudentErrorRecordMapper uploads;
+    @Mock
     private CourseService courseService;
     @Mock
     private QuestionBankService questionBankService;
@@ -54,13 +56,13 @@ class DueReviewServiceTest {
     @BeforeEach
     void setUp() {
         service = new DueReviewService(practiceRecordMapper, portraitService, courseService,
-                questionBankService, 30.0, 7);
+                questionBankService, uploads, 30.0, 7);
     }
 
     @Test
     void noPracticeHistoryYieldsEmptyQueue() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(kp("KP0201", 1)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of());
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of());
 
         assertThat(service.dueReviews(2L, 1L, NOW)).isEmpty();
     }
@@ -70,7 +72,7 @@ class DueReviewServiceTest {
     void neverCorrectFreshOrCoolingKpsAreNotDue() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(
                 kp("KP0201", 1), kp("KP0202", 2), kp("KP0203", 3)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 // 从未答对：只错过，不是“复习”是“补漏”
                 signal("KP0201", 1, 1, null, NOW.minusDays(40), "CONCEPT_CONFUSION"),
                 // 未过半衰期：28 天前答对，保留率仍 > 50%
@@ -83,11 +85,22 @@ class DueReviewServiceTest {
         assertThat(service.dueReviews(2L, 1L, NOW)).isEmpty();
     }
 
+    @Test
+    void recentConfirmedErrorCoolsReviewEvenWhenTheLastPracticeWasOld() {
+        when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(kp("KP0201", 1)));
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
+                signal("KP0201", 1, 0, NOW.minusDays(181), NOW.minusDays(181), null)));
+        when(uploads.recentlyConfirmedKps(2L, NOW.minusDays(7))).thenReturn(List.of("KP0201"));
+        stubTail(new HashMap<>(), List.of(qSignal("KP0201", "Q01", null, NOW.minusDays(181))),
+                List.of(question("Q01", "KP0201", 2)));
+        assertThat(service.dueReviews(2L, 1L, NOW)).isEmpty();
+    }
+
     /** 半衰期边界：距上次答对恰好 30 天即到期（判定是 >=，不是“超过 30 天”）。 */
     @Test
     void exactlyHalfLifeIsDue() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(kp("KP0201", 1)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 signal("KP0201", 1, 0, NOW.minusDays(30), NOW.minusDays(30), null)));
         stubTail(new HashMap<>(), List.of(qSignal("KP0201", "Q01", null, NOW.minusDays(30))),
                 List.of(question("Q01", "KP0201", 2)));
@@ -102,7 +115,7 @@ class DueReviewServiceTest {
     @Test
     void justUnderHalfLifeIsNotDue() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(kp("KP0201", 1)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 signal("KP0201", 1, 0, NOW.minusDays(29), NOW.minusDays(29), null)));
 
         assertThat(service.dueReviews(2L, 1L, NOW)).isEmpty();
@@ -112,7 +125,7 @@ class DueReviewServiceTest {
     @Test
     void exactlyCooldownDaysIsDue() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(kp("KP0201", 1)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 signal("KP0201", 2, 1, NOW.minusDays(40), NOW.minusDays(7), "METHOD_MISSING")));
         stubTail(new HashMap<>(), List.of(
                 qSignal("KP0201", "Q01", NOW.minusDays(7), NOW.minusDays(40))),
@@ -128,7 +141,7 @@ class DueReviewServiceTest {
     @Test
     void justInsideCooldownIsNotDue() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(kp("KP0201", 1)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 signal("KP0201", 1, 0, NOW.minusDays(40), NOW.minusDays(6), null)));
 
         assertThat(service.dueReviews(2L, 1L, NOW)).isEmpty();
@@ -139,7 +152,7 @@ class DueReviewServiceTest {
     void dueQueueOrdersByForgettingAndMastery() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(
                 kp("KP0201", 1), kp("KP0202", 2)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 signal("KP0201", 2, 1, NOW.minusDays(40), NOW.minusDays(10), "CONCEPT_CONFUSION"),
                 signal("KP0202", 2, 0, NOW.minusDays(45), NOW.minusDays(45), null)));
         Map<String, UserKpAgg> aggs = new HashMap<>();
@@ -176,7 +189,7 @@ class DueReviewServiceTest {
     void picksMostRecentWrongQuestionFirst() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(
                 kp("KP0201", 1), kp("KP0202", 2)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 signal("KP0201", 3, 2, NOW.minusDays(40), NOW.minusDays(10), "CONCEPT_CONFUSION"),
                 signal("KP0202", 1, 0, NOW.minusDays(40), NOW.minusDays(40), null)));
         stubTail(new HashMap<>(), List.of(
@@ -201,7 +214,7 @@ class DueReviewServiceTest {
     @Test
     void fallsBackToUnseenQuestionWhenPracticedMissingFromBank() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(kp("KP0201", 1)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 signal("KP0201", 1, 0, NOW.minusDays(40), NOW.minusDays(40), null)));
         stubTail(new HashMap<>(), List.of(qSignal("KP0201", "Q_gone", null, NOW.minusDays(40))),
                 List.of(question("Q_hard", "KP0201", 3), question("Q_easy", "KP0201", 1)));
@@ -217,7 +230,7 @@ class DueReviewServiceTest {
     void skipsKpWithoutAnyQuestion() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(
                 kp("KP0201", 1), kp("KP0202", 2)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 signal("KP0201", 1, 0, NOW.minusDays(40), NOW.minusDays(40), null)));
         stubTail(new HashMap<>(), List.of(qSignal("KP0201", "Q_gone", null, NOW.minusDays(40))),
                 List.of(question("Q_other", "KP0202", 1)));
@@ -229,7 +242,7 @@ class DueReviewServiceTest {
     @Test
     void missingAggFallsBackToPriorMastery() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(kp("KP0201", 1)));
-        when(practiceRecordMapper.selectKpSignals(2L, 1L)).thenReturn(List.of(
+        when(practiceRecordMapper.selectKpSignals(2L, 1L, null)).thenReturn(List.of(
                 signal("KP0201", 1, 0, NOW.minusDays(40), NOW.minusDays(40), null)));
         stubTail(new HashMap<>(), List.of(qSignal("KP0201", "Q01", null, NOW.minusDays(40))),
                 List.of(question("Q01", "KP0201", 2)));

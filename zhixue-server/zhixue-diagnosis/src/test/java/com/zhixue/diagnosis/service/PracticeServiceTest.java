@@ -64,7 +64,7 @@ class PracticeServiceTest {
     @Mock
     private org.springframework.data.redis.core.StringRedisTemplate redisTemplate;
     @Mock
-    private org.springframework.data.redis.core.ValueOperations<String, String> valueOps;
+    private org.springframework.data.redis.core.ZSetOperations<String, String> starts;
 
     private PracticeService service;
 
@@ -86,7 +86,7 @@ class PracticeServiceTest {
             action.accept(null);
             return null;
         }).when(transactionTemplate).executeWithoutResult(any());
-        lenient().when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        lenient().when(redisTemplate.opsForZSet()).thenReturn(starts);
     }
 
     @Test
@@ -108,6 +108,25 @@ class PracticeServiceTest {
             // 幂等回放返回首次的服务端计时——第二次提交不会算成"神速"
             assertEquals(87, result.costSeconds());
             verify(practiceRecordMapper, never()).insert(any(PracticeRecord.class));
+        }
+    }
+
+    @Test
+    void duplicateTokenCannotReturnAnotherQuestionOrPlanGrade() {
+        var existing = new PracticeRecord();
+        existing.setPracticeId(21L);
+        existing.setQId("Q_0302");
+        existing.setSource("SELF");
+        when(practiceRecordMapper.selectOne(any())).thenReturn(existing);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (String source : List.of("SELF", "PLAN", "RECOMMEND")) {
+                existing.setSource(source);
+                existing.setQId(source.equals("SELF") ? "Q_0302" : "Q_0201");
+                var failure = org.junit.jupiter.api.Assertions.assertThrows(BizException.class,
+                        () -> service.submit(request("SELF", null, "reused")));
+                assertEquals(ErrorCode.DUPLICATE_SUBMIT, failure.getErrorCode());
+            }
         }
     }
 
@@ -140,14 +159,15 @@ class PracticeServiceTest {
     @Test
     void beginIsIdempotentByFirstTimestamp() {
         String firstAt = String.valueOf(System.currentTimeMillis() - 60_000);
-        when(valueOps.setIfAbsent(anyString(), anyString(), any(java.time.Duration.class)))
-                .thenReturn(false);
-        when(valueOps.get(anyString())).thenReturn(firstAt);
+        when(redisTemplate.execute(org.mockito.ArgumentMatchers.<org.springframework.data.redis.core.script.RedisScript<String>>any(),
+                any(), anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(firstAt);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
             var view = service.begin(new com.zhixue.diagnosis.dto.PracticeStartRequest(
                     "Q_0201", "begin-token"));
+            verify(starts, never()).add(anyString(), anyString(), org.mockito.ArgumentMatchers.anyDouble());
             assertEquals("begin-token", view.clientToken());
             assertNotNull(view.startedAt());
             assertTrue(view.startedAt().matches("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}"));
@@ -157,7 +177,8 @@ class PracticeServiceTest {
     /** Redis 不可用时 begin 不能把“开始作答”打成 50000：与提交侧计时读取同口径，降级为服务端当前时刻。 */
     @Test
     void beginDegradesToServerClockWhenRedisUnavailable() {
-        when(valueOps.setIfAbsent(anyString(), anyString(), any(java.time.Duration.class)))
+        when(redisTemplate.execute(org.mockito.ArgumentMatchers.<org.springframework.data.redis.core.script.RedisScript<String>>any(),
+                any(), anyString(), anyString(), anyString(), anyString()))
                 .thenThrow(new RuntimeException("redis down"));
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -182,7 +203,7 @@ class PracticeServiceTest {
                     .isInstanceOf(BizException.class)
                     .hasMessageContaining("题目不存在");
         }
-        verify(redisTemplate, never()).opsForValue();
+        org.mockito.Mockito.verifyNoInteractions(redisTemplate);
     }
 
     /** 带 startToken：服务端计时落库并返回；客户端自报 costSeconds=30 被忽略。 */
@@ -190,8 +211,8 @@ class PracticeServiceTest {
     void submitWithStartTokenUsesServerClock() {
         prepare(question("单选", "B", null));
         // begin 于 120 秒前（动态构造，不依赖真实时钟）
-        when(valueOps.get(anyString()))
-                .thenReturn(String.valueOf(System.currentTimeMillis() - 120_000));
+        when(starts.score(anyString(), anyString()))
+                .thenReturn((double) (System.currentTimeMillis() - 120_000));
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
@@ -221,8 +242,8 @@ class PracticeServiceTest {
     @Test
     void submitBeyondThirtyMinutesIsInvalid() {
         prepare(question("单选", "B", null));
-        when(valueOps.get(anyString()))
-                .thenReturn(String.valueOf(System.currentTimeMillis() - 31 * 60 * 1000L));
+        when(starts.score(anyString(), anyString()))
+                .thenReturn((double) (System.currentTimeMillis() - 31 * 60 * 1000L));
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
@@ -236,13 +257,14 @@ class PracticeServiceTest {
     @Test
     void submitWithUnknownStartTokenFallsBackToNull() {
         prepare(question("单选", "B", null));
-        when(valueOps.get(anyString())).thenReturn(null);
+        when(starts.score(anyString(), anyString())).thenReturn(null);
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
             PracticeResultView result = service.submit(
                     requestWithStartToken("token-fake", "forged-token"));
             assertNull(result.costSeconds());
+            verify(starts).remove("zhixue:practice:start:open:2", "6:Q_0201:forged-token");
         }
     }
 
@@ -516,6 +538,21 @@ class PracticeServiceTest {
                                               String errorType) {
         return new PracticeCreateRequest("Q_0201", "KP0201", isCorrect, myAnswer, errorType,
                 30, null, "SELF", null, token);
+    }
+
+    @Test
+    void mismatchInSameCourseMustNotPolluteAnotherKnowledgePoint() {
+        QuestionBank q = question("单选", "A");
+        q.setPrimaryKpId("KP0202");
+        prepare(q);
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    service.submit(requestWith(null, "A", "different-kp")))
+                    .isInstanceOf(com.zhixue.common.exception.BizException.class)
+                    .hasMessageContaining("主知识点");
+            verify(practiceRecordMapper, org.mockito.Mockito.never()).insert(any(PracticeRecord.class));
+        }
     }
 
     private QuestionBank question(String type, String answer) {

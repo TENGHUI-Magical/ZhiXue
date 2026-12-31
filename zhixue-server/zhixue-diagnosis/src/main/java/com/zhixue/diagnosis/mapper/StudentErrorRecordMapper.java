@@ -15,6 +15,22 @@ import java.util.List;
  */
 public interface StudentErrorRecordMapper extends BaseMapper<StudentErrorRecord> {
 
+    /** 同一份错题的推荐在一个短事务内串行保存。 */
+    @Select("""
+            SELECT log_id FROM student_error_record
+            WHERE log_id = #{logId} AND user_id = #{userId} AND status = 'CONFIRMED' FOR UPDATE
+            """)
+    String lockConfirmed(@Param("logId") String logId, @Param("userId") long userId);
+
+    /** 已确认错题也触发复习冷却。恰好到达冷却天数时仍可入队。 */
+    @Select("""
+            SELECT DISTINCT kp_id FROM student_error_record
+            WHERE user_id = #{userId} AND status = 'CONFIRMED' AND kp_id IS NOT NULL
+              AND COALESCE(confirmed_at, created_at) > #{since}
+            """)
+    List<String> recentlyConfirmedKps(@Param("userId") long userId,
+                                      @Param("since") java.time.LocalDateTime since);
+
     @Select("""
             <script>
             SELECT * FROM student_error_record

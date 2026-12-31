@@ -1,7 +1,6 @@
 package com.zhixue.diagnosis.service;
 
 import cn.dev33.satoken.stp.StpUtil;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.zhixue.common.api.ErrorCode;
 import com.zhixue.common.exception.BizException;
 import com.zhixue.course.dto.CourseView;
@@ -62,7 +61,7 @@ public class PortraitService {
     private final QuestionBankService questionBankService;
     private final ObjectMapper objectMapper;
     private final int minSamples;
-    /** 聚合时间窗（天）：跨学年历史不实时算，等快照写入方接入（me() 已优先读快照） */
+    /** 聚合时间窗（天）：实时聚合窗口以外的历史仅保留汇总 */
     private final int aggregateWindowDays;
 
     public PortraitService(LearningPortraitSnapshotMapper snapshotMapper,
@@ -86,23 +85,9 @@ public class PortraitService {
         this.aggregateWindowDays = Math.max(1, aggregateWindowDays);
     }
 
-    /**
-     * 当前学生最新画像；优先读最新快照（P0 修复：新鲜度门限 3 天），
-     * 快照过期或不存在时实时聚合；无作答时返回 null。
-     */
+    /** 当前画像始终从有效事件聚合。日快照只有日期，不能区分当日快照之前和之后的作答。 */
     public PortraitView me() {
-        long userId = StpUtil.getLoginIdAsLong();
-        LearningPortraitSnapshot snapshot = snapshotMapper.selectOne(
-                new LambdaQueryWrapper<LearningPortraitSnapshot>()
-                        .eq(LearningPortraitSnapshot::getUserId, userId)
-                        .orderByDesc(LearningPortraitSnapshot::getStatDate)
-                        .last("LIMIT 1"));
-        // P0 修复：新鲜度门限——快照超过 3 天视为过期，回落实时聚合
-        if (snapshot != null && snapshot.getStatDate() != null
-                && !snapshot.getStatDate().isBefore(LocalDate.now(ZONE).minusDays(3))) {
-            return fromSnapshot(snapshot);
-        }
-        return transientPortrait(userId);
+        return transientPortrait(StpUtil.getLoginIdAsLong());
     }
 
     /**
@@ -135,7 +120,7 @@ public class PortraitService {
 
         LocalDateTime now = LocalDateTime.now(ZONE);
         LocalDateTime since = now.minusDays(7);
-        // 聚合窗口：只实时算窗口内记录，跨学年历史走快照（me() 快照优先已就位）
+        // 聚合窗口：只实时算窗口内记录，日快照不参与当前排名
         LocalDateTime aggregateSince = now.minusDays(aggregateWindowDays);
 
         int studentCount = 0;
@@ -215,13 +200,13 @@ public class PortraitService {
     }
 
     /**
-     * 即时画像（无快照时的正常路径，实时聚合练习与 CONFIRMED 错题）。
+     * 即时画像（实时聚合练习与 CONFIRMED 错题）。
      * <p>
      * 聚合全部下推 SQL（窗口内 per-kp 权重 / 错因分布 / 总量），不把练习明细拉进 JVM——
      * 单学生一学期约 1800 行明细，全量加载会在学期末放大为全表扫描+回表。
-     * 训练事件互斥：练习记录一条算一条；CONFIRMED 错题若已有同 qId 的练习记录则跳过
+     * 训练事件互斥：同日同题只计一次；CONFIRMED 错题若已有同 qId 的练习记录则跳过
      * （练过的题走 DISTINCT 投影查询，同样不拉明细），否则补一条错误事件；DRAFT 不参与。
-     * 时间窗：窗口外历史走快照（me() 快照优先已就位），实时路径只算窗口内。
+     * 时间窗：日快照仅用于历史汇总，实时路径只算窗口内。
      */
     private PortraitView transientPortrait(long userId) {
         LocalDateTime now = masteryAggregationService.now();
@@ -234,18 +219,6 @@ public class PortraitService {
                 errorDist.put(agg.getErrorType(), agg.getCnt());
             }
         }
-        int totalEvents = 0;
-        int totalError = 0;
-        for (UserPracticeAgg agg : practiceRecordMapper.aggregateByUser(null, List.of(userId),
-                aggregateSince)) {
-            if (agg.getPracticeCount() != null) {
-                totalEvents = agg.getPracticeCount();
-            }
-            if (agg.getWrongCount() != null) {
-                totalError = agg.getWrongCount();
-            }
-        }
-
         // 唯一聚合入口：practice_record + CONFIRMED 上传错题、同日同题去重
         MasteryAggregationService.StudentMastery student =
                 masteryAggregationService.studentMastery(userId, now, aggregateSince);
@@ -256,8 +229,9 @@ public class PortraitService {
         for (Map.Entry<String, Integer> entry : student.uploadedErrorDist().entrySet()) {
             errorDist.merge(entry.getKey(), entry.getValue(), Integer::sum);
         }
-        totalEvents += student.uploadedEvents();
-        totalError += student.uploadedErrors();
+        // 总数、薄弱点、错因使用同一组去重事件。上传事件已经在 student.kps 中。
+        int totalEvents = student.kps().stream().mapToInt(MasteryAggregationService.KpMastery::events).sum();
+        int totalError = student.kps().stream().mapToInt(MasteryAggregationService.KpMastery::errorCount).sum();
         if (kpStats.isEmpty()) {
             return null;
         }
@@ -319,37 +293,6 @@ public class PortraitService {
         return result;
     }
 
-    /**
-     * 从快照还原画像（**预留未启用**）。
-     * 当前 learning_portrait_snapshot 没有写入方（无 @Scheduled / 无插入路径），
-     * 正常请求走 transientPortrait；启用前不得据此宣称"每日快照"。
-     */
-    private PortraitView fromSnapshot(LearningPortraitSnapshot snapshot) {
-        Map<String, Double> scores = parseNumberMap(snapshot.getDimensionScores(), "dimensionScores");
-        Map<String, Integer> errors = parseIntMap(snapshot.getErrorDist(), "errorDist");
-        List<Map<String, Object>> rawWeakest = parseMapList(snapshot.getWeakestKps(), "weakestKps");
-        List<String> kpIds = rawWeakest.stream()
-                .map(item -> asString(item.get("kpId")))
-                .filter(id -> id != null && !id.isBlank())
-                .toList();
-        Map<String, KnowledgePoint> kpMap = knowledgePointService.findByIds(kpIds);
-        List<PortraitView.WeakestKp> weakest = new ArrayList<>();
-        for (Map<String, Object> item : rawWeakest) {
-            String kpId = asString(item.get("kpId"));
-            if (kpId == null || kpId.isBlank()) {
-                continue;
-            }
-            String name = asString(item.get("name"));
-            if (name == null || name.isBlank()) {
-                name = kpName(kpMap, kpId);
-            }
-            weakest.add(new PortraitView.WeakestKp(kpId, name,
-                    asDouble(item.get("mastery")), asInt(item.get("sampleCount"))));
-        }
-        return new PortraitView(snapshot.getStatDate(), scores, weakest, errors,
-                snapshot.getTotalPractice(), snapshot.getTotalError());
-    }
-
     private List<String> configuredDimensionKeys() {
         List<String> keys = new ArrayList<>();
         for (CourseView course : courseService.listActive()) {
@@ -363,67 +306,6 @@ public class PortraitService {
             }
         }
         return keys;
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Double> parseNumberMap(String json, String label) {
-        if (json == null || json.isBlank()) {
-            return Map.of();
-        }
-        try {
-            Map<String, Object> raw = objectMapper.readValue(json, Map.class);
-            Map<String, Double> result = new LinkedHashMap<>();
-            for (Map.Entry<String, Object> entry : raw.entrySet()) {
-                Object value = entry.getValue();
-                result.put(entry.getKey(), value instanceof Number number
-                        ? number.doubleValue() : null);
-            }
-            return result;
-        } catch (Exception e) {
-            log.warn("画像快照字段 {} 解析失败，按空集合降级", label, e);
-            return Map.of();
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Integer> parseIntMap(String json, String label) {
-        if (json == null || json.isBlank()) {
-            return Map.of();
-        }
-        try {
-            Map<String, Object> raw = objectMapper.readValue(json, Map.class);
-            Map<String, Integer> result = new LinkedHashMap<>();
-            for (Map.Entry<String, Object> entry : raw.entrySet()) {
-                Object value = entry.getValue();
-                result.put(entry.getKey(), value instanceof Number number
-                        ? number.intValue() : null);
-            }
-            return result;
-        } catch (Exception e) {
-            log.warn("画像快照字段 {} 解析失败，按空集合降级", label, e);
-            return Map.of();
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> parseMapList(String json, String label) {
-        if (json == null || json.isBlank()) {
-            return List.of();
-        }
-        try {
-            List<?> raw = objectMapper.readValue(json, List.class);
-            List<Map<String, Object>> result = new ArrayList<>();
-            for (Object item : raw) {
-                // 维度配置可能混入字符串，逐项过滤，避免后续强转 50000
-                if (item instanceof Map<?, ?> map) {
-                    result.add((Map<String, Object>) map);
-                }
-            }
-            return result;
-        } catch (Exception e) {
-            log.warn("画像快照字段 {} 解析失败，按空列表降级", label, e);
-            return List.of();
-        }
     }
 
     private String kpName(Map<String, KnowledgePoint> kpMap, String kpId) {
@@ -441,18 +323,6 @@ public class PortraitService {
 
     private ClassPortraitView emptyClassPortrait(Long courseId) {
         return new ClassPortraitView(courseId, 0, List.of(), Map.of(), 0.0);
-    }
-
-    private String asString(Object value) {
-        return value == null ? null : String.valueOf(value);
-    }
-
-    private Double asDouble(Object value) {
-        return value instanceof Number number ? number.doubleValue() : null;
-    }
-
-    private Integer asInt(Object value) {
-        return value instanceof Number number ? number.intValue() : null;
     }
 
     /** 班级维度聚合结果（仅统计单学生样本量达标的学生）。 */

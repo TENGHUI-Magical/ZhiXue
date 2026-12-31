@@ -16,7 +16,7 @@ import com.zhixue.diagnosis.mapper.RecommendationRecordMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
@@ -62,6 +62,10 @@ class PracticeReplayPropertyTest {
                     for (Integer cost : new Integer[]{null, 0, 23, 1800}) {
                         var winner = new PracticeRecord();
                         winner.setPracticeId(7L);
+                        winner.setQId("Q");
+                        winner.setKpId("K");
+                        winner.setSource("RECOMMEND");
+                        winner.setRecommendationId(3L);
                         winner.setIsCorrect(correct);
                         winner.setCostSeconds(cost);
                         when(records.selectOne(any())).thenReturn(race ? null : winner, winner);
@@ -83,32 +87,27 @@ class PracticeReplayPropertyTest {
     @Test
     @SuppressWarnings("unchecked")
     void beginUsesTheFirstTimestampFallsBackOnFailureAndRefusesExcessStarts() {
-        ValueOperations<String, String> ops = mock(ValueOperations.class);
-        when(redis.opsForValue()).thenReturn(ops);
-        when(ops.setIfAbsent(anyString(), anyString(), any(java.time.Duration.class))).thenReturn(false);
         var fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
         ZoneId shanghai = ZoneId.of("Asia/Shanghai");
         try (var stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(7L);
             for (long opens : new long[]{1, 99, 199, 200, 201, 202}) {
-                when(ops.increment(anyString())).thenReturn(opens);
                 var req = new PracticeStartRequest("Q", "token-" + opens);
+                var date = LocalDateTime.of(2024, 2, 29, 0, 1).plusDays(opens);
+                String stored = opens > 200 ? "FULL" : Long.toString(date.atZone(shanghai).toInstant().toEpochMilli());
+                doReturn(stored).when(redis).execute(any(RedisScript.class), eq(List.of("zhixue:practice:start:open:7")),
+                        eq("1:Q:token-" + opens), anyString(), eq("86400000"), eq("200"));
                 if (opens > 200) {
                     assertEquals(ErrorCode.RATE_LIMITED,
                             assertThrows(BizException.class, () -> service.begin(req)).getErrorCode());
-                    continue;
+                } else {
+                    assertEquals(date.format(fmt), service.begin(req).startedAt());
                 }
-                var date = LocalDateTime.of(2024, 2, 29, 0, 1).plusDays(opens);
-                when(ops.get(anyString())).thenReturn(Long.toString(date.atZone(shanghai).toInstant().toEpochMilli()));
-                assertEquals(date.format(fmt), service.begin(req).startedAt());
             }
-            verify(ops, times(2)).decrement(anyString());
             for (String bad : new String[]{null, "", "bad", "1234567890123456789012345678", "offline"}) {
-                if ("offline".equals(bad)) when(ops.increment(anyString())).thenThrow(new IllegalStateException("offline"));
-                else {
-                    when(ops.increment(anyString())).thenReturn(3L);
-                    when(ops.get(anyString())).thenReturn(bad);
-                }
+                var stub = "offline".equals(bad) ? doThrow(new IllegalStateException("offline")) : doReturn(bad);
+                stub.when(redis).execute(any(RedisScript.class), anyList(),
+                        anyString(), anyString(), anyString(), anyString());
                 LocalDateTime lower = LocalDateTime.now(shanghai).withNano(0);
                 var result = service.begin(new PracticeStartRequest("Q", "token"));
                 var at = LocalDateTime.parse(result.startedAt(), fmt);

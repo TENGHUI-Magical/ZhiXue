@@ -7,6 +7,7 @@ import com.zhixue.course.entity.KnowledgePoint;
 import com.zhixue.course.service.KnowledgePointService;
 import com.zhixue.course.service.QuestionBankService;
 import com.zhixue.diagnosis.dto.Recommendation;
+import com.zhixue.diagnosis.entity.PracticeRecord;
 import com.zhixue.diagnosis.entity.RecommendationRecord;
 import com.zhixue.diagnosis.entity.StudentErrorRecord;
 import com.zhixue.diagnosis.mapper.PracticeRecordMapper;
@@ -70,6 +71,15 @@ class RecommendationServiceTest {
     private PlatformTransactionManager transactionManager;
 
     private RecommendationService service;
+
+    @org.junit.jupiter.api.BeforeAll
+    static void prepareTableMetadata() {
+        var config = new com.baomidou.mybatisplus.core.MybatisConfiguration();
+        for (var type : List.of(PracticeRecord.class, RecommendationRecord.class)) {
+            com.baomidou.mybatisplus.core.metadata.TableInfoHelper.initTableInfo(
+                    new org.apache.ibatis.builder.MapperBuilderAssistant(config, ""), type);
+        }
+    }
 
     @BeforeEach
     void setUp() {
@@ -176,6 +186,41 @@ class RecommendationServiceTest {
 
         assertThat(result).hasSize(1);
         assertThat(result.get(0).reason()).isEqualTo("这章题不多，先练这几道");
+    }
+
+    @Test
+    void consolidateStepsUpOnlyAfterTwoDifferentRecentSuccessesWhenNoFreshPeerExists() {
+        var easy = question("A", 2);
+        var peer = question("B", 2);
+        var next = question("C", 3);
+        when(questionBankService.listByKp(1L, "KP0201")).thenReturn(List.of(easy, peer, next));
+        when(practiceRecordMapper.selectPracticedQids(eq(2L), eq(1L), any())).thenReturn(List.of("A", "B"));
+        when(questionBankService.difficultyByQids(any())).thenReturn(Map.of("A", 2, "B", 2));
+        var a = new PracticeRecord();
+        a.setQId("A");
+        a.setIsCorrect(1);
+        var b = new PracticeRecord();
+        b.setQId("B");
+        b.setIsCorrect(1);
+        when(practiceRecordMapper.selectList(any())).thenReturn(List.of(a, b));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            assertThat(service.recommend(null, "KP0201", 1L).getFirst().qId()).isEqualTo("C");
+            a.setIsCorrect(0);
+            assertThat(service.recommend(null, "KP0201", 1L).getFirst().qId()).isEqualTo("A");
+            a.setIsCorrect(1);
+            b.setQId("A");
+            assertThat(service.recommend(null, "KP0201", 1L).getFirst().qId()).isEqualTo("A");
+            b.setQId("B");
+            when(questionBankService.difficultyByQids(any())).thenReturn(Map.of("A", 1, "B", 1));
+            when(questionBankService.listByKp(1L, "KP0201"))
+                    .thenReturn(List.of(question("A", 1), question("B", 1), next));
+            assertThat(service.recommend(null, "KP0201", 1L).getFirst().difficulty()).isEqualTo(1);
+            when(questionBankService.difficultyByQids(any())).thenReturn(Map.of("A", 2, "B", 2));
+            when(questionBankService.listByKp(1L, "KP0201"))
+                    .thenReturn(List.of(easy, peer, next, question("D", 2)));
+            assertThat(service.recommend(null, "KP0201", 1L).getFirst().qId()).isEqualTo("D");
+        }
     }
 
     @Test
@@ -335,22 +380,25 @@ class RecommendationServiceTest {
             row.setIsAdopted(i % 2);
             batch.add(row);
         }
-        when(recommendationRecordMapper.selectList(any())).thenReturn(batch);
         try (var stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
             for (int position = 0; position < 3; position++) {
+                when(recommendationRecordMapper.selectList(any())).thenReturn(List.of()).thenReturn(batch);
                 var remaining = new java.util.concurrent.atomic.AtomicInteger(position);
                 org.mockito.Mockito.doAnswer(call -> {
                     if (remaining.getAndDecrement() == 0) throw new DuplicateKeyException("duplicate");
                     return 1;
                 }).when(recommendationRecordMapper).insert(any(RecommendationRecord.class));
-                org.mockito.Mockito.clearInvocations(transactionManager, recommendationRecordMapper);
+                org.mockito.Mockito.clearInvocations(transactionManager, errorRecordService, recommendationRecordMapper);
                 var result = service.recommend("L", null, 1L);
                 assertThat(result).extracting(Recommendation::qId).containsExactly("A", "B", "C");
                 assertThat(result).extracting(Recommendation::isAdopted).containsExactly(false, true, false);
                 assertThat(result).extracting(Recommendation::recommendationId).containsExactly(100L, 101L, 102L);
-                var order = org.mockito.Mockito.inOrder(transactionManager, recommendationRecordMapper);
+                var order = org.mockito.Mockito.inOrder(transactionManager, errorRecordService, recommendationRecordMapper);
+                order.verify(errorRecordService).lockForRecommendation("L", 2L);
+                order.verify(recommendationRecordMapper).selectList(any());
                 order.verify(transactionManager).rollback(any());
+                order.verify(errorRecordService).lockForRecommendation("L", 2L);
                 order.verify(recommendationRecordMapper).selectList(any());
             }
         }
@@ -381,7 +429,7 @@ class RecommendationServiceTest {
         existing.setIsAdopted(1);
         // 事务内快照看不到并发提交：旧实现据此判定“不存在”并重抛
         lenient().when(recommendationRecordMapper.selectOne(any())).thenReturn(null);
-        when(recommendationRecordMapper.selectList(any())).thenReturn(List.of(existing));
+        when(recommendationRecordMapper.selectList(any())).thenReturn(List.of()).thenReturn(List.of(existing));
 
         List<Recommendation> result;
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -392,6 +440,36 @@ class RecommendationServiceTest {
         assertThat(result).isNotEmpty();
         assertThat(result.get(0).recommendationId()).isEqualTo(9L);
         assertThat(result.get(0).isAdopted()).isTrue();
+    }
+
+    @Test
+    void overlappingBatchesKeepFreshQuestionsAndCurrentOrder() {
+        var record = new StudentErrorRecord();
+        record.setLogId("L");
+        record.setKpId("KP0201");
+        when(errorRecordService.getConfirmed("L")).thenReturn(record);
+        when(questionBankService.listByKp(1L, "KP0201")).thenReturn(List.of(
+                question("A", 2), question("B", 1), question("C", 3)));
+        var old = new RecommendationRecord();
+        old.setQId("B");
+        old.setIsAdopted(1);
+        old.setRecommendationId(27L);
+        old.setReason("过期理由");
+        when(recommendationRecordMapper.selectList(any())).thenReturn(List.of()).thenReturn(List.of(old));
+        when(recommendationRecordMapper.insert(any(RecommendationRecord.class)))
+                .thenThrow(new DuplicateKeyException("overlap")).thenAnswer(call -> {
+                    RecommendationRecord row = call.getArgument(0);
+                    row.setRecommendationId("A".equals(row.getQId()) ? 40L : 41L);
+                    return 1;
+                });
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            var result = service.recommend("L", null, 1L);
+            assertThat(result).extracting(Recommendation::qId).containsExactly("A", "B", "C");
+            assertThat(result).extracting(Recommendation::recommendationId).containsExactly(40L, 27L, 41L);
+            assertThat(result.get(1).isAdopted()).isTrue();
+            assertThat(result.get(1).reason()).isNotEqualTo("过期理由");
+        }
     }
 
     private RepairPriorityService.Priority priority(String kpId, double score, int distance) {
