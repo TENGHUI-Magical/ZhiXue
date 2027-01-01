@@ -34,13 +34,13 @@
         <div>
           <div class="brief-eyebrow">{{ isCurrentWeek ? "本周进度" : "该周进度" }}</div>
           <h3 class="brief-title">
-            {{ weekDone }} / {{ weekTotal }} 已完成<span v-if="overdueCount"> · {{ overdueCount }} 题逾期</span>
+            {{ week.done }} / {{ week.total }} 已完成<span v-if="overdueCount"> · {{ overdueCount }} 题逾期</span>
           </h3>
           <p class="brief-sub">{{ briefSub }}</p>
         </div>
         <div class="brief-progress">
-          <strong>{{ weekPct }}%</strong>
-          <el-progress :percentage="weekPct" :stroke-width="8" :show-text="false" aria-label="本周完成进度" />
+          <strong>{{ week.percent }}%</strong>
+          <el-progress :percentage="week.percent" :stroke-width="8" :show-text="false" aria-label="本周完成进度" />
         </div>
       </div>
     </el-card>
@@ -170,6 +170,7 @@
 </template>
 
 <script setup lang="ts">
+import { remaining, weekProgress } from "../utils/studySummary";
 import { addDays, formatDate, layerLabel, mondayOf, pad } from "../utils/format";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -210,30 +211,21 @@ const weekEnd = computed(() => formatDate(addDays(weekStartDate.value, 6)));
 const isCurrentWeek = computed(
   () => formatDate(weekStartDate.value) === formatDate(mondayOf(new Date()))
 );
-const weekDone = computed(() => plans.value.reduce((sum, plan) => sum + (plan.doneCount ?? 0), 0));
-const weekTotal = computed(() => plans.value.reduce((sum, plan) => sum + (plan.planCount ?? 0), 0));
-const weekPct = computed(() =>
-  weekTotal.value === 0 ? 0 : Math.round((weekDone.value / weekTotal.value) * 100)
-);
+const week = computed(() => weekProgress(plans.value));
 const overdueCount = computed(() =>
-  plans.value.reduce((sum, plan) => {
-    const remaining = Math.max(0, (plan.planCount ?? 0) - (plan.doneCount ?? 0));
-    return sum + (plan.status === "OVERDUE" ? remaining : 0);
-  }, 0)
+  plans.value.reduce((sum, plan) => sum + (plan.status === "OVERDUE" ? remaining(plan) : 0), 0)
 );
 const todayPlan = computed(() => {
   const today = formatDate(new Date());
   return plans.value.find((item) => item.planDate === today) ?? null;
 });
-const todayRemaining = computed(() =>
-  Math.max(0, (todayPlan.value?.planCount ?? 0) - (todayPlan.value?.doneCount ?? 0))
-);
+const todayRemaining = computed(() => remaining(todayPlan.value));
 const briefSub = computed(() => {
   if (!isCurrentWeek.value) {
-    if (!weekTotal.value) return "该周尚未生成计划。";
-    return `该周共 ${Math.max(0, weekTotal.value - weekDone.value)} 题未完成；历史进度只读。`;
+    if (!week.value.total) return "该周尚未生成计划。";
+    return `该周共 ${Math.max(0, week.value.total - week.value.done)} 题未完成；历史进度只读。`;
   }
-  if (!weekTotal.value) return "本周尚未生成计划，生成后按天完成打卡。";
+  if (!week.value.total) return "本周尚未生成计划，生成后按天完成打卡。";
   if (!todayPlan.value) return "今天暂无计划；可检查本周安排。";
   if (todayRemaining.value > 0) return `今天还有 ${todayRemaining.value} 题待完成；完成后逐题打卡。`;
   return "今天的计划已完成，可以按节奏预习或补弱。";
@@ -588,16 +580,6 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--app-surface-muted) 30%, var(--app-surface));
   box-shadow: var(--app-shadow-xs), inset 0 1px 0 var(--app-card-hi);
 }
-.rec-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.rec-reason {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-}
 .rec-text {
   margin: 12px 0;
   line-height: 1.65;
@@ -607,16 +589,6 @@ onBeforeUnmount(() => {
   -webkit-box-orient: vertical;
   overflow: hidden;
   white-space: pre-wrap;
-}
-.rec-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.rec-id {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
 }
 @media (max-width: 1279px) {
   .day-grid {

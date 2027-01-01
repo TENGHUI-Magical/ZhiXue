@@ -572,3 +572,23 @@ a {
     display: flex;
   }
 }
+
+/* 首页和周计划共享推荐题的标签与操作栏，各自保留题干行数和卡片布局。 */
+.rec-card .rec-head,
+.rec-card .rec-foot {
+  display: flex;
+  align-items: center;
+}
+.rec-card .rec-head {
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rec-card .rec-foot {
+  justify-content: space-between;
+  gap: 8px;
+}
+.rec-card .rec-reason,
+.rec-card .rec-id {
+  color: var(--app-text-muted);
+  font-size: var(--app-fs-xs);
+}

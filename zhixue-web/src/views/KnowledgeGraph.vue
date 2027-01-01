@@ -283,6 +283,7 @@
 </template>
 
 <script setup lang="ts">
+import { chapterIndex } from "../utils/studySummary";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -336,13 +337,7 @@ const dragging = ref(false);
 const chapters = ref<Chapter[]>([]);
 
 /** chapterId 是 course_chapter 主键，展示章号必须用教材章号 chapterNo（契约 chapters 接口）。 */
-const chapterMeta = computed(() => {
-  const map = new Map<number, Chapter>();
-  for (const chapter of chapters.value) {
-    if (typeof chapter.chapterId === "number") map.set(chapter.chapterId, chapter);
-  }
-  return map;
-});
+const chapterMeta = computed(() => chapterIndex(chapters.value));
 
 const chapterOptions = computed(() =>
   Array.from(

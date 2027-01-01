@@ -92,6 +92,7 @@
 </template>
 
 <script setup lang="ts">
+import { chapterIndex } from "../utils/studySummary";
 import { layerLabel } from "../utils/format";
 import { computed, onMounted, ref, watch } from "vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
@@ -134,13 +135,7 @@ const practiceVisible = ref(false);
 const practiceQId = ref("");
 const inFlight = new Set<string>();
 
-const chapterMeta = computed(() => {
-  const map = new Map<number, Chapter>();
-  for (const chapter of chapters.value) {
-    if (typeof chapter.chapterId === "number") map.set(chapter.chapterId, chapter);
-  }
-  return map;
-});
+const chapterMeta = computed(() => chapterIndex(chapters.value));
 
 const chapterNoLabel = (chapterId?: number) => {
   if (chapterId == null) return "章节待定";

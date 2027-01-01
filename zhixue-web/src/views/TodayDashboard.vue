@@ -98,18 +98,18 @@
               <div
                 v-else
                 class="progress-ring"
-                :style="{ '--pct': weekPct }"
+                :style="{ '--pct': week.percent }"
                 role="img"
-                :aria-label="`本周完成 ${weekPct}%`"
+                :aria-label="`本周完成 ${week.percent}%`"
               >
                 <div class="progress-ring-inner">
-                  <strong>{{ weekTotal ? weekPct + "%" : "—" }}</strong>
-                  <span>{{ weekTotal ? "本周完成" : "暂无计划" }}</span>
+                  <strong>{{ week.total ? week.percent + "%" : "—" }}</strong>
+                  <span>{{ week.total ? "本周完成" : "暂无计划" }}</span>
                 </div>
               </div>
               <p class="focus-caption">
                 <el-button v-if="planError" link type="primary" @click="loadAll()">重试加载计划</el-button>
-                <template v-else>{{ weekTotal ? `${weekDone} / ${weekTotal} 题` : "去计划页生成" }}</template>
+                <template v-else>{{ week.total ? `${week.done} / ${week.total} 题` : "去计划页生成" }}</template>
               </p>
             </div>
           </div>
@@ -216,9 +216,11 @@
 </template>
 
 <script setup lang="ts">
+import type { Ref } from "vue";
+import { remaining, weekProgress } from "../utils/studySummary";
 import { addDays, formatDate, layerLabel, mondayOf, pct } from "../utils/format";
 import { ERROR_LABELS } from "../utils/errorLabels";
-import { computed, onMounted, ref, type Ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import BrandEmpty from "../components/BrandEmpty.vue";
@@ -263,33 +265,16 @@ const weekPlans = computed(() =>
     (plan) => !!plan.planDate && plan.planDate >= weekStart && plan.planDate <= weekEnd
   )
 );
-const overduePlans = computed(() =>
-  allPlans.value.filter((plan) => {
-    const remaining = Math.max(0, (plan.planCount ?? 0) - (plan.doneCount ?? 0));
-    if (remaining === 0) return false;
-    if (plan.status === "OVERDUE") return true;
-    return !!plan.planDate && plan.planDate < today;
-  })
-);
+// 首页额外回看之前的周，状态尚未更新的过期计划也要计算。
 const overdueCount = computed(() =>
-  overduePlans.value.reduce(
-    (sum, plan) => sum + Math.max(0, (plan.planCount ?? 0) - (plan.doneCount ?? 0)),
-    0
-  )
+  allPlans.value.reduce((sum, plan) => {
+    const overdue = plan.status === "OVERDUE" || (plan.planDate && plan.planDate < today);
+    return sum + (overdue ? remaining(plan) : 0);
+  }, 0)
 );
 const todayPlan = computed(() => weekPlans.value.find((plan) => plan.planDate === today));
-const todayRemaining = computed(() =>
-  Math.max(0, (todayPlan.value?.planCount ?? 0) - (todayPlan.value?.doneCount ?? 0))
-);
-const weekDone = computed(() =>
-  weekPlans.value.reduce((sum, plan) => sum + (plan.doneCount ?? 0), 0)
-);
-const weekTotal = computed(() =>
-  weekPlans.value.reduce((sum, plan) => sum + (plan.planCount ?? 0), 0)
-);
-const weekPct = computed(() =>
-  weekTotal.value === 0 ? 0 : Math.round((weekDone.value / weekTotal.value) * 100)
-);
+const todayRemaining = computed(() => remaining(todayPlan.value));
+const week = computed(() => weekProgress(weekPlans.value));
 const sampleCount = computed(() => portrait.value?.totalPractice ?? 0);
 const snapshotDate = computed(() => portrait.value?.statDate ?? "");
 const weakest = computed(() => {
@@ -379,14 +364,9 @@ const errorTypeLabel = (value?: string | null) => {
 
 let loadSeq = 0;
 
-/** 同批卡片各自降级，静默刷新不切换骨架屏。推荐依赖本轮画像和最近错题。 */
-const loadAll = async (silent = false) => {
-  const seq = ++loadSeq;
-  recommendations.value = [];
-  if (!silent) loading.value = true;
-
-  async function loadCard<T>(request: () => Promise<T>, target: Ref<T>, empty: T,
-                             error: Ref<string>, fallback: string) {
+/** 卡片独立降级，只有当前刷新批次可以写入。加载顺序留给 loadAll 编排。 */
+function cardLoader<T>(target: Ref<T>, empty: T, error: Ref<string>, fallback: string, request: () => Promise<T>) {
+  return async (seq: number) => {
     try {
       const result = await request();
       if (seq !== loadSeq) return;
@@ -397,32 +377,42 @@ const loadAll = async (silent = false) => {
       error.value = (e as Error)?.message || fallback;
       target.value = empty;
     }
-  }
+  };
+}
 
-  await Promise.all([
-    loadCard(() => listPlans(overdueStart, weekEnd), allPlans, [], planError, "计划加载失败"),
-    loadCard(() => getPortrait(), portrait, null, portraitError, "画像加载失败"),
-    loadCard(async () => {
-      const page = await listErrorRecords({ page: 1, size: 1, status: "CONFIRMED" });
-      return page.records?.[0] ?? null;
-    }, latestError, null, latestErrorMsg, "最近错题加载失败"),
-    loadCard(async () => (await getDueReviews(DEFAULT_COURSE_ID)) ?? [],
-      dueReviews, [], dueError, "到期复习加载失败")
-  ]);
-  if (seq !== loadSeq) return;
-
+const loadPlans = cardLoader(allPlans, [], planError, "计划加载失败", () => listPlans(overdueStart, weekEnd));
+const loadPortrait = cardLoader(portrait, null, portraitError, "画像加载失败", () => getPortrait());
+const loadLatestError = cardLoader(latestError, null, latestErrorMsg, "最近错题加载失败", async () => {
+  const page = await listErrorRecords({ page: 1, size: 1, status: "CONFIRMED" });
+  return page.records?.[0] ?? null;
+});
+const loadRecommendations = cardLoader(recommendations, [], recError, "推荐加载失败", async () => {
   const params = latestError.value?.logId && (!weakest.value?.kpId || latestError.value.kpId === weakest.value.kpId)
     ? { logId: latestError.value.logId, courseId: DEFAULT_COURSE_ID }
     : weakest.value?.kpId
       ? { kpId: weakest.value.kpId, courseId: DEFAULT_COURSE_ID }
       : null;
-  await loadCard(async () => {
-    if (!params) return [];
-    const data = await getRecommendations(params);
-    return weakest.value ? [...data].sort((a, b) =>
-      Number(b.layer === "CONSOLIDATE") - Number(a.layer === "CONSOLIDATE")) : data;
-  }, recommendations, [], recError, "推荐加载失败");
-  if (seq === loadSeq) loading.value = false;
+  if (!params) return [];
+  const data = await getRecommendations(params);
+  return weakest.value ? [...data].sort((a, b) =>
+    Number(b.layer === "CONSOLIDATE") - Number(a.layer === "CONSOLIDATE")) : data;
+});
+const loadDueReviews = cardLoader(dueReviews, [], dueError, "到期复习加载失败", async () => {
+  return (await getDueReviews(DEFAULT_COURSE_ID)) ?? [];
+});
+
+/**
+ * silent=true：练习/打卡后的后台刷新，不整页切骨架屏（用户刚看完结果，页面不应该“白一下”）。
+ */
+const loadAll = async (silent = false) => {
+  const seq = ++loadSeq;
+  recommendations.value = [];
+  if (!silent) loading.value = true;
+  await Promise.all([loadPlans(seq), loadPortrait(seq), loadLatestError(seq), loadDueReviews(seq)]);
+  if (seq !== loadSeq) return;
+  await loadRecommendations(seq);
+  if (seq !== loadSeq) return;
+  loading.value = false;
 };
 
 const handlePrimary = () => {
@@ -723,31 +713,11 @@ useStudyDataRefresh(() => void loadAll(true));
     transform: translateY(-2px);
   }
 }
-.rec-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.rec-reason {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-}
 .rec-text {
   margin: 8px 0;
   color: var(--app-text-secondary);
   line-height: 1.6;
   font-size: var(--app-fs-sm);
-}
-.rec-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.rec-id {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
 }
 .error-row {
   display: flex;
