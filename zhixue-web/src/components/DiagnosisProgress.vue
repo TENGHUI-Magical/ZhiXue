@@ -24,10 +24,7 @@ defineProps<{ steps: string[]; stage: number }>();
 }
 .steps {
   margin: 0 0 var(--gap);
-  padding: 16px var(--gap);
-  border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-lg);
-  background: var(--app-glass);
+  padding: 4px 0 8px;
   list-style: none;
   font-size: var(--app-fs-sm);
   color: var(--app-text-secondary);
@@ -50,10 +47,10 @@ defineProps<{ steps: string[]; stage: number }>();
   font-weight: 600;
 }
 .steps [aria-current], .steps .done { color: var(--app-primary); font-weight: 600; }
-.steps [aria-current] span { color: white; background: var(--app-primary-strong); border-color: transparent; }
+.steps [aria-current] span { color: var(--app-accent-contrast); background: var(--app-primary-strong); border-color: transparent; }
 .steps .done span { background: var(--app-primary-soft); border-color: transparent; }
 @media (max-width: 767px) {
-  .steps { justify-content: space-between; gap: 4px; padding: 12px 8px; font-size: var(--app-fs-xs); }
+  .steps { justify-content: space-between; gap: 4px; padding: 4px 0; font-size: var(--app-fs-xs); }
   .steps li { flex: 1; flex-direction: column; gap: 6px; white-space: nowrap; }
   .steps li:not(:last-child)::after { display: none; }
 }

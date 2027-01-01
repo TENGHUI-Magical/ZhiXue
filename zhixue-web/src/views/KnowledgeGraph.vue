@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>课程知识图谱</h2>
-        <p class="sub">按章节浏览先修关系，选择知识点查看讲解和练习。</p>
+        <p class="sub">选章节或搜索知识点，查看先修关系。</p>
       </div>
       <div class="graph-tools">
         <el-select
@@ -207,7 +207,6 @@
           <template v-else>
             已筛选{{ chapterNoLabel(chapterFilter) }}，显示本章 {{ visibleNodes.length }} 个知识点与 {{ edgeLines.length }} 条先修关系；点击知识点查看详情。
           </template>
-          完整名称见下方“知识点清单”。
           <a class="mobile-list-jump" href="#kp-list">节点太小？按清单浏览</a>
         </div>
       </el-card>
@@ -445,7 +444,6 @@ onMounted(load);
 .legend .dot.normal {
   background: var(--app-primary);
 }
-/* C 阅读承载面：近实底 + 发丝边 + 轻阴影，外层大容器 24px */
 .el-card.graph-card {
   position: relative;
   overflow: hidden;
@@ -453,9 +451,8 @@ onMounted(load);
 .el-card.graph-card,
 .el-card.list-card {
   border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-2xl);
+  border-radius: var(--app-radius-lg);
   background: color-mix(in srgb, var(--app-surface) 97%, transparent);
-  box-shadow: var(--app-shadow-sm);
 }
 .graph-controls,
 .chapter-back {
@@ -480,7 +477,7 @@ onMounted(load);
   font-size: var(--app-fs-sm);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: transform var(--app-dur-fast) var(--app-ease-spring),
+  transition: transform var(--app-dur-fast) var(--app-ease-standard),
     background-color var(--app-dur-fast) var(--app-ease-standard),
     border-color var(--app-dur-fast) var(--app-ease-standard),
     color var(--app-dur-fast) var(--app-ease-standard),
@@ -491,11 +488,6 @@ onMounted(load);
   color: var(--app-primary);
   border-color: color-mix(in srgb, var(--app-primary) 40%, var(--app-border));
   background: var(--app-surface);
-  box-shadow: var(--app-shadow-sm);
-}
-.graph-controls button:active,
-.chapter-back:active {
-  transform: scale(0.97);
 }
 .graph-controls button:focus-visible,
 .chapter-back:focus-visible,
@@ -512,10 +504,8 @@ onMounted(load);
   width: 100%;
   aspect-ratio: 1200 / 620;
   height: auto;
-  background:
-    radial-gradient(circle at 1px 1px, var(--app-hairline) 1px, transparent 1px) 0 0 / 20px 20px,
-    var(--app-surface-muted);
-  border-radius: var(--app-radius-inner);
+  background: var(--app-surface);
+  border-radius: var(--app-radius-md);
   box-shadow: inset 0 0 0 1px var(--app-hairline);
   /* 竖向手势留给页面滚动，横向拖拽用于平移图谱 */
   touch-action: pan-y;
@@ -699,23 +689,6 @@ onMounted(load);
 }
 :deep(.el-drawer) {
   max-width: 92vw;
-}
-/* 桌面：图例/工具条为 1 层 A 玻璃观感（高不透明实底 + 镜面边）；
-   父层 .content 已模糊，这里不再叠加 backdrop-filter */
-@media (min-width: 769px) {
-  .graph-tools {
-    padding: 6px 10px;
-    border: 1px solid var(--app-hairline);
-    border-radius: var(--app-radius-pill);
-    background: color-mix(in srgb, var(--app-surface) 86%, transparent);
-    box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-glass-edge-hi);
-  }
-}
-@media (hover: hover) and (pointer: fine) {
-  .graph-controls button:hover,
-  .chapter-back:hover {
-    transform: translateY(-1px);
-  }
 }
 @media (max-width: 768px) {
   .page-head {

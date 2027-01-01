@@ -12,10 +12,12 @@
   >
     <PageState :loading="loading" :error="error" retry-text="重新加载" @retry="load">
       <div v-if="submissionResult" class="submission-result">
-        <el-result
-          :icon="submissionResult.isCorrect ? 'success' : 'error'"
-          :title="submissionResult.message"
-        />
+        <div class="result-reason" role="status">
+          <h3 class="result-title" :class="{ correct: submissionResult.isCorrect }">
+            {{ submissionResult.message }}
+          </h3>
+          <p v-if="reasonText">{{ reasonText }}</p>
+        </div>
         <div class="answer-compare">
           <div>
             <span>你的答案</span>
@@ -27,7 +29,6 @@
           </div>
         </div>
         <el-button v-if="!answer" link type="primary" :loading="answerLoading" @click="loadReference">重新获取参考答案</el-button>
-        <p class="result-reason">{{ reasonText }}</p>
         <div v-if="showAnalysis" class="answer-panel explain-text" role="status">
           <strong>题库解析</strong>
           <p class="stem">{{ answer?.analysisText || "本题暂无解析，请对照参考答案复习知识点。" }}</p>
@@ -48,7 +49,7 @@
           <template v-else-if="masteryValue != null && statDate">
             截至 {{ statDate }}，该知识点的掌握度估计为 {{ pct(masteryValue) }}
           </template>
-          <template v-else>{{ masteryUnavailable ? "暂时无法获取画像，可稍后刷新。" : "本次作答已保存，重复练习按同日同题合并统计。" }}</template>
+          <template v-else>{{ masteryUnavailable ? "暂时无法获取画像，可稍后刷新。" : "同一天重复练习同一道题，合并统计。" }}</template>
         </div>
         <el-button class="result-link" link type="primary" @click="goPortrait">
           查看学情画像
@@ -185,7 +186,7 @@
         <span v-if="!canReveal" class="hint">先作答或写下思路，再查看答案</span>
         <template v-if="mode === 'plan'">
           <el-button :loading="submitting" @click="recordOnly">仅记录进度（未作答）</el-button>
-          <span class="hint">不计正确率、不入可信闭环</span>
+          <span class="hint">仅记录进度，不计入正确率或掌握度</span>
         </template>
       </div>
       <div v-else-if="detail && revealed && (isObjective || answer)" class="actions drawer-footer-actions">
@@ -314,8 +315,7 @@ const isObjective = computed(() =>
   ["单选", "多选", "判断", "判断题"].includes(detail.value?.questionType ?? ""));
 const reasonText = computed(() => {
   const result = submissionResult.value;
-  if (!result) return "";
-  if (result.isCorrect) return isObjective.value ? "本次首答正确" : "已记录你的自评结果";
+  if (!result || result.isCorrect) return "";
   const reason = ERROR_TYPE_OPTIONS.find((item) => item.value === result.errorType)?.label;
   return reason ? `错因：${reason}` : "可对照解析复盘，确认后再存入错题本。";
 });
@@ -533,7 +533,6 @@ const submit = async (isCorrect?: boolean) => {
       const message = mode === "AUTO"
         ? (actual ? "已打卡：系统判分正确" : "已打卡：系统判分错误")
         : (actual ? "已打卡：自评正确" : "已打卡：自评错误");
-      ElMessage.success(message);
       completedResult.value = { isCorrect: actual, practiceId: result.practiceId ?? undefined, verified: result.verified };
       submissionResult.value = { ...completedResult.value, message, canReflect: (result.isCorrect ?? isCorrect) === false,
         errorType, costSeconds: null };
@@ -559,12 +558,10 @@ const submit = async (isCorrect?: boolean) => {
     submitToken = "";
     const actual = result.isCorrect ?? isCorrect ?? false;
     const mode = result.gradingMode ?? (isObjective.value ? "AUTO" : "SELF");
+    const verdict = actual ? "正确" : "错误";
     const message = result.duplicate
-      ? "已提交过，返回首次结果"
-      : (mode === "AUTO"
-        ? (actual ? "系统判分：正确" : "系统判分：错误")
-        : (actual ? "已记录自评：正确" : "已记录自评：错误"));
-    ElMessage.success(message);
+      ? (result.isCorrect == null ? "已提交过，返回首次结果" : "已提交过，首次结果为" + verdict)
+      : (mode === "AUTO" ? "系统判分：" : "已记录自评：") + verdict;
     completedResult.value = { isCorrect: actual, practiceId: result.practiceId };
     submissionResult.value = { ...completedResult.value, message, canReflect: (result.isCorrect ?? isCorrect) === false,
       errorType, costSeconds: result.costSeconds ?? null };
@@ -586,7 +583,7 @@ const recordOnly = async () => {
   const seq = loadSeq;
   try {
     await ElMessageBox.confirm(
-      "未作答仅记录进度：不计正确率、不计入可信闭环。确认？",
+      "这道题尚未作答。只记录进度，不计入正确率或掌握度。确认继续吗？",
       "仅记录进度",
       { type: "warning", confirmButtonText: "仅记录", cancelButtonText: "去作答" }
     );
@@ -678,18 +675,24 @@ watch(
   color: var(--app-text-muted);
   font-size: var(--app-fs-xs);
 }
-.submission-result .explain-text { width: 100%; text-align: left; overflow-wrap: anywhere; }
 .submission-result {
   display: grid;
-  place-items: center;
-  min-height: 320px;
+  justify-items: start;
+  gap: 12px;
+  overflow-wrap: anywhere;
 }
+.result-title {
+  margin: 0 0 4px;
+  font-size: var(--app-fs-lg);
+  color: var(--app-danger);
+}
+.result-title.correct { color: var(--app-success); }
+.submission-result .explain-text { width: 100%; }
 .answer-compare {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   width: 100%;
-  margin-bottom: 12px;
 }
 .answer-compare > div {
   min-width: 0;
@@ -709,22 +712,12 @@ watch(
 .answer-compare strong {
   overflow-wrap: anywhere;
 }
-.result-reason,
-.result-progress {
-  margin: 4px 0;
-  text-align: center;
-}
-.result-progress {
-  color: var(--app-text-secondary);
+.result-reason p, .result-progress, .result-mastery {
+  margin: 0;
   font-size: var(--app-fs-sm);
-}
-.result-mastery {
-  margin-top: 6px;
+  line-height: 1.6;
   color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-  text-align: center;
 }
-.result-link { margin-top: 2px; }
 .drawer-footer-actions {
   width: 100%;
   margin-top: 0;

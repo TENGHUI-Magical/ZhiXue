@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>周计划与打卡</h2>
-        <p class="sub">按周生成练习计划，完成后逐题打卡；历史进度自动保留。</p>
+        <p class="sub">选题作答后打卡，进度按周保存。</p>
       </div>
       <div class="week-actions">
         <el-button text @click="shiftWeek(-1)">上一周</el-button>
@@ -49,17 +49,9 @@
       <template #header>
         <div class="card-head">
           <span>{{ isCurrentWeek ? "本周打卡清单" : "该周打卡清单" }}</span>
-          <span class="head-right">
-            <el-tag v-if="plans.length" type="success" size="small">计划已生成</el-tag>
-            <el-button
-              v-else
-              type="primary"
-              :loading="generating"
-              @click="generate"
-            >
-              {{ isCurrentWeek ? "生成本周计划" : "生成该周计划" }}
-            </el-button>
-          </span>
+          <el-button v-if="isCurrentWeek && todayPlan && !loading && !error" link @click="focusToday">
+            定位今天
+          </el-button>
         </div>
       </template>
       <PageState
@@ -75,16 +67,15 @@
           </el-button>
         </template>
 
-        <div class="day-grid">
-          <el-card v-for="plan in plans" :key="plan.planId" class="day-card" shadow="never">
+        <div ref="schedule" class="day-grid">
+          <section v-for="plan in plans" :key="plan.planId" class="day-card"
+            tabindex="-1" :aria-current="isCurrentWeek && plan === todayPlan ? 'date' : undefined">
             <div class="day-head">
               <strong>{{ planDateLabel(plan.planDate) }}</strong>
+              <span class="day-progress">{{ plan.doneCount || 0 }} / {{ plan.planCount || 0 }} 题</span>
               <el-tag :type="statusType(plan.status)" size="small">
                 {{ statusLabel(plan.status) }}
               </el-tag>
-            </div>
-            <div class="day-progress">
-              {{ plan.doneCount || 0 }} / {{ plan.planCount || 0 }} 已完成
             </div>
             <div class="plan-items">
               <div v-for="item in plan.items || []" :key="item.itemId" class="plan-item">
@@ -92,12 +83,10 @@
                   <span class="item-title">{{ item.sortNo || "-" }}. {{ item.qId }}</span>
                   <span class="item-kp">{{ item.kpId }}</span>
                 </div>
-                <el-tag v-if="item.isDone" type="success" size="small">已完成</el-tag>
+                <span v-if="item.isDone" class="item-done">已完成</span>
                 <el-button
                   v-else
-                  type="primary"
                   size="small"
-                  plain
                   title="先作答再打卡"
                   @click="startCheckin(plan, item)"
                 >
@@ -109,7 +98,7 @@
                 description="当天暂无题目"
               />
             </div>
-          </el-card>
+          </section>
         </div>
       </PageState>
     </el-card>
@@ -125,27 +114,14 @@
         :loading="recLoading"
         :error="recError"
         :empty="!recLoading && !recError && recommendations.length === 0"
-        empty-text="完成一次错题诊断并确认后，系统按巩固、变式、进阶推荐练习。"
+        empty-text="确认错题后，在这里查看推荐练习。"
         @retry="loadRecommendations"
       >
         <template #empty-action>
           <el-button type="primary" @click="router.push('/diagnosis')">开始诊断</el-button>
         </template>
 
-        <div class="rec-grid">
-          <el-card v-for="rec in recommendations" :key="`${rec.qId}-${rec.layer}`" class="rec-card" shadow="never">
-            <div class="rec-head">
-              <el-tag size="small">{{ layerLabel(rec.layer) }}</el-tag>
-              <el-tag size="small" type="info">难度 {{ rec.difficulty }}</el-tag>
-              <span class="rec-reason">{{ rec.reason }}</span>
-            </div>
-            <div class="rec-text">{{ rec.questionText }}</div>
-            <div class="rec-foot">
-              <span class="rec-id">{{ rec.qId }}</span>
-              <el-button type="primary" size="small" @click="openPractice(rec)">开始练习</el-button>
-            </div>
-          </el-card>
-        </div>
+        <RecommendationList :items="recommendations" @practice="openPractice" />
       </PageState>
     </el-card>
 
@@ -167,12 +143,13 @@
 import { useLatestQuery } from "../composables/useLatestQuery";
 import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { remaining, weekProgress } from "../utils/studySummary";
-import { addDays, formatDate, layerLabel, mondayOf, pad } from "../utils/format";
+import { addDays, formatDate, mondayOf, pad } from "../utils/format";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import PageState from "../components/PageState.vue";
 import BrandEmpty from "../components/BrandEmpty.vue";
+import RecommendationList from "../components/RecommendationList.vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import { listErrorRecords } from "../api/errorBook";
 import {
@@ -212,14 +189,22 @@ const todayPlan = computed(() => {
   return plans.value.find((item) => item.planDate === today) ?? null;
 });
 const todayRemaining = computed(() => remaining(todayPlan.value));
+const schedule = ref<HTMLElement>();
+
+// 只移动焦点，选题和提交仍需学生主动操作。
+function focusToday() {
+  const row = schedule.value?.querySelector<HTMLElement>('[aria-current="date"]');
+  row?.focus({ preventScroll: true });
+  row?.scrollIntoView({ block: "center" });
+}
 const briefSub = computed(() => {
   if (!isCurrentWeek.value) {
     if (!week.value.total) return "该周尚未生成计划。";
-    return `该周共 ${Math.max(0, week.value.total - week.value.done)} 题未完成；历史进度只读。`;
+    return `该周共 ${Math.max(0, week.value.total - week.value.done)} 题未完成；可查看该周打卡记录。`;
   }
   if (!week.value.total) return "本周尚未生成计划，生成后按天完成打卡。";
   if (!todayPlan.value) return "今天暂无计划；可检查本周安排。";
-  if (todayRemaining.value > 0) return `今天还有 ${todayRemaining.value} 题待完成；完成后逐题打卡。`;
+  if (todayRemaining.value > 0) return `今天还有 ${todayRemaining.value} 题待完成。`;
   return "今天的计划已完成，可以按节奏预习或补弱。";
 });
 const emptyText = computed(() => (isCurrentWeek.value ? "本周尚未生成练习计划。" : "该周尚未生成练习计划。"));
@@ -373,218 +358,51 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.page-head {
-  gap: 12px;
-  margin-bottom: 16px;
+.page-head, .week-actions, .card-head, .day-head, .plan-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   flex-wrap: wrap;
 }
-.sub {
-  color: var(--app-text-secondary);
-}
-.week-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-}
-.week-title {
-  min-width: 180px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-.action-alert {
-  margin-bottom: 12px;
-  border-radius: var(--app-radius-md);
-}
-/* B 层：本周主结论卡（唯一焦点；光感靠渐变与顶部高光，不叠 backdrop-filter） */
-.page .week-brief {
-  margin-bottom: 16px;
-  border-radius: var(--app-radius-inner);
-  border-color: color-mix(in srgb, var(--app-primary) 18%, var(--app-hairline));
-  background:
-    radial-gradient(110% 130% at 100% 0%, color-mix(in srgb, var(--app-primary) 10%, transparent), transparent 58%),
-    linear-gradient(160deg, color-mix(in srgb, var(--app-primary) 5%, var(--app-surface)), var(--app-surface) 64%);
-  box-shadow: var(--app-shadow-md), inset 0 1px 0 var(--app-card-hi);
-}
-.page .week-brief :deep(.el-card__body) {
-  padding: var(--app-space-5) var(--app-space-6);
-}
-.week-brief .brief-main {
-  grid-template-columns: minmax(0, 1fr) 260px;
-}
-.brief-progress {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.brief-progress strong {
-  font-size: var(--app-fs-xl);
-  font-weight: 600;
-  color: var(--app-text);
-  font-variant-numeric: tabular-nums;
-}
-/* C 层：清单与推荐是阅读承载面，近实底 + 发丝边 + 轻阴影 */
-.page .section-card {
-  margin-bottom: 16px;
-  border-radius: var(--app-radius-inner);
-  border-color: var(--app-hairline);
-  box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
-}
-.card-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-.head-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-.head-hint {
-  color: var(--app-text-muted);
+.week-actions { font-size: var(--app-fs-sm); gap: 4px; }
+.week-actions :deep(.el-button), .week-actions :deep(.el-button + .el-button) { margin: 0; }
+.week-actions :deep([aria-current]) { color: var(--app-primary); font-weight: 600; }
+.week-title { font-variant-numeric: tabular-nums; }
+.week-brief, .section-card, .action-alert { margin-bottom: 16px; }
+.brief-progress { min-width: 180px; }
+.brief-progress strong { display: block; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+.card-head { justify-content: space-between; }
+.head-hint, .day-progress, .item-kp, .item-done {
   font-size: var(--app-fs-xs);
+  font-weight: 400;
+  color: var(--app-text-muted);
 }
-.day-grid {
+.day-card {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 12px;
-}
-/* 子卡 16px：与 18px 区块卡同心；近实底避免“卡中卡”叠模糊 */
-.page .day-card {
-  min-width: 0;
-  border-radius: var(--app-radius-lg);
-  border-color: var(--app-hairline);
-  background: color-mix(in srgb, var(--app-surface-muted) 38%, var(--app-surface));
-  box-shadow: var(--app-shadow-xs), inset 0 1px 0 var(--app-card-hi);
-}
-.page .day-card :deep(.el-card__body) {
-  padding: 12px;
-}
-.plan-item :deep(.el-button) {
-  flex: none;
-  padding: 0 8px;
-}
-.day-head {
-  display: flex;
+  grid-template-columns: 154px minmax(0, 1fr);
+  gap: 14px;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  padding: 12px 0;
 }
-.day-head strong {
-  font-variant-numeric: tabular-nums;
-  letter-spacing: -0.01em;
+.day-card + .day-card { border-top: 1px solid var(--app-divider); }
+.day-head strong { flex-basis: 100%; font-size: var(--app-fs-md); }
+.day-card:focus { outline: 2px solid var(--app-primary); outline-offset: 2px; }
+.day-card[aria-current] strong { color: var(--app-primary); }
+.day-card[aria-current] strong::after { content: " · 今天"; font-size: var(--app-fs-xs); }
+.plan-items { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.plan-item { padding: 0 14px; justify-content: space-between; border-left: 1px solid var(--app-divider); }
+.item-main { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; font-size: var(--app-fs-sm); }
+.item-done { color: var(--app-success); }
+@media (max-width: 1140px) {
+  .day-card { grid-template-columns: 1fr; }
+  .day-head strong { flex-basis: auto; }
+  .plan-item:first-child { padding-left: 0; border-left: 0; }
 }
-.day-progress {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-  margin: 6px 0 10px;
-  font-variant-numeric: tabular-nums;
-}
-.plan-items {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.plan-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 0;
-  border-top: 1px solid var(--app-hairline);
-}
-.item-main {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.item-title {
-  font-size: var(--app-fs-sm);
-  color: var(--app-text);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.item-kp {
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-}
-.rec-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 12px;
-}
-.page .rec-card {
-  min-width: 0;
-  border-radius: var(--app-radius-lg);
-  border-color: var(--app-hairline);
-  background: color-mix(in srgb, var(--app-surface-muted) 30%, var(--app-surface));
-  box-shadow: var(--app-shadow-xs), inset 0 1px 0 var(--app-card-hi);
-}
-.rec-text {
-  margin: 12px 0;
-  line-height: 1.65;
-  color: var(--app-text);
-  display: -webkit-box;
-  -webkit-line-clamp: 4;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  white-space: pre-wrap;
-}
-@media (max-width: 1279px) {
-  .day-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
-}
-@media (max-width: 1080px) {
-  .day-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-@media (max-width: 1024px) {
-  .week-brief .brief-main {
-    grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 768px) {
-  /* 周条：横向滚动只发生在这个容器内，页面本身不产生横向溢出 */
-  .week-actions {
-    width: 100%;
-    max-width: 100%;
-    justify-content: flex-start;
-    flex-wrap: nowrap;
-    gap: 2px;
-    padding: 2px;
-    border-radius: var(--app-radius-md);
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    -webkit-overflow-scrolling: touch;
-    scrollbar-width: none;
-  }
-  .week-actions::-webkit-scrollbar {
-    display: none;
-  }
-  .week-actions :deep(.el-button) {
-    flex: none;
-  }
-  .week-title {
-    flex: 0 0 auto;
-    min-width: 156px;
-    padding: 0 4px;
-    font-size: var(--app-fs-xs);
-  }
-  .day-grid {
-    grid-template-columns: 1fr;
-    gap: 12px;
-  }
-  .page .day-card :deep(.el-card__body) {
-    padding: 14px;
-  }
-  .plan-item :deep(.el-button) {
-    min-height: 44px;
-  }
+@media (max-width: 767px) {
+  .plan-items { grid-template-columns: 1fr; gap: 6px; }
+  .plan-item { min-height: 34px; padding: 0; border: 0; }
+  .item-main { display: flex; gap: 12px; align-items: baseline; }
+  .week-title { order: -1; flex: 0 0 100%; }
+  .week-actions { width: 100%; justify-content: space-between; }
 }
 </style>

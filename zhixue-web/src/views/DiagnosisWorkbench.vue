@@ -18,9 +18,9 @@
       @close="errorMsg = ''"
     />
 
-    <div class="workspace-row">
+    <div class="workspace-row" :class="{ entering: !showMatch }">
       <el-card class="upload-card">
-        <div class="card-head">原题</div>
+        <div class="card-head">输入或上传题目</div>
         <el-upload
           class="ocr-upload" :disabled="explaining" :class="{ compact: originalPhoto }"
           drag
@@ -74,7 +74,7 @@
           :rows="5"
           maxlength="3000"
           show-word-limit
-          placeholder="直接输入或粘贴题目，也可以先上传图片。"
+          placeholder="在这里输入或粘贴题干"
           @input="onManualInput"
         />
         <el-button
@@ -88,7 +88,7 @@
         </el-button>
         <div class="actions">
           <el-button
-            type="primary"
+            :type="selectedKpId ? 'default' : 'primary'"
             :loading="matching"
             :disabled="explaining || parsing || needsReview || answerKeyDetected"
             @click="analyze"
@@ -97,7 +97,7 @@
           </el-button>
         </div>
       </el-card>
-      <el-card class="match-card">
+      <el-card v-show="showMatch" class="match-card">
         <div class="card-head">
           <span ref="matchHeading">知识点匹配</span>
           <el-tag v-if="decision" :type="decision.type">{{ decision.label }}</el-tag>
@@ -132,11 +132,9 @@
             />
           </el-select>
         </div>
-        <div v-else-if="!selectedKpId" class="match-empty">
-          <BrandMark :size="88" />
-          <strong>{{ decision ? "未找到匹配的知识点" : needsReview ? "请先核对题干" : "等待匹配知识点" }}</strong>
-          <p>{{ decision ? "补充题目条件后再试一次。" : "确认知识点后，可以查看讲解、教材依据和练习。" }}</p>
-        </div>
+        <p v-else-if="!selectedKpId" class="match-empty" role="status">
+          {{ decision ? "未找到匹配的知识点，请补充题目条件后重试。" : "正在识别题干，请稍候。" }}
+        </p>
         <div v-if="selectedKpId" class="linked-question">
           <div class="label">关联题库题目（可选）</div>
           <el-select
@@ -299,7 +297,6 @@ import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import ReviewStatus from "../components/ReviewStatus.vue";
 import { getErrorRecord } from "../api/errorBook";
 import { getQuestionDetail } from "../api/questions";
-import BrandMark from "../components/BrandMark.vue";
 import {
   DEFAULT_COURSE_ID,
   createErrorRecord,
@@ -378,6 +375,8 @@ const stage = computed(() => {
   if (explaining.value || explainText.value || blocked.value) return 2;
   return matching.value || candidates.value.length || selectedKpId.value ? 1 : 0;
 });
+// 录入阶段只保留题干。识别中仍显示禁用的生成按钮，避免误用前一次结果。
+const showMatch = computed(() => !!(matching.value || candidates.value.length || selectedKpId.value || decision.value || parsing.value));
 const matchHeading = ref<HTMLElement>();
 const explainHeading = ref<HTMLElement>();
 // 小屏上下一步可能完全在屏幕外，进入新步骤时只滚动一次。
@@ -658,7 +657,7 @@ useStudyDataRefresh(() => {
 </script>
 
 <style scoped>
-.diagnosis { --gap: clamp(16px, 1.65vw, 26px); }
+.diagnosis { --gap: 18px; max-width: 1120px; }
 .diagnosis .page-head { align-items: center; margin-bottom: var(--gap); }
 .card-head, .actions, .head-actions, .explain-done, .q-head, .done-actions {
   display: flex;
@@ -666,6 +665,7 @@ useStudyDataRefresh(() => {
   gap: 10px;
 }
 .workspace-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
+.workspace-row.entering { grid-template-columns: minmax(0, 1fr); }
 .diagnosis .el-card :deep(.el-card__body) { padding: var(--gap); }
 .card-head, .actions, .explain-done { justify-content: space-between; flex-wrap: wrap; }
 .card-head span { scroll-margin-top: 34px; }
@@ -697,7 +697,7 @@ useStudyDataRefresh(() => {
 .cause-check p { margin: 6px 0 0; color: var(--app-text-secondary); overflow-wrap: anywhere; }
 .full-select, .ocr-upload :deep(.el-upload), .match-list :deep(.el-radio-group) { width: 100%; }
 .ocr-upload :deep(.el-upload-dragger) {
-  padding: 24px 10px;
+  padding: 16px 10px;
   color: var(--app-primary);
   border: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
   background: color-mix(in srgb, var(--app-primary-soft) 50%, transparent);
@@ -710,7 +710,7 @@ useStudyDataRefresh(() => {
 .ocr-upload.compact :deep(.el-upload-dragger) { padding: 9px; }
 .upload-title { font-weight: 600; font-size: var(--app-fs-md); }
 .upload-icon { display: block; margin: 0 auto 10px; }
-.upload-sub, .linked-hint, .match-empty p, .source-item, .q-id, .done-copy span {
+.upload-sub, .linked-hint, .match-empty, .source-item, .q-id, .done-copy span {
   font-size: var(--app-fs-sm);
   line-height: 1.65;
   color: var(--app-text-muted);
@@ -740,16 +740,7 @@ summary { cursor: pointer; }
 .review-link:hover { color: var(--app-primary-strong); }
 .upload-card :deep(.el-textarea__inner) { padding: 12px 14px 24px; font-size: 14px; line-height: 1.65; }
 .match-card :deep(.el-card__body) { height: 100%; display: flex; flex-direction: column; }
-.match-empty {
-  flex: 1;
-  display: grid;
-  place-items: center;
-  align-content: center;
-  padding: 32px 0 56px;
-  text-align: center;
-}
-.match-empty strong { margin-top: 20px; font-size: var(--app-fs-md); }
-.match-empty .brand-mark { opacity: .8; }
+.match-empty { padding: 18px 0; text-align: center; }
 .match-list :deep(.match-item) {
   width: 100%;
   min-height: 44px;
@@ -789,7 +780,5 @@ summary { cursor: pointer; }
   .cause-check select { min-height: 44px; }
   .actions :deep(.el-button), .match-card :deep(.generate) { width: 100%; height: 44px; }
   .ocr-upload :deep(.el-upload-dragger) { padding: 16px 6px; }
-  .match-empty .brand-mark { width: 58px; height: 58px; }
-  .match-empty strong { margin-top: 12px; }
 }
 </style>
