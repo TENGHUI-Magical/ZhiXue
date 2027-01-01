@@ -15,10 +15,10 @@
           aria-label="按章节筛选知识点"
         >
           <el-option
-            v-for="chapter in chapterOptions"
-            :key="chapter"
-            :label="chapterLabel(chapter)"
-            :value="chapter"
+            v-for="chapter in chapterLayouts"
+            :key="chapter.id"
+            :label="chapter.label"
+            :value="chapter.id"
           />
         </el-select>
         <el-select
@@ -60,7 +60,7 @@
           type="button"
           class="chapter-back"
           aria-label="返回全课程"
-          @click="showAllChapters"
+          @click="chapterFilter = null"
         >
           ← 返回全课程
         </button>
@@ -74,7 +74,7 @@
           ref="svgRef"
           class="graph-svg"
           :class="{ dragging }"
-          viewBox="0 0 1200 620"
+          :viewBox="`0 0 ${GRAPH_WIDTH} ${GRAPH_HEIGHT}`"
           role="group"
           aria-label="知识点先修关系图；默认按章节聚合，点击章名展开，点击知识点查看详情"
           @wheel="onWheel"
@@ -283,6 +283,8 @@
 </template>
 
 <script setup lang="ts">
+import { GRAPH_HEIGHT, GRAPH_WIDTH, graphLines, graphPoints, layoutChapters, neighbors } from "../utils/graphLayout";
+import { useGraphViewport } from "../composables/useGraphViewport";
 import { chapterIndex } from "../utils/studySummary";
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -314,7 +316,7 @@ const error = ref("");
 const nodes = ref<GraphNode[]>([]);
 const edges = ref<GraphEdge[]>([]);
 const weakEvidence = ref<WeakestKp[]>([]);
-const weakIds = computed(() => new Set(weakEvidence.value.map(item => item.kpId).filter(Boolean)));
+const weakIds = computed(() => new Set(weakEvidence.value.map(item => item.kpId).filter((id): id is string => !!id)));
 const nodeNames = computed(() => new Map(nodes.value.map(node => [node.id, node.name])));
 const drawerVisible = ref(false);
 const detailLoading = ref(false);
@@ -326,43 +328,15 @@ const practiceQId = ref("");
 const practiceKpId = ref("");
 const practiceRecommendationId = ref<number | null>(null);
 const chapterFilter = ref<number | null>(null);
-const svgRef = ref<SVGSVGElement | null>(null);
-const scale = ref(1);
-const tx = ref(0);
-const ty = ref(0);
 const activeId = ref("");
 const review = computed(() => prerequisitePath(activeId.value, nodes.value, edges.value, weakEvidence.value));
-const dragging = ref(false);
-
 const chapters = ref<Chapter[]>([]);
 
 /** chapterId 是 course_chapter 主键，展示章号必须用教材章号 chapterNo（契约 chapters 接口）。 */
 const chapterMeta = computed(() => chapterIndex(chapters.value));
 
-const chapterOptions = computed(() =>
-  Array.from(
-    new Set(
-      nodes.value
-        .map((node) => node.chapterId)
-        .filter((id): id is number => typeof id === "number")
-    )
-  ).sort((a, b) => {
-    const noA = chapterMeta.value.get(a)?.chapterNo;
-    const noB = chapterMeta.value.get(b)?.chapterNo;
-    return (noA ?? a) - (noB ?? b);
-  })
-);
-
-const chapterLabel = (chapterId: number) => {
-  const meta = chapterMeta.value.get(chapterId);
-  if (meta?.chapterNo == null) return `第 ${chapterId} 章`;
-  return meta.title ? `第 ${meta.chapterNo} 章 · ${meta.title}` : `第 ${meta.chapterNo} 章`;
-};
-
-const chapterNoLabel = (chapterId: number) => {
-  const meta = chapterMeta.value.get(chapterId);
-  return meta?.chapterNo != null ? `第 ${meta.chapterNo} 章` : `第 ${chapterId} 章`;
-};
+const chapterLayouts = computed(() => layoutChapters(nodes.value, chapterMeta.value));
+const chapterNoLabel = (id: number) => `第 ${chapterMeta.value.get(id)?.chapterNo ?? id} 章`;
 
 const visibleNodes = computed(() =>
   chapterFilter.value == null
@@ -370,261 +344,15 @@ const visibleNodes = computed(() =>
     : nodes.value.filter((node) => node.chapterId === chapterFilter.value)
 );
 
-const GRAPH_WIDTH = 1200;
-const GRAPH_HEIGHT = 620;
-const truncate = (text: string, max: number) =>
-  text.length > max ? `${text.slice(0, max)}…` : text;
-const compactCode = (id: string) => {
-  const match = /^KP(\d{2})(\d{2})$/i.exec(id);
-  return match ? `${Number(match[1])}·${match[2]}` : id;
-};
-const sortNodes = (items: GraphNode[]) => [...items]
-  .filter((node) => !!node.id)
-  .sort((a, b) => (a.id ?? "").localeCompare(b.id ?? ""));
-
-const chapterGroups = computed(() =>
-  chapterOptions.value.map((id) => ({
-    id,
-    label: chapterLabel(id),
-    nodes: sortNodes(nodes.value.filter((node) => node.chapterId === id))
-  }))
-);
-
-/** 默认每章一个固定网格卡片，标签按格子排布，从布局上避免 81 点互相遮挡。 */
-const chapterLayouts = computed(() => {
-  const groups = chapterGroups.value;
-  const columns = groups.length <= 3 ? Math.max(groups.length, 1) : 4;
-  const rows = Math.max(Math.ceil(groups.length / columns), 1);
-  const margin = 24;
-  const gap = 16;
-  const width = (GRAPH_WIDTH - margin * 2 - gap * (columns - 1)) / columns;
-  const height = (GRAPH_HEIGHT - margin * 2 - gap * (rows - 1)) / rows;
-  return groups.map((group, index) => ({
-    ...group,
-    shortLabel: truncate(group.label, Math.max(8, Math.floor((width - 36) / 16))),
-    x: margin + (index % columns) * (width + gap),
-    y: margin + Math.floor(index / columns) * (height + gap),
-    width,
-    height
-  }));
-});
-
-const nodePoints = computed(() => {
-  if (chapterFilter.value == null) {
-    return chapterLayouts.value.flatMap((chapter) =>
-      chapter.nodes.slice(0, 3).map((node, index) => {
-        const id = node.id as string;
-        const x = chapter.x + 36;
-        const y = chapter.y + 100 + index * 64;
-        return {
-          id,
-          name: node.name ?? id,
-          codeText: compactCode(id),
-          labelText: truncate(node.name ?? id, Math.max(8, Math.floor((chapter.width - 86) / 14))),
-          x,
-          y,
-          labelX: x + 28,
-          labelY: y + 5,
-          r: 17,
-          hitWidth: chapter.width - 54,
-          weak: weakIds.value.has(id)
-        };
-      })
-    );
-  }
-
-  const visible = sortNodes(visibleNodes.value);
-  const count = visible.length;
-  if (!count) return [];
-  const columns = count <= 6 ? 2 : 3;
-  const rows = Math.ceil(count / columns);
-  const marginX = 32;
-  const marginY = 32;
-  const gapX = 24;
-  const gapY = 18;
-  const cellWidth = (GRAPH_WIDTH - marginX * 2 - gapX * (columns - 1)) / columns;
-  const cellHeight = (GRAPH_HEIGHT - marginY * 2 - gapY * (rows - 1)) / rows;
-  return visible.map((node, index) => {
-    const id = node.id as string;
-    const x = marginX + (index % columns) * (cellWidth + gapX) + 34;
-    const y = marginY + Math.floor(index / columns) * (cellHeight + gapY) + Math.min(cellHeight / 2, 46);
-    return {
-      id,
-      name: node.name ?? id,
-      codeText: compactCode(id),
-      labelText: truncate(node.name ?? id, Math.max(8, Math.floor((cellWidth - 90) / 14))),
-      x,
-      y,
-      labelX: x + 28,
-      labelY: y + 5,
-      r: 18,
-      hitWidth: cellWidth - 54,
-      weak: weakIds.value.has(id)
-    };
-  });
-});
-
-const byId = computed(() => new Map(nodePoints.value.map((node) => [node.id, node])));
-
-const edgeLines = computed(() =>
-  edges.value
-    .map((edge, index) => {
-      const source = edge.source ? byId.value.get(edge.source) : undefined;
-      const target = edge.target ? byId.value.get(edge.target) : undefined;
-      if (!source || !target) return null;
-      return {
-        id: `edge-${index}`,
-        sourceId: edge.source ?? "",
-        targetId: edge.target ?? "",
-        x1: source.x,
-        y1: source.y,
-        x2: target.x,
-        y2: target.y
-      };
-    })
-    .filter((edge): edge is NonNullable<typeof edge> => !!edge)
-);
-
-const MIN_SCALE = 0.6;
-const MAX_SCALE = 2.5;
-const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-const viewportTransform = computed(
-  () => `translate(${tx.value} ${ty.value}) scale(${scale.value})`
-);
-
-/** 屏幕坐标 → SVG viewBox 坐标；getScreenCTM 自动处理 viewBox、letterbox 与容器缩放 */
-const clientToViewBox = (clientX: number, clientY: number) => {
-  const svg = svgRef.value;
-  if (!svg) return null;
-  const ctm = svg.getScreenCTM();
-  if (ctm && ctm.a && ctm.d) {
-    const point = new DOMPoint(clientX, clientY).matrixTransform(ctm.inverse());
-    return { x: point.x, y: point.y };
-  }
-  const rect = svg.getBoundingClientRect();
-  if (!rect.width || !rect.height) return null;
-  return {
-    x: ((clientX - rect.left) / rect.width) * GRAPH_WIDTH,
-    y: ((clientY - rect.top) / rect.height) * GRAPH_HEIGHT
-  };
-};
-
-/** 把 scale 设到 next，并让 viewBox 坐标 (cx,cy) 保持不动 */
-const applyScale = (next: number, cx = GRAPH_WIDTH / 2, cy = GRAPH_HEIGHT / 2) => {
-  const target = clamp(next, MIN_SCALE, MAX_SCALE);
-  if (target === scale.value) return false;
-  const ratio = target / scale.value;
-  tx.value = cx - (cx - tx.value) * ratio;
-  ty.value = cy - (cy - ty.value) * ratio;
-  scale.value = target;
-  return true;
-};
-const zoomAt = (factor: number, cx = 400, cy = 300) => applyScale(scale.value * factor, cx, cy);
-const zoomBy = (factor: number) => zoomAt(factor);
-const resetView = () => {
-  scale.value = 1;
-  tx.value = 0;
-  ty.value = 0;
-};
-
-const onWheel = (event: WheelEvent) => {
-  const anchor = clientToViewBox(event.clientX, event.clientY);
-  if (!anchor) return;
-  const factor = event.deltaY < 0 ? 1.15 : 0.87;
-  const next = clamp(scale.value * factor, MIN_SCALE, MAX_SCALE);
-  // 已到缩放边界时把滚轮还给页面，避免整页卡在图谱上
-  if (next === scale.value) return;
-  event.preventDefault();
-  applyScale(next, anchor.x, anchor.y);
-};
-
-type PointerPoint = { x: number; y: number };
-const pointers = new Map<number, PointerPoint>();
-let panStart = { x: 0, y: 0, tx: 0, ty: 0 };
-let activePointerId: number | null = null;
-let pinchStart: { distance: number; scale: number } | null = null;
-const pointDistance = (a: PointerPoint, b: PointerPoint) => Math.hypot(a.x - b.x, a.y - b.y);
-
-const onPointerDown = (event: PointerEvent) => {
-  const target = event.target as Element | null;
-  // 鼠标/触控笔首指落在节点上视为点击；触摸必须始终记录，才能识别落在节点上的双指缩放
-  if (pointers.size === 0 && event.pointerType !== "touch" && target?.closest(".graph-node, .chapter-node")) return;
-  if (event.button !== 0) return;
-  if (pointers.size >= 2) return; // 最多两指；第三指忽略
-  const anchor = clientToViewBox(event.clientX, event.clientY);
-  if (!anchor) return;
-  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-  (event.currentTarget as SVGSVGElement).setPointerCapture?.(event.pointerId);
-  if (pointers.size === 1) {
-    activePointerId = event.pointerId;
-    dragging.value = true;
-    panStart = { x: anchor.x, y: anchor.y, tx: tx.value, ty: ty.value };
-    return;
-  }
-  // 第二指按下：停止单指拖拽，进入双指缩放；双指不重置 panStart
-  const [first, second] = [...pointers.values()];
-  pinchStart = { distance: Math.max(pointDistance(first, second), 1), scale: scale.value };
-  dragging.value = false;
-  activePointerId = null;
-};
-
-const onPointerMove = (event: PointerEvent) => {
-  if (!pointers.has(event.pointerId)) return;
-  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-  if (pinchStart && pointers.size === 2) {
-    const [first, second] = [...pointers.values()];
-    const anchor = clientToViewBox((first.x + second.x) / 2, (first.y + second.y) / 2);
-    if (!anchor) return;
-    // 每次从“按下时的 scale”算目标，避免多次 pointermove 累积误差
-    applyScale(pinchStart.scale * (pointDistance(first, second) / pinchStart.distance),
-      anchor.x, anchor.y);
-    return;
-  }
-  if (!dragging.value || event.pointerId !== activePointerId) return;
-  const current = clientToViewBox(event.clientX, event.clientY);
-  if (!current) return;
-  tx.value = panStart.tx + (current.x - panStart.x);
-  ty.value = panStart.ty + (current.y - panStart.y);
-};
-
-const onPointerUp = (event: PointerEvent) => {
-  if (!pointers.has(event.pointerId)) return;
-  pointers.delete(event.pointerId);
-  (event.currentTarget as SVGSVGElement).releasePointerCapture?.(event.pointerId);
-  if (pinchStart && pointers.size === 1) {
-    // 双指变单指：剩下那根手指继续平移，避免松手后跳回
-    const [remainingId, remaining] = [...pointers.entries()][0];
-    const anchor = clientToViewBox(remaining.x, remaining.y);
-    pinchStart = null;
-    if (anchor) {
-      activePointerId = remainingId;
-      dragging.value = true;
-      panStart = { x: anchor.x, y: anchor.y, tx: tx.value, ty: ty.value };
-    } else {
-      activePointerId = null;
-      dragging.value = false;
-    }
-    return;
-  }
-  if (pointers.size === 0) {
-    pinchStart = null;
-    activePointerId = null;
-    dragging.value = false;
-  }
-};
-
+const nodePoints = computed(() => graphPoints(chapterLayouts.value, chapterFilter.value, weakIds.value));
+const edgeLines = computed(() => graphLines(edges.value, nodePoints.value));
+const adjacentIds = computed(() => neighbors(edges.value, activeId.value));
 const isEdgeActive = (edge: { sourceId: string; targetId: string }) =>
   !!activeId.value && (edge.sourceId === activeId.value || edge.targetId === activeId.value);
 
-const adjacentIds = computed(() => {
-  const result = new Set<string>();
-  if (!activeId.value) return result;
-  for (const edge of edges.value) {
-    if (edge.source === activeId.value && edge.target) result.add(edge.target);
-    if (edge.target === activeId.value && edge.source) result.add(edge.source);
-  }
-  return result;
-});
+const {
+  svgRef, dragging, viewportTransform, zoomBy, resetView, onWheel, onPointerDown, onPointerMove, onPointerUp
+} = useGraphViewport(GRAPH_WIDTH, GRAPH_HEIGHT);
 
 /** 种子误区可能含字面 \n（如 KP0501），归一化为真实换行后再渲染（见 utils/text） */
 const misconceptionText = computed(() => normalizeLineBreaks(detail.value?.misconception));
@@ -632,10 +360,6 @@ const misconceptionText = computed(() => normalizeLineBreaks(detail.value?.misco
 const expandChapter = (chapterId: number) => {
   chapterFilter.value = chapterId;
 };
-const showAllChapters = () => {
-  chapterFilter.value = null;
-};
-
 watch(chapterFilter, () => {
   activeId.value = "";
   drawerVisible.value = false;
@@ -773,16 +497,22 @@ onMounted(load);
 .el-card.graph-card {
   position: relative;
   overflow: hidden;
+}
+.el-card.graph-card,
+.el-card.list-card {
   border: 1px solid var(--app-hairline);
   border-radius: var(--app-radius-2xl);
   background: color-mix(in srgb, var(--app-surface) 97%, transparent);
   box-shadow: var(--app-shadow-sm);
 }
-.graph-controls {
+.graph-controls,
+.chapter-back {
   position: absolute;
   top: 14px;
-  right: 14px;
   z-index: 2;
+}
+.graph-controls {
+  right: 14px;
   display: flex;
   gap: 6px;
 }
@@ -821,10 +551,7 @@ onMounted(load);
   outline-offset: 2px;
 }
 .chapter-back {
-  position: absolute;
-  top: 14px;
   left: 14px;
-  z-index: 2;
 }
 .graph-svg {
   display: block;
@@ -852,6 +579,7 @@ onMounted(load);
   stroke-width: 1;
   pointer-events: none;
 }
+.graph-node,
 .chapter-node {
   cursor: pointer;
   outline: none;
@@ -888,8 +616,6 @@ onMounted(load);
   opacity: 0.18;
 }
 .graph-node {
-  cursor: pointer;
-  outline: none;
   transition: opacity 0.15s ease;
 }
 .graph-node.dim {
@@ -961,10 +687,6 @@ onMounted(load);
 }
 .el-card.list-card {
   margin-top: 16px;
-  border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-2xl);
-  background: color-mix(in srgb, var(--app-surface) 97%, transparent);
-  box-shadow: var(--app-shadow-sm);
 }
 .node-list {
   display: flex;
