@@ -7,6 +7,7 @@ export {}
 /* prettier-ignore */
 declare module 'vue' {
   export interface GlobalComponents {
+    AccountMenu: typeof import('./../components/AccountMenu.vue')['default']
     BrandEmpty: typeof import('./../components/BrandEmpty.vue')['default']
     BrandMark: typeof import('./../components/BrandMark.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']

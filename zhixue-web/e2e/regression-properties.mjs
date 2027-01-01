@@ -342,6 +342,19 @@ export async function layoutProperties({ page, open, check, theme }) {
         check('菜单焦点归还 ' + theme + '/' + key, focus === (key === 'ArrowDown' ? 0 : 1)
           && await trigger.evaluate(el => document.activeElement === el && el.getAttribute('aria-expanded') === 'false'))
       }
+      await trigger.click()
+      const sequence = []
+      for (const key of ['End', 'ArrowDown', 'ArrowUp', 'Home']) {
+        await page.keyboard.press(key)
+        sequence.push(await page.locator('.user-menu-item').evaluateAll(items => items.indexOf(document.activeElement)))
+      }
+      check('菜单首尾和方向键循环 ' + theme, sequence.join() === '1,0,1,0', sequence.join())
+      await page.keyboard.press('Tab')
+      await page.locator('.user-menu').waitFor({ state: 'hidden' })
+      check('Tab 关闭菜单 ' + theme, await trigger.getAttribute('aria-expanded') === 'false')
+      await trigger.click()
+      await page.locator('.header-title').click()
+      check('点击菜单外关闭 ' + theme, await trigger.getAttribute('aria-expanded') === 'false')
     }
     for (const width of [375, 768, 1023, 1024, 1280, 390]) {
       await page.setViewportSize({ width, height: 844 })
