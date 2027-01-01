@@ -86,7 +86,6 @@
       v-model="practiceVisible"
       :q-id="practice.qId"
       :kp-id="selectedKpId"
-      @completed="practiceVisible = false"
     />
   </div>
 </template>

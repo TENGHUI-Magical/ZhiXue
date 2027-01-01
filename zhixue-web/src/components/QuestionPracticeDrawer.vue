@@ -370,13 +370,7 @@ const onClosed = () => {
   if (!visible.value) {
     const completed = completedResult.value;
     completedResult.value = null;
-    if (completed) {
-      emit("completed", {
-        isCorrect: completed.isCorrect,
-        practiceId: completed.practiceId,
-        verified: completed.verified
-      });
-    }
+    if (completed) emit("completed", completed);
     reset();
   }
 };

@@ -149,11 +149,7 @@
       </PageState>
     </el-card>
 
-    <QuestionPracticeDrawer
-      v-model="practiceVisible"
-      v-bind="practice"
-      @completed="practiceVisible = false"
-    />
+    <QuestionPracticeDrawer v-model="practiceVisible" v-bind="practice" />
 
     <QuestionPracticeDrawer
       v-model="planDrawerVisible"

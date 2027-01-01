@@ -205,11 +205,7 @@
       </template>
     </template>
 
-    <QuestionPracticeDrawer
-      v-model="practiceVisible"
-      v-bind="practice"
-      @completed="practiceVisible = false"
-    />
+    <QuestionPracticeDrawer v-model="practiceVisible" v-bind="practice" />
   </div>
 </template>
 

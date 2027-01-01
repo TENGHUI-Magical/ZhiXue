@@ -273,11 +273,7 @@
       </template>
     </el-drawer>
 
-    <QuestionPracticeDrawer
-      v-model="practiceVisible"
-      v-bind="practice"
-      @completed="practiceVisible = false"
-    />
+    <QuestionPracticeDrawer v-model="practiceVisible" v-bind="practice" />
   </div>
 </template>
 

@@ -517,9 +517,6 @@ a {
     display: inline-flex;
     align-items: center;
   }
-  .el-menu-item {
-    min-height: 44px;
-  }
   .metric-link {
     min-height: 44px;
     display: inline-flex;

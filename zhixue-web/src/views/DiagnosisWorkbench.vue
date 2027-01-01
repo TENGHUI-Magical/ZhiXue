@@ -280,7 +280,6 @@
       :q-id="practice.qId"
       :kp-id="selectedKpId"
       :recommendation-id="practice.recommendationId"
-      @completed="practiceVisible = false"
     />
   </div>
 </template>

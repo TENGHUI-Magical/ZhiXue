@@ -23,24 +23,23 @@
       </section>
       <el-card class="login-card">
         <h2>登录课程账号</h2>
-        <el-form label-position="top" @submit.prevent="submit">
-          <el-form-item label="学号或工号">
-            <el-input v-model="username" autocomplete="username" placeholder="请输入学号或工号" />
-          </el-form-item>
-          <el-form-item label="密码">
-            <el-input
-              v-model="password"
-              type="password"
-              show-password
-              autocomplete="current-password"
-              placeholder="请输入密码"
-              @keyup.enter="submit"
-            />
-          </el-form-item>
+        <form @submit.prevent="submit">
+          <label for="account">学号或工号</label>
+          <el-input id="account" v-model="username" autocomplete="username" placeholder="请输入学号或工号" />
+          <label for="password">密码</label>
+          <el-input
+            id="password"
+            v-model="password"
+            type="password"
+            show-password
+            autocomplete="current-password"
+            placeholder="请输入密码"
+            @keyup.enter="submit"
+          />
           <el-button type="primary" class="login-btn" :loading="loading" @click="submit">
             登录
           </el-button>
-        </el-form>
+        </form>
         <p class="login-notice">账号由课程教师分配。登录遇到问题请联系教师。</p>
       </el-card>
     </div>
@@ -97,24 +96,14 @@ const submit = async () => {
       { silent: true }
     );
     saveSession(data.token, null);
-    try {
-      // 登录响应按 openapi 只含 userId/username/role；昵称从 me 补齐
-      const me = await api.get<MeUser>("/api/auth/me", undefined, { silent: true });
-      saveUser({
-        userId: me.userId ?? data.userId,
-        username: me.username ?? data.username ?? account,
-        realName: me.realName ?? data.username ?? account,
-        role: me.role ?? data.role ?? ""
-      });
-    } catch {
-      // /me 失败不阻断登录，用登录返回字段兜底
-      saveUser({
-        userId: data.userId,
-        username: data.username ?? account,
-        realName: data.username ?? account,
-        role: data.role ?? ""
-      });
-    }
+    // /me 仅补全昵称等资料，失败时仍使用登录响应进入对应首页。
+    const me = await api.get<MeUser>("/api/auth/me", undefined, { silent: true }).catch(() => null);
+    saveUser({
+      userId: me?.userId ?? data.userId,
+      username: me?.username ?? data.username ?? account,
+      realName: me?.realName ?? data.username ?? account,
+      role: me?.role ?? data.role ?? ""
+    });
     await router.replace(resolveRedirect(data.role));
   } catch (e) {
     ElMessage.error((e as Error).message || "登录失败");
@@ -168,6 +157,16 @@ h1 {
 }
 .login-page .login-card :deep(.el-card__body) { padding: clamp(24px, 3vw, 40px); }
 h2 { font-size: var(--app-fs-xl); margin: 0 0 26px; }
+form label {
+  display: block;
+  width: fit-content;
+  margin-bottom: 8px;
+  color: var(--app-text-secondary);
+  font-size: var(--app-fs-xs);
+  font-weight: 600;
+  line-height: 22px;
+}
+form .el-input { display: flex; margin-bottom: 18px; }
 .login-card :deep(.el-input__wrapper) { min-height: 44px; border-radius: var(--app-radius-md); }
 .login-page .login-card .login-btn { width: 100%; height: 44px; margin-top: 8px; font-size: var(--app-fs-md); }
 .login-notice, .login-foot {

@@ -16,22 +16,6 @@ html[data-theme] .aside {
   border-right: 1px solid var(--app-hairline);
   overflow-y: auto;
 }
-html[data-theme] .menu .el-menu-item {
-  height: 44px;
-  margin: 4px 0;
-  border-radius: var(--app-radius-md);
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-md);
-}
-html[data-theme] .menu .el-menu-item:hover {
-  color: var(--app-text);
-  background: var(--app-surface-muted);
-}
-html[data-theme] .menu .el-menu-item.is-active {
-  color: var(--app-primary);
-  font-weight: 600;
-  background: var(--app-primary-soft);
-}
 html[data-theme] .content { position: relative; min-width: 0; overflow: hidden; }
 html[data-theme] .header {
   height: 60px;
@@ -282,13 +266,6 @@ html[data-theme="glass-dark"] .el-select__wrapper.is-focused {
   box-shadow: 0 0 0 1px var(--app-primary) inset,
     0 0 0 3.5px color-mix(in srgb, var(--app-primary) 14%, transparent);
 }
-html[data-theme="glass"] .el-form-item__label,
-html[data-theme="glass-dark"] .el-form-item__label {
-  font-size: var(--app-fs-xs);
-  font-weight: 600;
-  color: var(--app-text-secondary);
-}
-
 /* 表格：发丝边 + 轻 hover */
 html[data-theme="glass"] .el-table,
 html[data-theme="glass-dark"] .el-table {

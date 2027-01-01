@@ -29,18 +29,21 @@
           </button>
         </div>
         <div class="menu-caption">{{ userRole === "TEACHER" ? "教学" : "学习" }}</div>
-        <el-menu :default-active="$route.path" router class="menu">
-          <el-menu-item
+        <nav class="menu" aria-label="课程页面">
+          <button
             v-for="item in menus"
             :key="item.path"
-            :index="item.path"
+            type="button"
+            class="menu-item"
+            :aria-current="$route.path === item.path ? 'page' : undefined"
+            @click="goPath(item.path)"
             :title="railCollapsed ? item.label : undefined"
             :aria-label="railCollapsed ? item.label : undefined"
           >
             <component :is="item.icon" class="menu-icon" :size="18" aria-hidden="true" />
             <span class="menu-label">{{ item.label }}</span>
-          </el-menu-item>
-        </el-menu>
+          </button>
+        </nav>
       </el-aside>
 
       <el-container class="content" direction="vertical">
@@ -385,8 +388,6 @@ onBeforeUnmount(() => {
   letter-spacing: 0.14em;
 }
 .menu {
-  border-right: none;
-  background: transparent;
   padding: 0 4px;
 }
 .menu-icon {
@@ -411,25 +412,31 @@ onBeforeUnmount(() => {
 .aside.is-collapsed .menu-label {
   display: none;
 }
-.aside.is-collapsed :deep(.el-menu-item) {
-  justify-content: center;
-  padding: 0 !important;
-}
-:deep(.el-menu-item) {
-  /* 尺寸归 glass.css 单一来源；此处只保留非尺寸的属性，避免“看似生效”的静默失效 */
-  border-radius: var(--app-radius-sm);
+.menu-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 44px;
+  padding: 0 20px;
+  margin: 4px 0;
+  border: 0;
+  border-radius: var(--app-radius-md);
   color: var(--app-text-secondary);
+  background: transparent;
+  font-family: inherit;
+  font-size: var(--app-fs-md);
   font-weight: 500;
+  cursor: pointer;
   transition: background-color var(--app-dur-fast) var(--app-ease-standard),
     color var(--app-dur-fast) var(--app-ease-standard);
 }
-:deep(.el-menu-item:hover) {
-  background: var(--app-surface-muted);
-  color: var(--app-text);
+.aside.is-collapsed .menu-item { justify-content: center; padding: 0; }
+.menu-item:hover { color: var(--app-text); background: var(--app-surface-muted); }
+.menu-item[aria-current] {
+  color: var(--app-primary);
+  font-weight: 600;
+  background: var(--app-primary-soft);
 }
-/* 激活态（当前路由）只在 glass.css 声明一次：
-   同为 scoped 时 :deep 优先级低于 html[data-theme] 前缀规则，
-   在此重复声明会形成“看似生效、实际被覆盖”的第二来源。 */
 .header {
   display: flex;
   align-items: center;

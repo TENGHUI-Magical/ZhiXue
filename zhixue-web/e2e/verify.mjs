@@ -2049,8 +2049,8 @@ try {
   const loginPage = await loginCtx.newPage()
   await loginPage.goto(BASE + '/login?redirect=%2Ferror-book', { waitUntil: 'domcontentloaded' })
   await loginPage.waitForSelector('.login-card input', { timeout: 15000 })
-  await loginPage.locator('.login-card input').nth(0).fill('2023034743010')
-  await loginPage.locator('.login-card input').nth(1).fill('123456')
+  await loginPage.getByLabel('学号或工号', { exact: true }).fill('2023034743010')
+  await loginPage.getByLabel('密码', { exact: true }).fill('123456')
   await loginPage.getByRole('button', { name: '登录' }).click()
   await loginPage.waitForURL((url) => new URL(url).pathname === '/error-book', { timeout: 15000 }).catch(() => {})
   const tokenStored = await loginPage.evaluate(() => localStorage.getItem('satoken'))
@@ -2059,6 +2059,13 @@ try {
     new URL(loginPage.url()).pathname === '/error-book' && tokenStored === 'mock-login',
     `${loginPage.url()} token=${tokenStored}`
   )
+  const menu = loginPage.getByRole('navigation', { name: '课程页面' })
+  const planButton = menu.getByRole('button', { name: '周计划与打卡' })
+  await planButton.press('Enter')
+  await loginPage.waitForURL('**/plan')
+  await loginPage.getByRole('button', { name: '收起侧栏' }).click()
+  check('键盘导航和收起后的当前页标识', await planButton.getAttribute('aria-current') === 'page' &&
+    await menu.locator('[aria-current="page"]').count() === 1)
   await loginCtx.close()
 
   // 登录页 40100 是“用户名或密码错误”，只能出现一次表单侧提示；不能再叠加“登录已过期”式全局提示
@@ -2199,7 +2206,8 @@ try {
 
   await open(tpage, '/teacher/reviews')
   await checkNext('评阅：队列已渲染', async () => (await tpage.locator('.el-table__row').count()) >= 2)
-  await tpage.getByRole('button', { name: '评阅' }).nth(1).click()
+  // 按缺失证据的记录定位，导航和批量操作不参与行内按钮的选择。
+  await tpage.locator('.el-table__row').filter({ hasText: '李*' }).getByRole('button', { name: '评阅', exact: true }).click()
   await checkNext('评阅：无证据提示', async () => (await tpage.getByText('证据不完整').count()) >= 1)
   check('评阅：无证据禁用通过', await tpage.locator('.el-radio-button').first().evaluate(el => el.className.includes('is-disabled')))
   check('评阅：默认退回', await tpage.locator('.el-radio-button').nth(1).evaluate(el => el.className.includes('is-active')))
