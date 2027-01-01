@@ -155,8 +155,8 @@ public class PortraitService {
 
         Map<String, Integer> errorDist = new HashMap<>();
         for (ErrorTypeAgg agg : practiceRecordMapper.aggregateErrorType(qIds, null, aggregateSince)) {
-            if (!isBlank(agg.getErrorType()) && agg.getCnt() != null) {
-                errorDist.merge(agg.getErrorType(), agg.getCnt(), Integer::sum);
+            if (!isBlank(agg.errorType()) && agg.cnt() != null) {
+                errorDist.merge(agg.errorType(), agg.cnt(), Integer::sum);
             }
         }
         for (Map.Entry<String, Integer> entry : courseMastery.uploadedErrorDist().entrySet()) {
@@ -216,8 +216,8 @@ public class PortraitService {
         Map<String, Integer> errorDist = new HashMap<>();
         for (ErrorTypeAgg agg : practiceRecordMapper.aggregateErrorType(null, userId,
                 aggregateSince)) {
-            if (!isBlank(agg.getErrorType()) && agg.getCnt() != null) {
-                errorDist.put(agg.getErrorType(), agg.getCnt());
+            if (!isBlank(agg.errorType()) && agg.cnt() != null) {
+                errorDist.put(agg.errorType(), agg.cnt());
             }
         }
         // 唯一聚合入口：practice_record + CONFIRMED 上传错题、同日同题去重

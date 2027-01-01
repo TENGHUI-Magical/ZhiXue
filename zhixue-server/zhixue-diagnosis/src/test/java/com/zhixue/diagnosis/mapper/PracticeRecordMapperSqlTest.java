@@ -37,6 +37,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PracticeRecordMapperSqlTest {
 
     @Test
+    void projectionColumnsMatchRecordConstructorOrder() {
+        var config = new MybatisConfiguration();
+        config.addMapper(PracticeRecordMapper.class);
+        for (String id : List.of("selectQuestionSignals", "selectDistinctQidsByUsers", "aggregateErrorType")) {
+            var statement = config.getMappedStatement(PracticeRecordMapper.class.getName() + "." + id);
+            var sql = statement.getBoundSql(params("userIds", List.of(1L), "userId", 1L, "since", null,
+                    "qIds", List.of("Q"))).getSql();
+            Class<?> row = statement.getResultMaps().getFirst().getType();
+            assertTrue(row.isRecord(), id);
+            // 只检查外层 SELECT。构造参数同为时间类型时，互换列不会触发数据库类型错误。
+            String projection = sql.substring(0, sql.indexOf("FROM"));
+            var columns = Pattern.compile("\\bAS\\s+(\\w+)", Pattern.CASE_INSENSITIVE)
+                    .matcher(projection).results().map(match -> match.group(1)).toList();
+            var fields = java.util.Arrays.stream(row.getRecordComponents()).map(c -> c.getName()).toList();
+            org.junit.jupiter.api.Assertions.assertEquals(fields, columns, id);
+        }
+    }
+
+    @Test
     void propertyNonScriptQueriesBindBothOwnersAndKeepValidComparisonOperators() {
         var config = new MybatisConfiguration();
         config.addMapper(PracticeRecordMapper.class);

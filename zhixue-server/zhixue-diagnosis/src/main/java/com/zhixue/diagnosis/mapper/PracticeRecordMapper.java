@@ -19,6 +19,30 @@ import java.util.List;
  */
 public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
 
+    /** 学生总量与知识点聚合须使用同一课程、人员和时间范围。所有值均由 MyBatis 绑定。 */
+    String GROUP_SCOPE = """
+              <if test="qIds != null and qIds.size() > 0">
+                AND q_id IN
+                <foreach collection="qIds" item="q" open="(" separator="," close=")">#{q}</foreach>
+              </if>
+              <if test="userIds != null and userIds.size() > 0">
+                AND user_id IN
+                <foreach collection="userIds" item="u" open="(" separator="," close=")">#{u}</foreach>
+              </if>
+              <if test="since != null">AND created_at &gt;= #{since}</if>
+            """;
+
+    /** 掌握度和错因分布共用每日代表作答。答对取最早一次，全部答错取最后一次。 */
+    String DAILY_ATTEMPT = """
+                     ROW_NUMBER() OVER (
+                       PARTITION BY user_id, q_id, DATE(created_at)
+                       ORDER BY is_correct DESC,
+                                CASE WHEN is_correct = 1 THEN created_at END ASC,
+                                created_at DESC,
+                                practice_id DESC
+                     ) AS rn
+            """;
+
     /**
      * 按课程过滤的近期已练题目（05 §3.3 冷却：7 天 / 3 天）。
      * practice_record 不冗余 course_id，用 question_bank 关联过滤，SQL 全参数绑定。
@@ -75,15 +99,7 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
                    MAX(created_at) AS lastActiveAt
             FROM practice_record
             WHERE 1 = 1
-              <if test="qIds != null and qIds.size() > 0">
-                AND q_id IN
-                <foreach collection="qIds" item="q" open="(" separator="," close=")">#{q}</foreach>
-              </if>
-              <if test="userIds != null and userIds.size() > 0">
-                AND user_id IN
-                <foreach collection="userIds" item="u" open="(" separator="," close=")">#{u}</foreach>
-              </if>
-              <if test="since != null">AND created_at &gt;= #{since}</if>
+            """ + GROUP_SCOPE + """
             GROUP BY user_id
             </script>
             """)
@@ -137,26 +153,10 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
                      MAX(CASE WHEN is_correct = 1 THEN created_at END) OVER (
                        PARTITION BY user_id, q_id, DATE(created_at), kp_id
                      ) AS latest_correct,
-                     ROW_NUMBER() OVER (
-                       PARTITION BY user_id, q_id, DATE(created_at)
-                       <!-- 答对优先；同日多次答对取最早一次正确（重复作答不改变当日衰减权重）；
-                            同日全错取最后一次错误（错因随最后一次） -->
-                       ORDER BY is_correct DESC,
-                                CASE WHEN is_correct = 1 THEN created_at END ASC,
-                                created_at DESC,
-                                practice_id DESC
-                     ) AS rn
+            """ + DAILY_ATTEMPT + """
               FROM practice_record
               WHERE kp_id IS NOT NULL AND kp_id &lt;&gt; ''
-                <if test="qIds != null and qIds.size() > 0">
-                  AND q_id IN
-                  <foreach collection="qIds" item="q" open="(" separator="," close=")">#{q}</foreach>
-                </if>
-                <if test="userIds != null and userIds.size() > 0">
-                  AND user_id IN
-                  <foreach collection="userIds" item="u" open="(" separator="," close=")">#{u}</foreach>
-                </if>
-                <if test="since != null">AND created_at &gt;= #{since}</if>
+            """ + GROUP_SCOPE + """
             ) pr
             WHERE pr.rn = 1
             GROUP BY pr.user_id, pr.kp_id
@@ -278,13 +278,7 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
             FROM (
               SELECT <if test="userId != null">/*+ INDEX(practice_record idx_user_window) */</if>
                      user_id, kp_id, q_id, is_correct, error_type, created_at, practice_id,
-                     ROW_NUMBER() OVER (
-                       PARTITION BY user_id, q_id, DATE(created_at)
-                       ORDER BY is_correct DESC,
-                                CASE WHEN is_correct = 1 THEN created_at END ASC,
-                                created_at DESC,
-                                practice_id DESC
-                     ) AS rn
+            """ + DAILY_ATTEMPT + """
               FROM practice_record
               WHERE kp_id IS NOT NULL AND kp_id &lt;&gt; ''
                 <if test="qIds != null and qIds.size() > 0">

@@ -130,8 +130,8 @@ public class DueReviewService {
         Map<String, List<QuestionPracticeSignal>> practicedByKp = new HashMap<>();
         for (QuestionPracticeSignal signal : practiceRecordMapper.selectQuestionSignals(userId,
                 courseId)) {
-            if (signal != null && signal.getKpId() != null && signal.getQId() != null) {
-                practicedByKp.computeIfAbsent(signal.getKpId(), key -> new ArrayList<>()).add(signal);
+            if (signal != null && signal.kpId() != null && signal.qId() != null) {
+                practicedByKp.computeIfAbsent(signal.kpId(), key -> new ArrayList<>()).add(signal);
             }
         }
         Map<String, QuestionView> questionById = new HashMap<>();
@@ -210,22 +210,22 @@ public class DueReviewService {
         List<QuestionPracticeSignal> practiced = practicedByKp.getOrDefault(kpId, List.of());
         // 最近答错的题优先（时间降序），其次最近答对的题；qId 升序兜底保证稳定
         QuestionPracticeSignal best = practiced.stream()
-                .filter(signal -> questionById.containsKey(signal.getQId()))
+                .filter(signal -> questionById.containsKey(signal.qId()))
                 .min(Comparator
                         .comparingInt(DueReviewService::practiceRank)
-                        .thenComparing(signal -> signal.getLastWrongAt(),
+                        .thenComparing(QuestionPracticeSignal::lastWrongAt,
                                 Comparator.nullsLast(Comparator.reverseOrder()))
-                        .thenComparing(signal -> signal.getLastCorrectAt(),
+                        .thenComparing(QuestionPracticeSignal::lastCorrectAt,
                                 Comparator.nullsLast(Comparator.reverseOrder()))
-                        .thenComparing(QuestionPracticeSignal::getQId))
+                        .thenComparing(QuestionPracticeSignal::qId))
                 .orElse(null);
         if (best != null) {
-            return questionById.get(best.getQId());
+            return questionById.get(best.qId());
         }
         // 兜底：该 kp 主知识点下的未练题，难度升序；题干缺失（内容缺口）时返回 null 由调用方跳过
         Set<String> practicedQids = new HashSet<>();
         for (QuestionPracticeSignal signal : practiced) {
-            practicedQids.add(signal.getQId());
+            practicedQids.add(signal.qId());
         }
         return questionById.values().stream()
                 .filter(question -> kpId.equals(question.primaryKpId()))
@@ -237,10 +237,10 @@ public class DueReviewService {
 
     /** 0=答错过（最优先重做），1=只答对过（同题重测），2=其他。 */
     private static int practiceRank(QuestionPracticeSignal signal) {
-        if (signal.getLastWrongAt() != null) {
+        if (signal.lastWrongAt() != null) {
             return 0;
         }
-        return signal.getLastCorrectAt() != null ? 1 : 2;
+        return signal.lastCorrectAt() != null ? 1 : 2;
     }
 
     /**
