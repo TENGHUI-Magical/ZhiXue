@@ -11,6 +11,7 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
     await checkPracticePage(teacher, open, check, json)
     await checkBatchReview(teacher, open, check, json, reviewsPage)
     await checkGraphPractice(student, open, check, json)
+    await checkPracticeSources(student, open, check)
     const page = await student.newPage()
     const dashboard = await teacher.newPage()
     for (const [p, paths, home] of [[page, ['/teacher', '/teacher/reviews', '/teacher/class'], '/today'],
@@ -282,5 +283,27 @@ async function checkGraphPractice(student, open, check, json) {
       release()
       await page.close()
     }
+  }
+}
+
+/** 复习使用自主练习来源，只有实际推荐题可以携带采纳编号。 */
+async function checkPracticeSources(student, open, check) {
+  const page = await student.newPage()
+  try {
+    for (const [card, source, id] of [['.rec-card', 'RECOMMEND', 901], ['.hero-actions', 'SELF', null]]) {
+      await open(page, '/today')
+      await page.locator(card).first().getByRole('button', { name: source === 'SELF' ? /先复习/ : '开始练习' }).click()
+      const drawer = page.locator('.practice-drawer.open')
+      await drawer.locator('.el-radio').first().click()
+      await drawer.getByRole('button', { name: '查看参考答案' }).click()
+      const submitted = page.waitForRequest('**/api/practices')
+      await drawer.getByRole('button', { name: '提交本题（系统判分）' }).click()
+      const data = (await submitted).postDataJSON()
+      await drawer.locator('.submission-result').waitFor()
+      check('首页提交来源 ' + source, data.source === source && data.recommendationId === id &&
+        data.qId === (source === 'SELF' ? 'Q_0306' : 'Q_0301'))
+    }
+  } finally {
+    await page.close()
   }
 }
