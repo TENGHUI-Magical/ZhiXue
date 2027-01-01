@@ -127,6 +127,26 @@ def test_l1_retries_once_then_succeeds(monkeypatch: pytest.MonkeyPatch) -> None:
     assert done["modelUsed"] == settings.llm_model_main
 
 
+def test_empty_attempt_cannot_charge_tokens_to_next_explanation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "deepseek_api_key", "test-key")
+    monkeypatch.setattr(settings, "glm_api_key", "")
+    monkeypatch.setattr(rag_service, "RETRY_BACKOFF_SECONDS", 0)
+    attempts = []
+
+    async def fake_stream(url, key, model, messages, usage, include_usage=False):
+        attempts.append((model, include_usage))
+        if len(attempts) == 1:
+            usage.update(prompt_tokens=71, completion_tokens=13)
+            return
+        yield "先判断候选码的最小性。"
+
+    monkeypatch.setattr(rag_service, "_stream_openai", fake_stream)
+    events = _collect()
+    assert attempts == [(settings.llm_model_main, True)] * 2
+    assert [name for name, _ in events] == ["meta", "chunk", "done"]
+    assert events[-1][1]["tokens"] == events[-1][1]["promptTokens"] == 0
+
+
 def test_l1_retry_sleeps_for_backoff_before_second_attempt(
         monkeypatch: pytest.MonkeyPatch) -> None:
     """重试前必须有固定退避：用记录调用的替身锁住 sleep 参数，不依赖真实耗时。"""

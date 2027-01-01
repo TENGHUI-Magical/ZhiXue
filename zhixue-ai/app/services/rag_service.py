@@ -588,72 +588,42 @@ async def stream_explain(req: RagExplainRequest) -> AsyncIterator[str]:
         return
 
     messages = _prompt(req, hits)
-    usage: dict = {}
-    if settings.deepseek_api_key:
-        # 契约 §6：L1 超时/5xx/限流时重试 1 次，仍失败才降 L2。
-        # 已向前端输出部分正文时不重试不降级（会造成正文重复），直接中断由 Java 记为 L2（部分产出）。
-        delivered = False
-        for attempt in (1, 2):
+    # 主模型最多两次，备用模型一次。首段可见正文一经发出就锁定模型，不拼接另一份答案。
+    for level, base_url, key, model, attempts in (
+        ("L1", settings.deepseek_base_url, settings.deepseek_api_key, settings.llm_model_main, 2),
+        (LEVEL_L2, settings.glm_base_url, settings.glm_api_key, settings.llm_model_fallback, 1),
+    ):
+        if not key:
+            continue
+        fallback = level == LEVEL_L2
+        for attempt in range(1, attempts + 1):
+            if attempt > 1:
+                await asyncio.sleep(RETRY_BACKOFF_SECONDS)
+            # 空流也可能带 usage。一次尝试一份计数，避免把失败调用的用量归给成功结果。
+            usage: dict = {}
+            delivered = False
             try:
-                async for delta in _explanation(_stream_openai(
-                        f"{settings.deepseek_base_url.rstrip('/')}/chat/completions",
-                        settings.deepseek_api_key, settings.llm_model_main, messages,
-                        usage, include_usage=True), req, trace_id):
+                stream = _stream_openai(f"{base_url.rstrip('/')}/chat/completions", key, model,
+                                        messages, usage, include_usage=not fallback)
+                async for delta in _explanation(stream, req, trace_id):
+                    if fallback and not delivered:
+                        yield _sse("degraded", {"level": level, "reason": "L1 调用失败", "modelUsed": model})
                     delivered = True
                     yield _sse("chunk", {"content": delta})
                 if delivered:
-                    yield _sse("done", {"degraded": False, "blocked": False,
-                                        "modelUsed": settings.llm_model_main,
+                    yield _sse("done", {"degraded": fallback, "blocked": False, "modelUsed": model,
                                         "promptVersion": PROMPT_VERSION,
                                         "tokens": int(usage.get("completion_tokens", 0)),
                                         "promptTokens": int(usage.get("prompt_tokens", 0)),
                                         "elapsedMs": int((time.time() - start) * 1000)})
                     return
-                logger.warning("L1 %s 返回空流（第 %s 次尝试）traceId=%s",
-                               settings.llm_model_main, attempt, trace_id)
+                logger.warning("%s %s 无可用正文 attempt=%s traceId=%s", level, model, attempt, trace_id)
             except Exception as exc:
+                # 只记异常类型，避免上游响应中的题干、请求地址进入日志。
+                logger.warning("%s %s 讲解中断 attempt=%s delivered=%s traceId=%s type=%s",
+                               level, model, attempt, delivered, trace_id, type(exc).__name__)
                 if delivered:
-                    logger.warning("L1 %s 流式中断且已输出正文，不再重试 traceId=%s：%s",
-                                   settings.llm_model_main, trace_id, exc)
                     raise
-                logger.warning("L1 %s 调用失败（第 %s 次尝试，共 2 次）traceId=%s：%s",
-                               settings.llm_model_main, attempt, trace_id, exc)
-                usage.clear()
-            if attempt == 1:
-                await asyncio.sleep(RETRY_BACKOFF_SECONDS)
-
-    # L1 若返回空流但未抛异常，usage 可能残留上次尝试的计数；进入 L2 前必须清零
-    usage.clear()
-    if settings.glm_api_key:
-        delivered = False
-        try:
-            async for delta in _explanation(_stream_openai(
-                    f"{settings.glm_base_url.rstrip('/')}/chat/completions",
-                    settings.glm_api_key, settings.llm_model_fallback, messages, usage), req, trace_id):
-                if not delivered:
-                    # P1-5：确认 L2 至少产出一个 chunk 之后才宣告降级；
-                    # L2 零产出失败时不再留下孤立 degraded L2，杜绝 L2+L3 双降级事件
-                    yield _sse("degraded", {"level": LEVEL_L2, "reason": "L1 调用失败",
-                                            "modelUsed": settings.llm_model_fallback})
-                delivered = True
-                yield _sse("chunk", {"content": delta})
-            if delivered:
-                yield _sse("done", {"degraded": True, "blocked": False,
-                                    "modelUsed": settings.llm_model_fallback,
-                                    "promptVersion": PROMPT_VERSION,
-                                    "tokens": int(usage.get("completion_tokens", 0)),
-                                    "promptTokens": int(usage.get("prompt_tokens", 0)),
-                                    "elapsedMs": int((time.time() - start) * 1000)})
-                return
-            logger.warning("L2 输出全部被过滤 traceId=%s，降级本地模板", trace_id)
-        except Exception as exc:
-            if delivered:
-                # 已输出部分 GLM 正文时直接中断，由 Java 记为 L2（保留 glm 模型名），不再追加模板造成混合正文
-                logger.warning("L2 %s 流式中断且已输出正文 traceId=%s，不再追加模板：%s",
-                               settings.llm_model_fallback, trace_id, exc)
-                raise
-            logger.warning("L2 %s 调用失败 traceId=%s，降级本地模板：%s",
-                           settings.llm_model_fallback, trace_id, exc)
 
     yield _sse("degraded", {"level": LEVEL_L3, "reason": "L1/L2 均不可用，使用本地模板"})
     for chunk in _template_chunks(req):
