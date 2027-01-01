@@ -289,7 +289,7 @@ def _build_equivalence_corpus():
 def test_fast_path_matches_fallback_ranking_and_scores(monkeypatch):
     """numpy GEMV+倒排快路径 与 逐文档循环回退路径：排序与分数一致（<1e-3）。"""
     if vector_index._np is None:
-        pytest.skip("numpy 未安装（CI requirements-dev），无快路径可对照")
+        pytest.skip("numpy 未安装，无快路径可对照")
     chunks, vectors = _build_equivalence_corpus()
     original_np = vector_index._np
 
@@ -318,8 +318,7 @@ def test_fast_path_matches_fallback_ranking_and_scores(monkeypatch):
 def test_inverted_candidate_branch_matches_csr_ranking(monkeypatch):
     """scipy 缺失（numpy 可用）时的倒排候选回退路径，与 CSR 快路径等价。
 
-    CI 无 numpy 只覆盖纯 Python 路径，本机有 scipy 只覆盖 CSR 路径；
-    "有 numpy 无 scipy"这条生产回退路径若无测试将零覆盖。
+    同一份语料分别启用和禁用 scipy，检查保留 numpy 时的回退结果。
     """
     pytest.importorskip("scipy")
     chunks, vectors = _build_equivalence_corpus()
