@@ -1,3 +1,4 @@
+import { useLatestQuery } from "./useLatestQuery.ts";
 import { ref } from "vue";
 import type { PageResult } from "../api/request";
 
@@ -14,29 +15,18 @@ export function usePagedQuery<T>(
   const page = ref(1);
   const records = ref<T[]>([]);
   const total = ref(0);
-  const loading = ref(false);
-  const error = ref("");
-  let latest = 0;
+  const { loading, error, run } = useLatestQuery(fallback);
 
-  async function load(): Promise<void> {
-    const seq = ++latest;
-    loading.value = true;
-    error.value = "";
-    try {
-      const result = await query({ page: page.value, size: LIST_PAGE_SIZE });
-      if (seq !== latest) return;
+  function load(): Promise<void> {
+    return run(() => query({ page: page.value, size: LIST_PAGE_SIZE }), result => {
       records.value = result.records ?? [];
       total.value = result.total ?? 0;
       // 评阅完成后末页可能变空，此时分页器也会随空状态消失。
       if (backtrack && !records.value.length && page.value > 1) {
         page.value--;
-        await load();
+        return load();
       }
-    } catch (e) {
-      if (seq === latest) error.value = (e as Error)?.message || fallback;
-    } finally {
-      if (seq === latest) loading.value = false;
-    }
+    });
   }
 
   return { page, records, total, loading, error, load };

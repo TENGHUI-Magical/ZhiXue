@@ -1,5 +1,6 @@
 // 课程 / 章节 / 知识图谱 / 知识点详情（契约 course 组）。
 import type { components } from "./types.generated";
+import { DEFAULT_COURSE_ID } from "../constants/course";
 import { api } from "./request";
 
 type Schema = components["schemas"];
@@ -43,6 +44,13 @@ export const getKnowledgeGraph = (courseId: number) =>
 
 export const listChapters = (courseId: number) =>
   api.get<Chapter[]>(`/api/courses/${courseId}/chapters`);
+
+/** 图谱和找题共用课程范围。章节标题缺失时，节点仍可浏览。 */
+export async function loadCourseGraph() {
+  const courses = await listCourses();
+  const id = courses[0]?.courseId ?? DEFAULT_COURSE_ID;
+  return Promise.all([getKnowledgeGraph(id), listChapters(id).catch((): Chapter[] => [])]);
+}
 
 export const getKnowledgePoint = (kpId: string) =>
   api.get<KnowledgePointDetail>(`/api/course/kp/${encodeURIComponent(kpId)}`);

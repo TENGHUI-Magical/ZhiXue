@@ -7,6 +7,7 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
     status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data })
   })
   try {
+    await checkWeekSwitch(student, open, check, json, plans)
     await checkListLayouts({ student, teacher, open, check })
     await checkPracticePage(teacher, open, check, json)
     await checkBatchReview(teacher, open, check, json, reviewsPage)
@@ -305,6 +306,41 @@ async function checkPracticeSources(student, open, check) {
         data.qId === (source === 'SELF' ? 'Q_0306' : 'Q_0301'))
     }
   } finally {
+    await page.close()
+  }
+}
+
+/** 写入旧周可以成功，但返回的计划不能替换用户刚切到的新周。 */
+async function checkWeekSwitch(student, open, check, json, plans) {
+  const page = await student.newPage()
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  let loads = 0
+  try {
+    let firstWeek
+    await page.route('**/api/plans?*', route => {
+      const from = new URL(route.request().url()).searchParams.get('from')
+      firstWeek ??= from
+      loads++
+      return json(route, from === firstWeek ? [] : [plans[0]])
+    })
+    await page.route('**/api/plans/generate', async route => {
+      await pending
+      await json(route, plans)
+    })
+    await open(page, '/plan')
+    const beforeSwitch = loads
+    const posted = page.waitForRequest('**/api/plans/generate')
+    await page.getByRole('button', { name: '生成本周计划' }).first().click()
+    await posted
+    await page.getByRole('button', { name: '下一周' }).click()
+    await page.locator('.day-card').first().waitFor()
+    release()
+    await page.locator('.el-message--success').waitFor()
+    const count = await page.locator('.day-card').count()
+    check('切周后忽略旧周生成结果', count === 1 && loads === beforeSwitch + 1, JSON.stringify({ count, loads }))
+  } finally {
+    release()
     await page.close()
   }
 }

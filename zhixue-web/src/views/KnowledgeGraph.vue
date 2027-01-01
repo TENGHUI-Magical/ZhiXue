@@ -282,6 +282,7 @@
 </template>
 
 <script setup lang="ts">
+import { useLatestQuery } from "../composables/useLatestQuery";
 import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { useDetailQuery } from "../composables/useDetailQuery";
 import { GRAPH_HEIGHT, GRAPH_WIDTH, graphLines, graphPoints, layoutChapters, neighbors } from "../utils/graphLayout";
@@ -295,10 +296,8 @@ import BrandEmpty from "../components/BrandEmpty.vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import { DEFAULT_COURSE_ID, getRecommendations } from "../api/diagnosis";
 import {
-  getKnowledgeGraph,
+  loadCourseGraph,
   getKnowledgePoint,
-  listChapters,
-  listCourses,
   type Chapter,
   type GraphEdge,
   type GraphNode
@@ -311,8 +310,7 @@ import { useIsMobile } from "../composables/useBreakpoint";
 const router = useRouter();
 const route = useRoute();
 const isMobile = useIsMobile();
-const loading = ref(false);
-const error = ref("");
+const { loading, error, run } = useLatestQuery("知识图谱加载失败");
 const nodes = ref<GraphNode[]>([]);
 const edges = ref<GraphEdge[]>([]);
 const weakEvidence = ref<WeakestKp[]>([]);
@@ -355,30 +353,16 @@ watch(chapterFilter, () => {
   resetView();
 });
 
-const load = async () => {
-  loading.value = true;
-  error.value = "";
-  try {
-    const [courses, portrait] = await Promise.all([
-      listCourses(),
-      getPortrait().catch(() => null)
-    ]);
-    const courseId = courses[0]?.courseId ?? DEFAULT_COURSE_ID;
-    const [data, chapterList] = await Promise.all([
-      getKnowledgeGraph(courseId),
-      listChapters(courseId).catch(() => [] as Chapter[])
-    ]);
+const load = () => run(
+  () => Promise.all([loadCourseGraph(), getPortrait().catch(() => null)]),
+  ([[data, chapterList], portrait]) => {
     chapters.value = chapterList;
     nodes.value = data.nodes ?? [];
     edges.value = data.edges ?? [];
     weakEvidence.value = portrait?.weakestKps ?? [];
-    await applyQuery();
-  } catch (e) {
-    error.value = (e as Error).message || "知识图谱加载失败";
-  } finally {
-    loading.value = false;
+    return applyQuery();
   }
-};
+);
 
 const openNode = (id?: string) => {
   if (!id) return;

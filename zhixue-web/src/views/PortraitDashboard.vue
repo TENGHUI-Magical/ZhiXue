@@ -202,6 +202,7 @@
 </template>
 
 <script setup lang="ts">
+import { useLatestQuery } from "../composables/useLatestQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -214,8 +215,7 @@ import { listCourses, type DimensionDef } from "../api/course";
 import { useStudyDataRefresh } from "../composables/useStudyData";
 
 const router = useRouter();
-const loading = ref(false);
-const error = ref("");
+const { loading, error, run } = useLatestQuery("画像加载失败");
 const portrait = ref<Portrait | null>(null);
 const dimensionDefs = ref<DimensionDef[]>([]);
 
@@ -307,28 +307,17 @@ const openKp = (kpId?: string) => {
   router.push(`/knowledge-graph?kpId=${encodeURIComponent(kpId)}`);
 };
 
-let loadSeq = 0;
-
-const load = async (silent = false) => {
-  const seq = ++loadSeq;
-  // 练习后的后台刷新不闪骨架屏；首屏与手动刷新保留加载反馈
-  if (!silent) loading.value = true;
-  error.value = "";
-  try {
-    const [data, courses] = await Promise.all([getPortrait(), listCourses().catch(() => [])]);
-    if (seq !== loadSeq) return; // 连点刷新时丢弃旧响应
+// 练习后的静默刷新保留已有画像，手动刷新仍显示加载反馈。
+const load = (silent = false) => run(
+  () => Promise.all([getPortrait(), listCourses().catch(() => [])]),
+  ([data, courses]) => {
     portrait.value = data;
-    const course = (courses ?? [])[0];
-    dimensionDefs.value = course?.dimensionConfig?.length
-      ? course.dimensionConfig
-      : Object.keys(data?.dimensionScores ?? {}).map((key) => ({ key, name: key }));
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "画像加载失败";
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
-};
+    const defs = courses?.[0]?.dimensionConfig;
+    dimensionDefs.value = defs?.length ? defs
+      : Object.keys(data?.dimensionScores ?? {}).map(key => ({ key, name: key }));
+  },
+  silent
+);
 
 onMounted(load);
 

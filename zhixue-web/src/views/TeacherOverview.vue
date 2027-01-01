@@ -130,6 +130,7 @@
 </template>
 
 <script setup lang="ts">
+import { useLatestQuery } from "../composables/useLatestQuery";
 import { pct } from "../utils/format";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
@@ -141,8 +142,7 @@ import { listReviews } from "../api/review";
 import { listCourseStudents, type TeacherStudentItem } from "../api/teacherStudent";
 
 const router = useRouter();
-const loading = ref(true);
-const error = ref("");
+const { loading, error, run } = useLatestQuery("教学概览加载失败", true);
 const classPortrait = ref<ClassPortrait | null>(null);
 const pendingTotal = ref<number | null>(null);
 const students = ref<TeacherStudentItem[]>([]);
@@ -184,33 +184,21 @@ const errorRows = computed(() => {
   }));
 });
 
-let loadSeq = 0;
-const load = async () => {
-  const seq = ++loadSeq;
-  loading.value = true;
-  error.value = "";
-  try {
-    classPortrait.value = await getClassPortrait(DEFAULT_COURSE_ID);
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "教学概览加载失败";
-    loading.value = false;
-    return;
-  }
-  const [reviewPage, studentPage] = await Promise.all([
+// 班级画像是必需数据。它过期时，无需再发起评阅和学生列表请求。
+const load = () => run(async current => {
+  const portrait = await getClassPortrait(DEFAULT_COURSE_ID);
+  if (!current()) return;
+  const [reviews, roster] = await Promise.all([
     listReviews({ page: 1, size: 1, status: "PENDING" }).catch(() => null),
-    listCourseStudents({
-      courseId: DEFAULT_COURSE_ID,
-      page: 1,
-      size: 20,
-      sort: "masteryAsc"
-    }).catch(() => null)
+    listCourseStudents({ courseId: DEFAULT_COURSE_ID, page: 1, size: 20, sort: "masteryAsc" }).catch(() => null)
   ]);
-  if (seq !== loadSeq) return;
-  pendingTotal.value = reviewPage?.total ?? null;
-  students.value = studentPage?.records ?? [];
-  loading.value = false;
-};
+  return { portrait, reviews, roster };
+}, result => {
+  if (!result) return;
+  classPortrait.value = result.portrait;
+  pendingTotal.value = result.reviews?.total ?? null;
+  students.value = result.roster?.records ?? [];
+});
 
 onMounted(load);
 </script>

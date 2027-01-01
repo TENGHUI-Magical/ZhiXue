@@ -175,6 +175,7 @@
 </template>
 
 <script setup lang="ts">
+import { useLatestQuery } from "../composables/useLatestQuery";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import PageState from "../components/PageState.vue";
@@ -190,8 +191,7 @@ import type { MeUser } from "../types/me";
 const router = useRouter();
 /** 外观设置与顶部切换器共用同一份偏好状态（useTheme 为模块级单例） */
 const { pref, setPref } = useTheme();
-const loading = ref(false);
-const error = ref("");
+const { loading, error, run } = useLatestQuery("账号信息加载失败");
 const portraitError = ref("");
 const profile = ref<MeUser>({ userId: 0, username: "", realName: "", role: "" });
 const portrait = ref<Portrait | null>(null);
@@ -229,39 +229,23 @@ const cacheProfile = () => {
   if (cached && cached.role && cached.userId) profile.value = cached as MeUser;
 };
 
-let loadSeq = 0;
-const load = async () => {
-  const seq = ++loadSeq;
-  loading.value = true;
-  error.value = "";
+const load = () => {
   portraitError.value = "";
-  try {
-    // 页面用 PageState 内联呈现错误，silent 避免 toast 与内联重复
+  return run(async current => {
     const me = await api.get<MeUser>("/api/auth/me", undefined, { silent: true });
-    if (seq !== loadSeq) return;
+    if (!current()) return null;
     profile.value = me;
-    saveUser(me as MeUser);
-    if (me.role === "STUDENT") {
-      try {
-        // 学习概览卡有独立 el-alert 内联位，首屏失败不再叠加全局 toast
-        const data = await getPortrait({ silent: true });
-        if (seq !== loadSeq) return;
-        portrait.value = data;
-      } catch (e) {
-        if (seq !== loadSeq) return;
-        portrait.value = null;
+    saveUser(me);
+    // 画像不可用时账号仍可操作，错误只显示在概览卡内。
+    if (me.role !== "STUDENT") return null;
+    return getPortrait({ silent: true }).catch(e => {
+      if (current()) {
         reportError(e, "profile.loadPortrait");
         portraitError.value = (e as Error).message || "学习概览加载失败，可稍后重试";
       }
-    } else {
-      portrait.value = null;
-    }
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "账号信息加载失败";
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
+      return null;
+    });
+  }, data => { portrait.value = data; });
 };
 
 const goHome = () => {

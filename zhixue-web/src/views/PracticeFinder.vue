@@ -92,15 +92,14 @@
 </template>
 
 <script setup lang="ts">
+import { useLatestQuery } from "../composables/useLatestQuery";
 import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { chapterIndex } from "../utils/studySummary";
 import { layerLabel } from "../utils/format";
 import { computed, onMounted, ref, watch } from "vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import {
-  getKnowledgeGraph,
-  listChapters,
-  listCourses,
+  loadCourseGraph,
   listQuestionsByKp,
   type Chapter,
   type GraphNode,
@@ -127,8 +126,7 @@ const layerClass = (question: QuestionBrief) => {
 const keyword = ref("");
 const kps = ref<GraphNode[]>([]);
 const chapters = ref<Chapter[]>([]);
-const loadingMeta = ref(false);
-const metaError = ref("");
+const { loading: loadingMeta, error: metaError, run } = useLatestQuery("知识点加载失败");
 const questionsByKp = ref<Map<string, QuestionBrief[]>>(new Map());
 const questionErrors = ref<Record<string, string>>({});
 const selectedKpId = ref("");
@@ -223,24 +221,10 @@ const startPractice = (question: QuestionBrief) => {
   openPractice({ qId: question.qId });
 };
 
-const load = async () => {
-  loadingMeta.value = true;
-  metaError.value = "";
-  try {
-    const courses = await listCourses();
-    const courseId = courses[0]?.courseId ?? 1;
-    const [graph, chapterList] = await Promise.all([
-      getKnowledgeGraph(courseId),
-      listChapters(courseId).catch(() => [] as Chapter[])
-    ]);
-    kps.value = graph.nodes ?? [];
-    chapters.value = chapterList;
-  } catch (e) {
-    metaError.value = (e as Error).message || "知识点加载失败";
-  } finally {
-    loadingMeta.value = false;
-  }
-};
+const load = () => run(loadCourseGraph, ([graph, chapterList]) => {
+  kps.value = graph.nodes ?? [];
+  chapters.value = chapterList;
+});
 
 onMounted(load);
 </script>

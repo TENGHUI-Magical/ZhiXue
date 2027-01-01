@@ -168,6 +168,7 @@
 </template>
 
 <script setup lang="ts">
+import { useLatestQuery } from "../composables/useLatestQuery";
 import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { remaining, weekProgress } from "../utils/studySummary";
 import { addDays, formatDate, layerLabel, mondayOf, pad } from "../utils/format";
@@ -189,13 +190,11 @@ import { useStudyDataRefresh } from "../composables/useStudyData";
 const router = useRouter();
 const weekStartDate = ref(mondayOf(new Date()));
 const plans = ref<StudyPlan[]>([]);
-const loading = ref(false);
+const { loading, error, run: readWeek, invalidate } = useLatestQuery("计划加载失败");
 const generating = ref(false);
-const error = ref("");
 const actionError = ref("");
 const recommendations = ref<Recommendation[]>([]);
-const recLoading = ref(false);
-const recError = ref("");
+const { loading: recLoading, error: recError, run: readRecs } = useLatestQuery("推荐加载失败");
 const { practice, practiceVisible, openPractice } = usePracticeDrawer();
 
 const planDrawerVisible = ref(false);
@@ -250,58 +249,42 @@ const statusType = (status?: string) => {
   return "info";
 };
 
-let planReqSeq = 0;
-/** 同周并发刷新合并成一次请求：提交广播与关抽屉回执在同一 tick 触发时只发一个 GET */
-let plansInFlight: Promise<void> | null = null;
-let plansInFlightKey = "";
+/** 打卡广播与关闭抽屉可能同时触发，同一周只共享尚未结束的那次读取。 */
+let pendingWeek: { start: string; promise: Promise<void> } | null = null;
 
-const loadPlans = (): Promise<void> => {
-  // 直接重拉时取消已排队的尾沿刷新，避免同一次变更发两次 GET
+const loadPlans = () => {
   if (plansRefreshTimer !== null) {
     window.clearTimeout(plansRefreshTimer);
     plansRefreshTimer = null;
   }
-  const key = `${weekStart.value}|${weekEnd.value}`;
-  if (plansInFlight && plansInFlightKey === key) return plansInFlight;
-  plansInFlightKey = key;
-  const run = (async () => {
-    const seq = ++planReqSeq;
-    loading.value = true;
-    error.value = "";
-    try {
-      const data = await listPlans(weekStart.value, weekEnd.value);
-      if (seq !== planReqSeq) return; // 快速切周时丢弃旧响应
-      plans.value = data;
-    } catch (e) {
-      if (seq !== planReqSeq) return;
-      error.value = (e as Error).message || "计划加载失败";
-    } finally {
-      if (seq === planReqSeq) loading.value = false;
-    }
-  })();
-  const settled = run.finally(() => {
-    if (plansInFlight === settled) {
-      plansInFlight = null;
-      plansInFlightKey = "";
-    }
+  const start = weekStart.value;
+  if (pendingWeek?.start === start) return pendingWeek.promise;
+  const promise = readWeek(() => listPlans(start, weekEnd.value), data => {
+    plans.value = data;
+  }).finally(() => {
+    if (pendingWeek?.promise === promise) pendingWeek = null;
   });
-  plansInFlight = settled;
-  return settled;
+  pendingWeek = { start, promise };
+  return promise;
 };
 
 const generate = async () => {
   if (generating.value) return;
+  const start = weekStart.value;
   generating.value = true;
   actionError.value = "";
   try {
-    plans.value = await generatePlans({
-      courseId: DEFAULT_COURSE_ID,
-      weekStart: weekStart.value,
-      dailyQuestionCount: 3
-    });
-    ElMessage.success("已生成本周计划");
+    const data = await generatePlans({ courseId: DEFAULT_COURSE_ID, weekStart: start, dailyQuestionCount: 3 });
+    if (start === weekStart.value) {
+      invalidate();
+      pendingWeek = null;
+      plans.value = data;
+    }
+    ElMessage.success(start === weekStart.value && isCurrentWeek.value ? "已生成本周计划" : `已生成 ${start} 所在周的计划`);
   } catch (e) {
-    actionError.value = (e as Error).message || "计划生成失败";
+    const message = (e as Error).message || "计划生成失败";
+    if (start === weekStart.value) actionError.value = message;
+    else ElMessage.error(`${start} 所在周：${message}`);
   } finally {
     generating.value = false;
   }
@@ -356,36 +339,26 @@ const onPlanCheckinCompleted = () => {
   schedulePlansRefresh();
 };
 
-const loadRecommendations = async () => {
-  recLoading.value = true;
-  recError.value = "";
-  try {
-    const latest = await listErrorRecords({ page: 1, size: 1, status: "CONFIRMED" });
-    const record = latest.records?.[0];
-    if (!record?.logId) {
-      recommendations.value = [];
-      return;
-    }
-    recommendations.value = await getRecommendations({
-      logId: record.logId,
-      courseId: DEFAULT_COURSE_ID
-    });
-  } catch (e) {
-    recError.value = (e as Error).message || "推荐加载失败";
-  } finally {
-    recLoading.value = false;
+const loadRecommendations = () => readRecs(async current => {
+  const latest = await listErrorRecords({ page: 1, size: 1, status: "CONFIRMED" });
+  const logId = latest.records?.[0]?.logId;
+  if (!logId || !current()) return [];
+  return getRecommendations({ logId, courseId: DEFAULT_COURSE_ID });
+}, data => {
+  recommendations.value = data;
+});
+
+function selectWeek(date: Date) {
+  if (formatDate(date) !== weekStart.value) {
+    plans.value = [];
+    actionError.value = "";
   }
-};
+  weekStartDate.value = date;
+  return loadPlans();
+}
 
-const shiftWeek = (offset: number) => {
-  weekStartDate.value = addDays(weekStartDate.value, offset * 7);
-  loadPlans();
-};
-
-const goCurrentWeek = () => {
-  weekStartDate.value = mondayOf(new Date());
-  loadPlans();
-};
+const shiftWeek = (offset: number) => selectWeek(addDays(weekStartDate.value, offset * 7));
+const goCurrentWeek = () => selectWeek(mondayOf(new Date()));
 
 onMounted(() => {
   loadPlans();
