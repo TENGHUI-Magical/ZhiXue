@@ -237,6 +237,7 @@
 </template>
 
 <script setup lang="ts">
+import { duration, pct } from "../utils/format";
 import { computed, onMounted, ref } from "vue";
 import PageState from "../components/PageState.vue";
 import { DEFAULT_COURSE_ID } from "../api/diagnosis";
@@ -316,16 +317,6 @@ const classSub = computed(() => {
   }
   return `掌握度 ${pct(row.avgMastery)} · 练习 ${row.practiceCount ?? 0} 次 · 最近 ${shortTime(row.lastActiveAt)}`;
 });
-
-const pct = (value?: number | null) =>
-  typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
-
-const duration = (seconds?: number | null) => {
-  if (typeof seconds !== "number" || seconds <= 0) return "—";
-  if (seconds < 60) return `${seconds} 秒`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分`;
-  return `${Math.floor(seconds / 3600)} 小时`;
-};
 
 /** 作答字段可能为 null 或空白串，统一按“缺失”展示，避免出现空单元格 */
 const answerText = (value?: string | null) => (value ?? "").trim() || "—";

@@ -130,6 +130,7 @@
 </template>
 
 <script setup lang="ts">
+import { pct } from "../utils/format";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -145,9 +146,6 @@ const error = ref("");
 const classPortrait = ref<ClassPortrait | null>(null);
 const pendingTotal = ref<number | null>(null);
 const students = ref<TeacherStudentItem[]>([]);
-
-const pct = (value?: number | null) =>
-  typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
 
 const ATTENTION_THRESHOLD = 0.75;
 const weakest = computed(() => classPortrait.value?.weakestKpTop ?? []);

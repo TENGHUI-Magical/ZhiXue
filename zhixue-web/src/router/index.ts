@@ -85,13 +85,15 @@ const router = createRouter({
     {
       path: '/403',
       name: 'forbidden',
-      component: () => import('../views/ForbiddenView.vue'),
+      component: () => import('../views/StatusPage.vue'),
+      props: { code: 403 },
       meta: { title: '无权访问' }
     },
     {
       path: '/404',
       name: 'not-found',
-      component: () => import('../views/NotFoundView.vue'),
+      component: () => import('../views/StatusPage.vue'),
+      props: { code: 404 },
       meta: { title: '页面不存在' }
     },
     {

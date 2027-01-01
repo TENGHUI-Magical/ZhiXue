@@ -31,3 +31,11 @@ export function duration(seconds?: number | null) {
   if (seconds < 3600) return `${Math.floor(seconds / 60)} 分`;
   return `${Math.floor(seconds / 3600)} 小时`;
 }
+
+/** 推荐接口允许缺少层级。找题页没有难度时不显示标签。 */
+export function layerLabel(layer?: string | null, fallback = "推荐") {
+  if (layer === "CONSOLIDATE") return "同点巩固";
+  if (layer === "VARIANT") return "变式迁移";
+  if (layer === "ADVANCE") return "进阶挑战";
+  return layer || fallback;
+}

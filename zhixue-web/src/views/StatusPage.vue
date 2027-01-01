@@ -2,9 +2,11 @@
   <div class="state-page">
     <el-card class="state-card" shadow="never">
       <BrandMark :size="56" tone="outline" class="state-brand" aria-hidden="true" />
-      <div class="state-code">404</div>
-      <h2>页面不存在</h2>
-      <p class="state-desc">链接可能已失效或输入有误。回首页继续，或返回上一页。</p>
+      <div class="state-code">{{ code }}</div>
+      <h2>{{ code === 403 ? "你没有权限查看该内容" : "页面不存在" }}</h2>
+      <p class="state-desc">{{ code === 403
+        ? "该页面仅对特定角色开放。可以返回上一页，或回到你的首页。"
+        : "链接可能已失效或输入有误。回首页继续，或返回上一页。" }}</p>
       <div class="state-actions">
         <el-button @click="goBack">返回上一页</el-button>
         <el-button type="primary" @click="goHome">回到首页</el-button>
@@ -18,6 +20,7 @@ import { useRouter } from "vue-router";
 import { getUser } from "../utils/authSession";
 import BrandMark from "../components/BrandMark.vue";
 
+defineProps<{ code: 403 | 404 }>();
 const router = useRouter();
 
 const homePath = () => (getUser()?.role === "TEACHER" ? "/teacher" : "/today");

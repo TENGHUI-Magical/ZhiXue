@@ -273,7 +273,7 @@
           @click="openPractice(question)"
         >
           <span class="q-head">
-            <el-tag size="small">{{ layerLabel(question.layer) }}</el-tag>
+            <el-tag size="small">{{ layerLabel(question.layer, '') }}</el-tag>
             <el-tag size="small" type="info">难度 {{ question.difficulty }}</el-tag>
             <span class="q-id">{{ question.qId }} · {{ question.reason }}</span>
             <span class="q-action">开始练习</span>
@@ -294,6 +294,7 @@
 </template>
 
 <script setup lang="ts">
+import { layerLabel } from "../utils/format";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import type { UploadRequestOptions } from "element-plus";
@@ -336,11 +337,6 @@ import { ERROR_TYPE_OPTIONS, reflect, reflectionExample } from "../utils/practic
 const causes = ERROR_TYPE_OPTIONS;
 const causeLabel = (type: string) => causes.find(item => item.value === type)?.label;
 
-const LAYER_LABELS: Record<string, string> = {
-  CONSOLIDATE: "同点巩固",
-  VARIANT: "变式迁移",
-  ADVANCE: "进阶挑战"
-};
 
 const router = useRouter();
 const route = useRoute();
@@ -618,7 +614,6 @@ const handleUpload = async (options: UploadRequestOptions) => {
 const percent = (value: number) => `${Math.round(value * 100)}%`;
 const sourceKey = (source: SourceRef) =>
   `${source.kpId}|${source.textbookPage ?? ""}|${source.title ?? ""}`;
-const layerLabel = (layer: string) => LAYER_LABELS[layer] ?? layer;
 const shortText = (text?: string | null) => {
   const value = (text ?? "").replace(/\s+/g, " ").trim();
   return value.length > 24 ? `${value.slice(0, 24)}…` : value || "（无题干）";

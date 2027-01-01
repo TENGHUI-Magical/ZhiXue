@@ -73,7 +73,7 @@
               @click="startPractice(question)"
             >
               <span class="q-type">{{ question.questionType || "题目" }}</span>
-              <span v-if="layerOf(question)" class="q-layer" :class="layerClass(question)">{{ layerLabel(question) }}</span>
+              <span v-if="layerOf(question)" class="q-layer" :class="layerClass(question)">{{ layerLabel(layerOf(question), '') }}</span>
               <span class="q-diff">难度 {{ question.difficulty ?? "-" }}</span>
               <span class="q-text">{{ question.questionText }}</span>
             </button>
@@ -92,6 +92,7 @@
 </template>
 
 <script setup lang="ts">
+import { layerLabel } from "../utils/format";
 import { computed, onMounted, ref, watch } from "vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import {
@@ -109,11 +110,6 @@ const SUGGESTIONS = ["SQL", "连接", "关系模型", "范式", "视图"];
 /** 题目卡片的三层表达：题目接口只给 difficulty（1—3），按难度映射到项目既有的
  *  CONSOLIDATE / VARIANT / ADVANCE 语义，仅用于左边框与标签的视觉分层，不参与筛选或业务判断。 */
 type PracticeLayer = "CONSOLIDATE" | "VARIANT" | "ADVANCE";
-const LAYER_LABELS: Record<PracticeLayer, string> = {
-  CONSOLIDATE: "同点巩固",
-  VARIANT: "变式迁移",
-  ADVANCE: "进阶挑战"
-};
 const layerOf = (question: QuestionBrief): PracticeLayer | null => {
   const level = question.difficulty;
   if (typeof level !== "number") return null;
@@ -124,10 +120,6 @@ const layerOf = (question: QuestionBrief): PracticeLayer | null => {
 const layerClass = (question: QuestionBrief) => {
   const layer = layerOf(question);
   return layer ? `q-layer--${layer.toLowerCase()}` : "";
-};
-const layerLabel = (question: QuestionBrief) => {
-  const layer = layerOf(question);
-  return layer ? LAYER_LABELS[layer] : "";
 };
 
 const keyword = ref("");

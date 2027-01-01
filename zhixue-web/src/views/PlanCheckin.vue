@@ -170,6 +170,7 @@
 </template>
 
 <script setup lang="ts">
+import { addDays, formatDate, layerLabel, mondayOf, pad } from "../utils/format";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -239,27 +240,6 @@ const briefSub = computed(() => {
 });
 const emptyText = computed(() => (isCurrentWeek.value ? "本周尚未生成练习计划。" : "该周尚未生成练习计划。"));
 
-function pad(value: number) {
-  return String(value).padStart(2, "0");
-}
-
-function formatDate(date: Date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
-function addDays(date: Date, days: number) {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
-}
-
-function mondayOf(date: Date) {
-  const next = new Date(date);
-  const day = next.getDay();
-  next.setDate(next.getDate() - ((day + 6) % 7));
-  return next;
-}
-
 function planDateLabel(value?: string) {
   if (!value) return "日期待定";
   const raw = String(value).slice(0, 10);
@@ -279,13 +259,6 @@ const statusType = (status?: string) => {
   if (status === "DONE") return "success";
   if (status === "OVERDUE") return "danger";
   return "info";
-};
-
-const layerLabel = (layer?: string) => {
-  if (layer === "CONSOLIDATE") return "同点巩固";
-  if (layer === "VARIANT") return "变式迁移";
-  if (layer === "ADVANCE") return "进阶挑战";
-  return layer || "推荐";
 };
 
 let planReqSeq = 0;

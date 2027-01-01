@@ -216,6 +216,7 @@
 </template>
 
 <script setup lang="ts">
+import { addDays, formatDate, layerLabel, mondayOf, pct } from "../utils/format";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -245,20 +246,6 @@ const drawerVisible = ref(false);
 const activeQId = ref("");
 const activeKpId = ref("");
 const activeRecommendationId = ref<number | null>(null);
-
-const pad = (value: number) => String(value).padStart(2, "0");
-const formatDate = (date: Date) =>
-  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-const addDays = (date: Date, days: number) => {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
-};
-const mondayOf = (date: Date) => {
-  const next = new Date(date);
-  next.setDate(next.getDate() - ((next.getDay() + 6) % 7));
-  return next;
-};
 
 const today = formatDate(new Date());
 const weekStart = formatDate(mondayOf(new Date()));
@@ -311,9 +298,6 @@ const weakest = computed(() => {
   );
   return [...list].sort((a, b) => (a.mastery ?? 1) - (b.mastery ?? 1))[0] ?? null;
 });
-
-const pct = (value?: number | null) =>
-  typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
 
 const conclusion = computed(() => {
   // 三来源优先级（docs/05 §3.8）：到期复习 > 逾期计划 > 薄弱补漏 > 新知识推进
@@ -391,13 +375,6 @@ const partialErrorText = computed(() =>
 
 const errorTypeLabel = (value?: string | null) => {
   return value ? ERROR_LABELS[value] ?? value : "未标注";
-};
-
-const layerLabel = (layer?: string) => {
-  if (layer === "CONSOLIDATE") return "同点巩固";
-  if (layer === "VARIANT") return "变式迁移";
-  if (layer === "ADVANCE") return "进阶挑战";
-  return layer || "推荐";
 };
 
 let loadSeq = 0;
