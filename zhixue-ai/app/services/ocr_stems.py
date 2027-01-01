@@ -182,13 +182,13 @@ def _read_round(sample, refs, *, single=False):
     return "O" if a < b else "0"
 
 
-def _table_letter(sample, refs):
+def _table_letter(sample, refs, second):
     """两个数字参照都明显远于字母才恢复 O。只处理首读为 0 的位置。"""
     import numpy as np
 
-    letter, zero, separation, second = refs
-    if sample is None or second is None:
+    if sample is None or second is None or refs is None:
         return None
+    letter, zero, separation = refs[:3]
     d_letter = float(np.abs(sample - letter).mean())
     d_zero = min(float(np.abs(sample - x).mean()) for x in (zero, second))
     if (d_letter <= .075 and d_zero >= .12 and d_zero >= 2 * d_letter
@@ -304,7 +304,7 @@ def paired_fields(items, gray):
         sample = _round_vector(source[4+index])
         value = _read_round(sample, refs, single=True)
         if value is None and name[1] == "0":
-            value = _table_letter(sample, refs)
+            value = _table_letter(sample, refs, refs[3])
         if value and value != name[1]:
             pos = table.start(1) + index
             result[1] = table.string[:pos] + value + table.string[pos+1:]
