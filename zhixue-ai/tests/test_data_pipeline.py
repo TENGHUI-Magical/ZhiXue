@@ -5,11 +5,13 @@ import asyncio
 import json
 import random
 
+import httpx
 import pytest
 
 # data_pipeline 依赖 numpy（requirements.txt 已声明）；CI 的 requirements-dev 故意不装 numpy
 # 以覆盖 vector_index 的纯 Python 回退，因此这里缺依赖时整模块跳过，而不是收集期报错。
-np = pytest.importorskip("numpy")
+pytest.importorskip("numpy")
+import numpy as np
 
 from app.services.ocr_quality import aggregate_confidence, wilson_lower_bound
 from data_pipeline import calibration as cal
@@ -287,10 +289,13 @@ def test_only_one_edit_can_be_sampled_per_position_even_after_extreme_overrecogn
 
 def test_calibration_rejects_invalid_prior_and_handles_empty_evidence():
     assert cal.fit([])["errorRates"] == cal.DEFAULT_RATES
-    for kwargs in ({"prior_strength": -1}, {"prior_strength": 0}, {"alpha": float("nan")},
-                   {"prior": dict(cal.DEFAULT_RATES, p_insert=1.1)}):
+    for strength in (-1, 0):
         with pytest.raises(ValueError):
-            cal.fit([], **kwargs)
+            cal.fit([], prior_strength=strength)
+    with pytest.raises(ValueError):
+        cal.fit([], alpha=float("nan"))
+    with pytest.raises(ValueError):
+        cal.fit([], prior=dict(cal.DEFAULT_RATES, p_insert=1.1))
 
 
 def test_fit_shrinks_zero_error_sample_toward_prior():
@@ -339,12 +344,8 @@ def test_extract_text_regex_fallback_still_follows_links(monkeypatch):
     assert links == ["/a?x=1&y=2", "b.html"]
 
 
-class _FakeResponse:
-    status_code = 200
-    headers = {"content-type": "text/html"}
-
-    def __init__(self, text: str) -> None:
-        self.text = text
+def _html_response(text: str) -> httpx.Response:
+    return httpx.Response(200, headers={"content-type": "text/html"}, text=text)
 
 
 class _FakeCrawler(WebCrawler):
@@ -361,7 +362,7 @@ class _FakeCrawler(WebCrawler):
         self.peak = max(self.peak, self.active)
         await asyncio.sleep(self.delay)
         self.active -= 1
-        return _FakeResponse(f"<html><head><title>{url}</title></head>"
+        return _html_response(f"<html><head><title>{url}</title></head>"
                              f"<body><p>{url} 正文</p></body></html>")
 
 
@@ -394,7 +395,7 @@ class _WaveCrawler(WebCrawler):
             self.wave_peak = max(self.wave_peak, self.active)
         await asyncio.sleep(self.delay)
         self.active -= 1
-        return _FakeResponse(f"<html><body><p>{url} 正文</p></body></html>")
+        return _html_response(f"<html><body><p>{url} 正文</p></body></html>")
 
 
 def test_crawler_workers_survive_empty_queue_for_link_wave(monkeypatch):
@@ -417,7 +418,7 @@ def test_crawler_workers_survive_empty_queue_for_link_wave(monkeypatch):
 
 
 def test_dataset_build_end_to_end(tmp_path):
-    """端到端冒烟：JSONL 输入 → 去重 → 清洗 → 分层 → 增广 → 三格式输出。"""
+    """端到端冒烟：JSONL 输入 → 去重 → 分层 → 训练集过滤与增广 → JSONL 和 CSV 输出。"""
     rows = []
     for i in range(30):
         rows.append({"text": f"知识点{i}：事务的ACID特性包括原子性和一致性第{i}号" * 2,
@@ -438,3 +439,105 @@ def test_dataset_build_end_to_end(tmp_path):
              (tmp_path / "out" / "train.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(train) == stats["train"]
     assert all(set(r) >= {"input", "target", "synthetic"} for r in train if r.get("synthetic"))
+
+
+def test_augmentation_keeps_clean_validation_and_test_sets(tmp_path):
+    rng = random.Random(87)
+    rows = [dict(id=f"p{i}", source="one", text="".join(rng.choices("abcdefghijk1234567890", k=30)))
+            for i in range(40)]
+    path = tmp_path / "input.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    plain, noisy = tmp_path / "clean", tmp_path / "augmented"
+    ds.build([path], plain, augment=0, seed=83)
+    ds.build([path], noisy, augment=180, seed=83)
+    for name in ("val", "test"):
+        for ext in ("jsonl", "csv"):
+            assert (plain / f"{name}.{ext}").read_bytes() == (noisy / f"{name}.{ext}").read_bytes()
+    train = [json.loads(row) for row in (noisy / "train.jsonl").read_text("utf-8").splitlines()]
+    originals = {row["text"] for row in train if not row.get("synthetic")}
+    targets = [row["target"] for row in train if row.get("synthetic")]
+    assert len(originals) == 32 and len(targets) == 180
+    assert set(targets) <= originals
+
+
+def test_rebuilding_an_empty_split_does_not_reuse_an_old_test_file(tmp_path):
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"text":"article"}\n', encoding="utf-8")
+    out = tmp_path / "out"
+    ds.build([path], out, ratios=(0, 0, 1))
+    assert (out / "test.jsonl").read_text("utf-8").strip()
+    ds.build([path], out, ratios=(1, 0, 0))
+    assert not (out / "test.jsonl").read_text("utf-8").strip()
+    assert not (out / "test.csv").read_text("utf-8-sig").strip()
+
+
+def test_iqr_filter_ignores_unknown_and_nonfinite_lengths():
+    rows = [{"textLen": n} for n in [10] * 10 + [float("nan"), float("inf"), None, 9999]]
+    kept, removed = ds.iqr_filter(rows)
+    assert removed == [rows[-1]]
+    assert kept == rows[:-1]
+
+
+def test_ocr_adapter_respects_injected_engine_and_rejects_unknown_names():
+    from types import SimpleNamespace
+
+    from data_pipeline.ocr_pipeline import _engine_lines
+
+    image = np.zeros((5, 5), dtype=np.uint8)
+    def rapid(_):
+        return [[None, " a ", .8]], 0
+
+    paddle = SimpleNamespace(ocr=lambda _, cls: [[[None, (" b ", .9)]]])
+    easy = SimpleNamespace(readtext=lambda _: [[None, " c ", .85]])
+    tess = SimpleNamespace(Output=SimpleNamespace(DICT="dict"), image_to_data=lambda *args, **kwargs:
+                           {"text": ["d", "noise"], "conf": ["78", "-1"]})
+    assert _engine_lines("rapidocr", rapid, image) == [("a", .8)]
+    assert _engine_lines("paddleocr", paddle, image) == [("b", .9)]
+    assert _engine_lines("easyocr", easy, image) == [("c", .85)]
+    assert _engine_lines("tesseract", tess, image) == [("d", .78)]
+    with pytest.raises(ValueError):
+        _engine_lines("missing", tess, image)
+    with pytest.raises(TypeError):
+        _engine_lines("rapidocr", object(), image)
+    for name, bad in [("rapidocr", lambda _: 1),
+                      ("paddleocr", SimpleNamespace(ocr=lambda _, cls: 1)),
+                      ("easyocr", SimpleNamespace(readtext=lambda _: 1)),
+                      ("tesseract", SimpleNamespace(Output=tess.Output, image_to_data=lambda *a, **k: {}))]:
+        with pytest.raises(TypeError, match="返回格式"):
+            _engine_lines(name, bad, image)
+
+
+def test_excludes_dirty_ocr_rows_before_dedup_and_augmentation(tmp_path):
+    path = tmp_path / "ocr.jsonl"
+    original = [{"text": "待核对的低质文字", "dirty": True}, {"text": "已确认文本", "dirty": False}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in original), encoding="utf-8")
+    stats = ds.build([path], tmp_path / "sets", augment=40, ratios=(1, 0, 0))
+    assert stats["input"] == 2
+    assert stats["dirty_excluded"] == 1
+    rows = (tmp_path / "sets/train.jsonl").read_text("utf-8").splitlines()
+    assert all(row.get("target", row.get("text")) == "已确认文本" for row in map(json.loads, rows))
+    assert [json.loads(line) for line in path.read_text("utf-8").splitlines()] == original
+
+
+def test_reprocessed_pairs_never_become_clean_examples(tmp_path):
+    path = tmp_path / "in.jsonl"
+    raw = [{"text": "原文"}, {"synthetic": True, "input": "原丈", "target": "原文"}]
+    path.write_text("".join(json.dumps(row) + "\n" for row in raw), encoding="utf-8")
+    stats = ds.build([path], tmp_path / "out", ratios=(0, 0, 1))
+    assert stats["test"] == 1
+    assert stats["synthetic_excluded"] == 1
+    assert json.loads((tmp_path / "out/test.jsonl").read_text("utf-8"))["text"] == "原文"
+
+
+def test_holdout_keeps_extreme_lengths_and_never_fits_the_training_filter(tmp_path):
+    texts = ["a1", "b2", "c3", "d4", "e5", "f6", "g7", "h8", "超长文本" * 100]
+    src = tmp_path / "input.jsonl"
+    src.write_text("".join(json.dumps({"text": t}) + "\n" for t in texts), encoding="utf-8")
+    out = tmp_path / "out"
+    stats = ds.build([src], out, ratios=(0, 0, 1), augment=20)
+    assert stats["iqr_outliers_removed"] == 0
+    assert stats["synthetic_generated"] == 0
+    assert {json.loads(s)["text"] for s in (out / "test.jsonl").read_text("utf-8").splitlines()} == set(texts)
+    stats = ds.build([src], out, ratios=(1, 0, 0))
+    assert stats["iqr_outliers_removed"] == 1
+    assert stats["train"] == len(texts) - 1

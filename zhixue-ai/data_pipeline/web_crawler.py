@@ -69,7 +69,9 @@ def extract_text(html: str) -> tuple[str, str, list[str]]:
             tag.decompose()
         title = (soup.title.string or "").strip() if soup.title else ""
         for anchor in soup.find_all("a", href=True):
-            links.append(anchor["href"])
+            href = anchor["href"]
+            if isinstance(href, str):
+                links.append(href)
         return title, _WS_RE.sub(" ", soup.get_text(" ", strip=True)), links
     title_match = _re.search(r"<title[^>]*>(.*?)</title>", html, _re.S | _re.I)
     title = _WS_RE.sub(" ", title_match.group(1)).strip() if title_match else ""

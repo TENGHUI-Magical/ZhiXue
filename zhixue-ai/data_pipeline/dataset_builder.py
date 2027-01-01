@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""训练集构建器：去重 → 异常清洗 → 分层抽样 → 蒙特卡洛增广 → 标准格式输出。
+"""训练集构建器：去重 → 分层抽样 → 训练集长度过滤与蒙特卡洛增广 → 标准格式输出。
 
 数学内核
 --------
@@ -11,8 +11,8 @@
    峰值内存 O(block·n) 而非 O(n²)，不随样本数平方膨胀。
 2. IQR 异常清洗：字段 x 的界为 $[Q_1-1.5\\,\\mathrm{IQR},\\ Q_3+1.5\\,\\mathrm{IQR}]$。
 3. 分层抽样：按标签分组内先 shuffle 再按比例切分（最大余数法配平整数配额），
-   保证 train/val/test 标签分布一致（避免分布漂移）。
-4. 蒙特卡洛增广（OCR 后处理训练对）：对干净文本按几何分布施加
+   验证集和测试集仅保留原始样本，训练集可在切分后增广。
+4. 蒙特卡洛增广（OCR 后处理训练对）：从训练集抽取干净文本，按设定概率施加
    删字 p_d / 插字 p_i / 形近替换 p_s 三种算子，生成 (损坏文本, 干净文本)
    序列对；确定性由种子保证，可复现。
 
@@ -26,6 +26,7 @@ import argparse
 import csv
 import hashlib
 import json
+import math
 import random
 import sys
 import unicodedata
@@ -180,7 +181,10 @@ def dedup(records: list[dict], *, threshold: float = 0.85,
 def iqr_filter(records: list[dict], *, field: str = "textLen",
                k: float = 1.5) -> tuple[list[dict], list[dict]]:
     """四分位距准则清洗数值字段；字段缺失的记录保留（无证据不剔除）。"""
-    values = [r.get(field) for r in records if isinstance(r.get(field), (int, float))]
+    def valid(v: object) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+    values = [float(r[field]) for r in records if valid(r.get(field))]
     if len(values) < 4:
         return list(records), []
     q1, q3 = np.percentile(values, [25, 75])
@@ -189,7 +193,7 @@ def iqr_filter(records: list[dict], *, field: str = "textLen",
     kept, outliers = [], []
     for r in records:
         v = r.get(field)
-        if isinstance(v, (int, float)) and (v < low or v > high):
+        if valid(v) and (v < low or v > high):
             outliers.append(r)
         else:
             kept.append(r)
@@ -328,8 +332,7 @@ def write_outputs(name: str, records: list[dict], out_dir: Path,
                   formats: tuple[str, ...] = ("jsonl", "csv")) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
-    if not records:
-        return written
+    # 本次分区为空也要输出空文件，避免复用上次的测试样本。
     if "jsonl" in formats:
         path = out_dir / f"{name}.jsonl"
         with path.open("w", encoding="utf-8") as handle:
@@ -341,7 +344,8 @@ def write_outputs(name: str, records: list[dict], out_dir: Path,
         keys = sorted({k for r in records for k in r})
         with path.open("w", encoding="utf-8-sig", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=keys, extrasaction="ignore")
-            writer.writeheader()
+            if keys:
+                writer.writeheader()
             writer.writerows(records)
         written.append(path)
     if "parquet" in formats:
@@ -366,20 +370,24 @@ def build(input_paths: list[Path], out_dir: Path, *, label_key: str = "source",
                 line = line.strip()
                 if line:
                     records.append(json.loads(line))
+    stats: dict[str, int | list[str]] = {"input": len(records)}
+    stats["dirty_excluded"] = sum(r.get("dirty") is True for r in records)
+    records = [r for r in records if r.get("dirty") is not True]
+    # 再次读取已生成的文件时，排除旧训练对，避免原文答案混进留出集。
+    stats["synthetic_excluded"] = sum(r.get("synthetic") is True for r in records)
+    records = [r for r in records if r.get("synthetic") is not True]
     for r in records:
         r.setdefault("textLen", len(r.get("text", "")))
-    stats = {"input": len(records)}
 
     records, duplicates = dedup(records, threshold=dedup_threshold)
     stats["duplicates_removed"] = len(duplicates)
-    records, outliers = iqr_filter(records)
+    # 先切分原文。长度分布只从训练集估计，验证集、测试集保留原本的长短题。
+    train, val, test = stratified_split(records, label_key=label_key, ratios=ratios, seed=seed)
+    train, outliers = iqr_filter(train)
     stats["iqr_outliers_removed"] = len(outliers)
-
-    synthetic = monte_carlo_augment(records, augment, seed=seed, label_key=label_key,
+    synthetic = monte_carlo_augment(train, augment, seed=seed, label_key=label_key,
                                     calibration=calibration)
-    all_records = records + synthetic
-    train, val, test = stratified_split(all_records, label_key=label_key,
-                                        ratios=ratios, seed=seed)
+    train.extend(synthetic)
 
     outputs = []
     for name, split in (("train", train), ("val", val), ("test", test)):
@@ -391,7 +399,7 @@ def build(input_paths: list[Path], out_dir: Path, *, label_key: str = "source",
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="训练集构建：去重/清洗/分层/增广")
+    parser = argparse.ArgumentParser(description="训练集构建：去重/分层/训练集过滤与增广")
     parser.add_argument("--input", nargs="+", required=True, help="输入 JSONL 文件")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--label-key", default="source")

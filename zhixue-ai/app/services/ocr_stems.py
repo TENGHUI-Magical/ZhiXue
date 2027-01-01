@@ -27,6 +27,27 @@ def features(mask):
     return np.append(pixels.ravel(), [*profile, 1.])
 
 
+def suffix_class(mask):
+    """后缀判别器只为已有的双字校核提供反证，不单独更改原文。"""
+    import cv2 as cv
+    import numpy as np
+    from app.services._ocr_suffix_weights import HIDDEN, OUTPUT
+
+    if mask is None or not mask.size or not (peak := float(mask.max())) > 0:
+        return None
+    y, x = np.nonzero(mask >= .5 * peak)
+    patch = mask[y.min():y.max()+1, x.min():x.max()+1]
+    h, w = patch.shape
+    if h < 12 or w > h:
+        return None
+    grid = cv.resize((patch / peak).astype(np.float32), (6, 8), interpolation=cv.INTER_AREA)
+    vector = np.append(grid.ravel(), [w/h, 1.])
+    logits = np.append(np.tanh(vector @ np.asarray(HIDDEN)), 1.) @ np.asarray(OUTPUT)
+    scores = np.exp(logits - logits.max())
+    prob = scores / scores.sum()
+    return "1" if prob[1] >= .96 else "l" if prob[0] >= .96 else None
+
+
 def _letter_score(x) -> float:
     import numpy as np
     from app.services._ocr_stem_weights import WEIGHTS
@@ -150,7 +171,12 @@ def _round_refs(items, gray, source):
         if zero is not None:
             separation = float(np.abs(letter - zero).mean())
             if separation >= .085:
-                return letter, zero, separation
+                # 同一整数中确实有两个 0 时，第二个独立字位可辅助核对单次出现的表名。
+                next_zero = number[1].find("0", number[1].index("0") + 1)
+                extra = None
+                if next_zero >= 0:
+                    extra = _round_vector(digits[pos + next_zero - number[1].index("0")])
+                return letter, zero, separation, extra
     return None
 
 
@@ -159,13 +185,29 @@ def _read_round(sample, refs, *, single=False):
 
     if sample is None or refs is None:
         return None
-    letter, zero, separation = refs
+    letter, zero, separation = refs[:3]
     a, b = np.abs(sample-letter).mean(), np.abs(sample-zero).mean()
     # 表名只出现一次，没有第二个字段相互印证，要求更接近参照。
     limit, margin = (.05, .55) if single else (.10, .45)
     if min(a, b) > limit or abs(a-b) < margin*separation:
         return None
     return "O" if a < b else "0"
+
+
+def _table_letter(sample, refs, second):
+    """两个数字参照都明显远于字母才恢复 O。只处理首读为 0 的位置。"""
+    import numpy as np
+
+    if sample is None or second is None or refs is None:
+        return None
+    letter, zero, separation = refs[:3]
+    d_letter = float(np.abs(sample - letter).mean())
+    d_zero = min(float(np.abs(sample - x).mean()) for x in (zero, second))
+    if (d_letter <= .075 and d_zero >= .12 and d_zero >= 2 * d_letter
+            and d_zero - d_letter >= .60 * separation
+            and float(np.abs(second - zero).mean()) <= .08):
+        return "O"
+    return None
 
 
 def _round_suffix(items, gray, columns, test, refs):
@@ -272,8 +314,196 @@ def paired_fields(items, gray):
     result = _paired_column(items, gray, columns, test, refs)
     if name and refs and source:
         index = name.start(1)
-        value = _read_round(_round_vector(source[4+index]), refs, single=True)
+        sample = _round_vector(source[4+index])
+        value = _read_round(sample, refs, single=True)
+        if value is None and name[1] == "0":
+            value = _table_letter(sample, refs, refs[3])
         if value and value != name[1]:
             pos = table.start(1) + index
             result[1] = table.string[:pos] + value + table.string[pos+1:]
     return result
+
+
+def _size(mask):
+    import numpy as np
+
+    if mask is None or not mask.size or not mask.max() > 0:
+        return None
+    y, x = np.nonzero(mask >= .5 * mask.max())
+    return np.array([int(x.max()-x.min()+1), int(y.max()-y.min()+1)])
+
+
+def round_vote(sample, letter, zeros):
+    """固定尺寸缩放会抹去宽高差。用同页像素尺寸区分同形但不同宽高的 O 和 0。"""
+    import numpy as np
+
+    if not zeros:
+        return None
+    masks = [sample, letter, *zeros]
+    sizes = [size for m in masks if (size := _size(m)) is not None]
+    if len(sizes) != len(masks):
+        return None
+    dims = np.stack(sizes)
+    if dims[:, 1].min() < 16 or dims[:, 1].max() > 1.4 * dims[:, 1].min():
+        return None
+    # 数字样本相互矛盾，或字母和数字没有稳定的形态差别时，保留原读。
+    if np.ptp(dims[2:], axis=0).max() > 2:
+        return None
+    separation = np.abs(dims[1] - np.median(dims[2:], axis=0))
+    if separation.max() < 3:
+        return None
+    vectors = [v for m in masks if (v := _round_vector(m)) is not None]
+    if len(vectors) != len(masks):
+        return None
+    # 先比实际宽高，再检查轮廓，防止把相近尺寸的其他字母当成 O。
+    distances = np.max(np.abs(dims[1:] - dims[0]), axis=1)
+    a, b = distances[0], distances[1:].min()
+    if min(a, b) > 1 or abs(a-b) < 2:
+        return None
+    target = 1 if a < b else 2 + int(np.argmin(distances[1:]))
+    if np.abs(vectors[0] - vectors[target]).mean() > .105:
+        return None
+    return "O" if a < b else "0"
+
+
+def _restore_separator(gray, row, selected=None):
+    """检测框可能裁掉基线下的横画。仅核对已在投影列中出现过的字段。"""
+    import numpy as np
+
+    box, text, score = row
+    m = re.fullmatch(r"(?:WHERE|AND|OR)\s+([a-zA-Z]\w{0,58}) +([01Ol])\s*(?:[<>]=?|<>|!=|=)\s*\d{1,12}",
+                     text, re.ASCII)
+    if selected is None:
+        m = re.fullmatch(r"SELECT\s+([a-zA-Z]\w{0,58}) +([0O])(?:\s*,\s*[a-zA-Z]\w{0,62})?", text, re.ASCII)
+    if not m or not .90 <= score <= 1 or (selected is not None and m[1] + "_" + m[2] not in selected):
+        return text
+    corners = np.asarray(box, dtype=float)
+    if corners.shape != (4, 2) or not np.isfinite(corners).all():
+        return text
+    left, top = np.floor(corners.min(axis=0)).astype(int)
+    right, bottom = np.ceil(corners.max(axis=0)).astype(int)
+    h = bottom - top
+    if not (16 <= h <= 240 and 40 <= right-left <= 1600 and 0 <= left < right <= gray.shape[1]
+            and 0 <= top < bottom <= gray.shape[0]):
+        return text
+    patch = gray[top:bottom+h//5, left:right]
+    dark, paper = np.percentile(patch[:h], [7, 85])
+    if paper - dark < 70:
+        return text
+    ink = patch < (dark+paper)/2
+    # 横画须位于正文下方，两侧紧邻正文笔画，并且只出现一次。
+    baseline = np.flatnonzero(ink[:h].sum(axis=1) > .09 * (right-left))
+    if not len(baseline):
+        return text
+    y = baseline[-1] + 1
+    # 下方扩展区域可能已经进入下一行，遇到成片正文即停止。
+    following = np.flatnonzero(ink[h:].sum(axis=1) > .09 * (right-left))
+    if len(following):
+        ink = ink[:h + following[0]]
+    cols = np.flatnonzero(ink[y:].any(axis=0))
+    if not len(cols):
+        return text
+    runs = np.split(cols, np.flatnonzero(np.diff(cols) > 1)+1)
+    marks = [r for r in runs if .26*h <= len(r) <= .85*h]
+    if len(marks) != 1:
+        return text
+    r = marks[0]
+    x, end = r[0], r[-1]+1
+    mark = ink[y:, x:end]
+    body = ink[h//4:y]
+    # 用字段长度约束横画的位置，排除常量、比较符和下一行的笔画。
+    before = len("".join(text[:m.end(1)].split()))
+    total = len("".join(text.split())) + 1
+    span = np.flatnonzero(body.any(axis=0))
+    if len(span) < 2:
+        return text
+    location = ((x + end) / 2 - span[0]) / (span[-1] - span[0])
+    if abs(location - (before + .5) / total) > .12:
+        return text
+    if (mark.sum(axis=1).max() < .8*len(r) or mark.any(axis=1).sum() > .12*h
+            or body[:, x+2:end-2].any() or not body[:, max(0, x-h//3):x].any()
+            or not body[:, end:end+h//3].any()):
+        return text
+    return text[:m.end(1)] + "_" + text[m.start(2):]
+
+
+def review_identifiers(rows, gray):
+    """在整行复读完成后逐字比对。不按列名投票，不改数字常量、运算符及别名。"""
+    texts = [row[1] for row in rows]
+    if gray is None or not 3 <= len(rows) <= 6:
+        return texts
+    col = r"[a-zA-Z_]\w{0,62}"
+    projection = re.compile(rf"SELECT\s+({col}(?:\s*,\s*{col}){{0,10}})", re.ASCII)
+    select = projection.fullmatch(texts[0])
+    source = re.fullmatch(rf"FROM\s+({col})", texts[1], re.ASCII)
+    if not source:
+        return texts
+    original = texts.copy()
+    if not select:
+        texts[0] = _restore_separator(gray, rows[0])
+        select = projection.fullmatch(texts[0])
+        if not select:
+            return original
+    selected = {field.strip() for field in select[1].split(",")}
+    rows = list(rows)
+    rows[0] = (rows[0][0], texts[0], rows[0][2])
+    for i in range(2, len(rows)):
+        box, _, score = rows[i]
+        texts[i] = _restore_separator(gray, rows[i], selected)
+        rows[i] = (box, texts[i], score)
+    if texts[0] != original[0] and not any(
+            texts[i] != original[i] and texts[i].split()[1] == select[1].split(",")[0].strip()
+            for i in range(2, len(rows))):
+        return original
+    fields = []
+    anchors = []
+    for i, text in enumerate(texts[2:], 2):
+        clause = "WHERE" if i == 2 else "(?:AND|OR)"
+        condition = re.fullmatch(rf"{clause}\s+({col})\s*(?:[<>]=?|<>|!=|=)\s*(\d{{1,12}})", text, re.ASCII)
+        if not condition:
+            return original
+        fields.append((i, condition.start(1), condition[1]))
+        anchors.extend((i, condition.start(2)+j) for j, c in enumerate(condition[2]) if c == "0")
+    fields.extend((0, m.start(), m[0]) for m in re.finditer(col, texts[0], re.ASCII) if m.start() >= select.start(1))
+    edits = [(i, start+len(name)-1) for i, start, name in fields if name.endswith(("_O", "_0"))]
+    name = re.fullmatch(r"[a-zA-Z]{2,26}([0O])\d{1,5}", source[1])
+    if name:
+        edits.append((1, source.start(1) + name.start(1)))
+    first = fields[0][2]
+    repeated = [(i, start) for i, start, field in fields if field == first]
+    vertical = (first.endswith("_1") and "l" in first[:-2] and len(repeated) == 2
+                and repeated[-1][0] == 0 and not any(
+                    n != first and n[:-1].lower() == first[:-1].lower() for _, _, n in fields))
+    if not (edits and anchors) and not vertical:
+        return texts
+    ink = [_aligned_ink(gray, item) or [] for item in rows]
+    if not ink[1]:
+        return texts
+
+    def glyph(i, pos):
+        return ink[i][len("".join(texts[i][:pos].split()))]
+
+    if vertical and all(ink[i] for i, _ in repeated):
+        # 已读出的小写 l 是页内参照。两处后缀和参照都要匹配，不能把合法数字统一成字母。
+        import numpy as np
+
+        masks = [glyph(i, start+offset) for i, start in repeated
+                 for offset in (first.index("l"), len(first)-1)]
+        vectors = [v for m in masks if (v := features(m)) is not None]
+        dims = [size for m in masks if (size := _size(m)) is not None]
+        if len(vectors) == len(dims) == len(masks) and all(_letter_score(v) >= .76 for v in vectors):
+            sizes = np.stack(dims)
+            if (np.ptp(sizes, axis=0).max() <= 1
+                    and all(suffix_class(m) != "1" for m in masks[1::2])
+                    and all(np.abs(v[:48]-vectors[0][:48]).mean() <= .095 for v in vectors)):
+                for i, start in repeated:
+                    pos = start + len(first)-1
+                    texts[i] = texts[i][:pos] + "l" + texts[i][pos+1:]
+
+    zeros = [glyph(i, pos) for i, pos in anchors if ink[i]][:4]
+    for i, pos in edits:
+        if ink[i]:
+            result = round_vote(glyph(i, pos), ink[1][2], zeros)
+            if result:
+                texts[i] = texts[i][:pos] + result + texts[i][pos+1:]
+    return texts

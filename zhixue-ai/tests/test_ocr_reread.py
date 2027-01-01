@@ -92,6 +92,22 @@ def test_deadline_rejects_incomplete_retries(monkeypatch):
     assert len(calls) == 1
 
 
+@pytest.mark.parametrize("score", [.74996, .75, .75001])
+def test_line_score_preserves_which_side_of_alert_threshold_it_was_on(monkeypatch, score):
+    image = pytest.importorskip("PIL.Image")
+    pytest.importorskip("numpy")
+    from app.routers import ocr
+
+    def engine(*args, **kwargs):
+        return [[[[2, 2], [150, 2], [150, 40], [2, 40]], "关系数据库", score]], []
+
+    monkeypatch.setattr(ocr, "_get_engine", lambda: engine)
+    data = io.BytesIO()
+    image.new("RGB", (160, 50), "white").save(data, "PNG")
+    result = ocr._recognize(data.getvalue())
+    assert (result.lines[0].score < .75) == (score < .75)
+
+
 def test_route_uses_crops_but_keeps_low_score(monkeypatch):
     image = pytest.importorskip("PIL.Image")
     pytest.importorskip("numpy")

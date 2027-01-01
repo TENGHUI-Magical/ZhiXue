@@ -252,6 +252,66 @@ _INSERT_HEADER = re.compile(r"INSERT\s+INTO\s+[a-z_]\w*\s+VALUES", re.ASCII | re
 
 
 
+_AGGREGATE = re.compile(
+    r"SELECT\s*([a-z]\w{0,62})\s*,\s*(COUNT|SUM|AVG|MIN|MAX)\s*[(C]\s*([a-z]\w{0,62}(?:-[a-z]\w*)?)\s*\)",
+    re.ASCII | re.I,
+)
+
+
+def _aggregate_line(text: str):
+    match = _AGGREGATE.fullmatch(text)
+    return f"SELECT {match[1]}, {match[2].upper()}({match[3]})" if match else None
+
+
+def _replacement_number(gray, box, digits, read):
+    """划改数字和新值必须分离。旧值中部有长横贯穿多笔，右侧须经两次独立裁剪复核。"""
+    import numpy as np
+
+    xs, ys = zip(*box)
+    x, y, r, b = map(round, (min(xs), min(ys), max(xs), max(ys)))
+    h = b-y
+    if not (28 <= h <= 180 and 4*h < r-x < 22*h and 0 <= x < r <= gray.shape[1] and 0 <= y < b <= gray.shape[0]):
+        return None
+    patch = gray[y:b, x:r]
+    dark, paper = np.percentile(patch, [2, 85])
+    if paper-dark < 70:
+        return None
+    ink = patch < (dark+paper)/2
+    cols = np.flatnonzero(ink.any(axis=0))
+    gaps = np.flatnonzero(np.diff(cols) > .17*h)
+    for cut in reversed(gaps):
+        end = int(cols[cut])+1
+        if end < .53*(r-x):
+            break
+        start = int(cols[cut+1])
+        if not .3*h < cols[-1]-start < 2*h:
+            continue
+        left = max(0, end-round(2*h))
+        # 允许斜划线，逐列投影后检查上下两侧都有独立的数字笔画。
+        middle = ink[round(.34*h):round(.68*h), left:end].any(axis=0)
+        absent = np.flatnonzero(~middle)
+        l = left + (int(absent[-1])+1 if len(absent) else 0)
+        if end-l < 1.05*h:
+            continue
+        band = ink[:, l:end]
+        line = int(band[round(.34*h):round(.68*h)].sum(axis=1).argmax()) + round(.34*h)
+        pad = round(.10*h)
+        if (band[line].sum() < .33*(end-l) or
+                min(band[:line-pad].any(axis=0).sum(), band[line+pad:].any(axis=0).sum()) < .16*h):
+            continue
+        result = None
+        for margin in (.04, .12):
+            a = x+max(end+1, start-round(margin*h))
+            raw, score = read("original", [[a, y], [r, y], [r, b], [a, b]])
+            val = raw.strip()
+            if (not .90 <= score <= 1 or not re.fullmatch(r"[1-9]\d{0,5}", val, re.ASCII)
+                    or not digits.endswith(val) or (result and val != result)):
+                return None
+            result = val
+        return result
+    return None
+
+
 def recover_rows(items: Sequence, read: Reader) -> list:
     """方向分类偶尔会颠倒一整行。低分宽行最多复读两行，仍不可靠的按原门槛过滤。"""
     result = []
@@ -279,6 +339,8 @@ def recover_rows(items: Sequence, read: Reader) -> list:
                             if re.fullmatch(r"SELECT\s+[\w.,， -]{3,100}\s+FROM\s+\w+[.;]?", value, re.ASCII | re.I):
                                 value = re.sub(r"(?i)^(SELECT)\s+|\s+(FROM)\s+",
                                                lambda m: "SELECT " if m[1] else " FROM ", value)
+                            elif aggregate := _aggregate_line(value):
+                                value = aggregate
                             elif not _PAIR.fullmatch(value):
                                 break
                             if first and first != value:
@@ -677,7 +739,15 @@ def refine_texts(items: Sequence, read: Reader, gray=None) -> list[str]:
                   and re.fullmatch(r"[a-zA-Z ]{5,64}", text) and re.match(r"^\(\s*'", texts[i+1]))
         mixed = gray is not None and score < .96 and _MIXED_HEADER.fullmatch(text)
         sample = box
-        if gray is not None and text in ("<", ">") and 0 < i < len(items)-1:
+        edited = gray is not None and score < .95 and re.fullmatch(
+            r"((?:WHERE\s+)?[a-z]\w*\s*(?:<=|>=|=|<|>)\s*)\+(0{2,8}[1-9]\d{0,5})", text, re.I | re.ASCII)
+        aggregate_row = gray is not None and re.fullmatch(
+            r"S[A-Z]{4,7}\s*\w+[.,]\s*(?:COUNT|SUM|AVG|MIN|MAX)\s*C[\w-]+\)", text, re.I | re.ASCII)
+        embedded_zero = gray is not None and score < .92 and re.fullmatch(
+            r"FROM\s+([a-z]+)0([a-z]+_\d{1,6})", text, re.I | re.ASCII)
+        if edited or aggregate_row or embedded_zero:
+            plan = None
+        elif gray is not None and text in ("<", ">") and 0 < i < len(items)-1:
             try:
                 retry = _isolated_comparison(items, i, text, gray)
             except (ValueError, TypeError, IndexError) as exc:
@@ -739,6 +809,26 @@ def refine_texts(items: Sequence, read: Reader, gray=None) -> list[str]:
             return read(sample if region is None else region, variant)
 
         try:
+            if edited:
+                number = _replacement_number(gray, box, edited[2], crop)
+                if number:
+                    texts[i] = edited[1] + number
+                continue
+            if aggregate_row:
+                votes = [val for mode in ("upright_contrast", "upright_wide")
+                         for raw, conf in [crop(mode)] if .88 <= conf <= 1 and (val := _aggregate_line(raw))]
+                if len(votes) == 2 and votes[0] == votes[1]:
+                    texts[i] = votes[0]
+                continue
+            if embedded_zero:
+                target = embedded_zero[1] + "o" + embedded_zero[2]
+                for mode, floor in (("upright_contrast", .92), ("upright_wider", .85)):
+                    raw, conf = crop(mode)
+                    if not floor <= conf <= 1 or re.sub(r"^(?i:FROM)\s+", "", raw) != target:
+                        break
+                else:
+                    texts[i] = "FROM " + target
+                continue
             if table:
                 texts[i] = _table_read(text, table, box, gray, crop)
                 continue

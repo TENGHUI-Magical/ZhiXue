@@ -11,8 +11,7 @@
 
 置信度过滤（app.services.ocr_quality）：
     行级：score < line_floor 直接剔除（默认 0.5）；
-    页级：Wilson 95% 下界 < page_floor 判为脏样本（默认 0.60），
-    单行高置信无法伪装整页合格（n_eff 修正）。
+    页级：加权分低于 0.80，或加权分低于 0.90 且 Wilson 下界低于 page_floor 时转人工。
 
 用法（在 zhixue-ai 目录执行）：
     python -m data_pipeline.ocr_pipeline --images data/upload/ --out data/ocr_out.jsonl
@@ -23,6 +22,7 @@ import argparse
 import json
 import sys
 import time
+from importlib import import_module
 from pathlib import Path
 
 import numpy as np
@@ -40,18 +40,17 @@ def load_engine() -> tuple[str, object]:
     except Exception as exc:
         errors.append(f"rapidocr: {exc}")
     try:
-        from paddleocr import PaddleOCR
+        PaddleOCR = import_module("paddleocr").PaddleOCR
         return "paddleocr", PaddleOCR(use_angle_cls=True, lang="ch", show_log=False)
     except Exception as exc:
         errors.append(f"paddleocr: {exc}")
     try:
-        import easyocr
+        easyocr = import_module("easyocr")
         return "easyocr", easyocr.Reader(["ch_sim", "en"], verbose=False)
     except Exception as exc:
         errors.append(f"easyocr: {exc}")
     try:
-        import pytesseract
-        return "tesseract", pytesseract
+        return "tesseract", import_module("pytesseract")
     except Exception as exc:
         errors.append(f"tesseract: {exc}")
     raise SystemExit("无可用 OCR 引擎：\n  " + "\n  ".join(errors))
@@ -61,23 +60,45 @@ def _engine_lines(engine_name: str, engine: object, image: np.ndarray
                   ) -> list[tuple[str, float]]:
     """统一各引擎输出为 [(text, score), ...]。"""
     if engine_name == "rapidocr":
-        raw, _ = engine(image)
+        if not callable(engine):
+            raise TypeError("RapidOCR 实例不可调用")
+        response = engine(image)
+        if not isinstance(response, (tuple, list)) or len(response) != 2:
+            raise TypeError("RapidOCR 返回格式错误")
+        raw = response[0]
         return [(str(item[1]).strip(), float(item[2])) for item in raw or []
                 if str(item[1]).strip()]
     if engine_name == "paddleocr":
-        raw = engine.ocr(image, cls=True)
+        recognize = getattr(engine, "ocr", None)
+        if not callable(recognize):
+            raise TypeError("PaddleOCR 缺少 ocr 方法")
+        raw = recognize(image, cls=True)
+        if raw is not None and not isinstance(raw, (list, tuple)):
+            raise TypeError("PaddleOCR 返回格式错误")
         result = []
         for page in raw or []:
             for item in page or []:
                 result.append((str(item[1][0]).strip(), float(item[1][1])))
         return [(t, s) for t, s in result if t]
     if engine_name == "easyocr":
+        readtext = getattr(engine, "readtext", None)
+        if not callable(readtext):
+            raise TypeError("EasyOCR 缺少 readtext 方法")
+        rows = readtext(image)
+        if not isinstance(rows, (list, tuple)):
+            raise TypeError("EasyOCR 返回格式错误")
         return [(str(item[1]).strip(), float(item[2]))
-                for item in engine.readtext(image) if str(item[1]).strip()]
+                for item in rows if str(item[1]).strip()]
     # tesseract：无行级置信度时用 image_to_data 的 conf 列
-    import pytesseract
-    data = pytesseract.image_to_data(
-        image, lang="chi_sim+eng", output_type=pytesseract.Output.DICT)
+    if engine_name != "tesseract":
+        raise ValueError("不支持的 OCR 引擎")
+    to_data = getattr(engine, "image_to_data", None)
+    output = getattr(getattr(engine, "Output", None), "DICT", None)
+    if not callable(to_data) or output is None:
+        raise TypeError("Tesseract 接口缺少 image_to_data 或字典输出格式")
+    data = to_data(image, lang="chi_sim+eng", output_type=output)
+    if not isinstance(data, dict) or not {"text", "conf"} <= data.keys():
+        raise TypeError("Tesseract 返回格式错误")
     lines = []
     for text, conf in zip(data["text"], data["conf"]):
         text = str(text).strip()
@@ -143,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-deskew", action="store_true", help="跳过倾斜校正")
     parser.add_argument("--line-floor", type=float, default=0.5, help="行级置信度下限")
     parser.add_argument("--page-floor", type=float, default=0.60,
-                        help="页级 Wilson 下界下限（低于判脏）")
+                        help="加权分低于 0.90 时使用的 Wilson 下界门槛")
     args = parser.parse_args(argv)
 
     engine_name, engine = load_engine()
