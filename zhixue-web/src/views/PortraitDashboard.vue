@@ -354,10 +354,8 @@ useStudyDataRefresh(() => void load(true));
   /* 内紧外松：卡间大于卡内行距，卡片才成"块"而不是散落的白片（V1.1 §3.3） */
   gap: 20px;
 }
-.c4 { grid-column: span 4; }
 .c5 { grid-column: span 5; }
 .c7 { grid-column: span 7; }
-.c8 { grid-column: span 8; }
 .c12 { grid-column: span 12; }
 /* C 层子卡：外层 .content 已 24px 且自带模糊，页面卡片只做近实底 + 发丝边，不再叠 backdrop-filter */
 .page .dash > .el-card {
@@ -743,13 +741,13 @@ useStudyDataRefresh(() => void load(true));
 }
 
 @media (max-width: 1024px) {
-  .c4, .c5, .c7, .c8, .c12 { grid-column: span 12; }
+  .c5, .c7, .c12 { grid-column: span 12; }
 }
 @media (max-width: 768px) {
   .page-head { flex-direction: column; align-items: flex-start; }
   .dash { grid-template-columns: minmax(0, 1fr) !important; gap: 16px; }
   .dash > .el-card { grid-column: 1 / -1 !important; }
-  .c4, .c5, .c7, .c8, .c12 { grid-column: span 1; }
+  .c5, .c7, .c12 { grid-column: span 1; }
   .cap-row { grid-template-columns: 72px minmax(0, 1fr) 64px; gap: 8px; }
   .weak-head { align-items: flex-start; flex-wrap: wrap; gap: 4px 10px; }
   .weak-right { width: 100%; justify-content: space-between; }
