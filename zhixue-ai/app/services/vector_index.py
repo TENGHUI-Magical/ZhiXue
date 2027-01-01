@@ -197,7 +197,8 @@ def _bigram_counts(text: str) -> dict[str, int]:
     保留标点会让「，」「（」这类高频符号进入词表、稀释实词权重；
     60 题评测中去标点把 recall@5 从 85.0% 提到 90.0%。
     """
-    clean = "".join(ch for ch in (text or "").lower()
+    normalized = (text or "").lower()
+    clean = "".join(ch for ch in normalized
                     if unicodedata.category(ch)[0] not in ("P", "Z", "S"))
     if len(clean) < 2:
         return {clean: 1} if clean else {}
@@ -207,7 +208,7 @@ def _bigram_counts(text: str) -> dict[str, int]:
         counts[gram] = counts.get(gram, 0) + 1
     # 字段和比较条件可以从同一位置开始，分别抽取才不会漏掉 unit_fee <= 3 的比较符。
     for pattern in (_SQL_IDENTIFIER, _SQL_CONDITION):
-        for match in pattern.finditer(text.lower()):
+        for match in pattern.finditer(normalized):
             term = "sql:" + re.sub(r"\s+", "", match[0])
             counts[term] = counts.get(term, 0) + 1
     return counts
@@ -231,14 +232,8 @@ def _bm25(query: dict[str, int], doc: dict[str, int], df: dict[str, int],
 
 
 def _bm25_self(query: dict[str, int], df: dict[str, int], doc_count: int) -> float:
-    """查询对自身的 BM25，用作归一化参考；比值个别情况下会 >1，最终 min(1, …) 截断，排序不变。"""
-    if not query or doc_count <= 0:
-        return 0.0
-    total = 0.0
-    for gram, qf in query.items():
-        idf = math.log(1 + (doc_count - df.get(gram, 0) + 0.5) / (df.get(gram, 0) + 0.5))
-        total += idf * qf * (_BM25_K1 + 1) / (qf + _BM25_K1) * (1 + math.log(qf))
-    return total
+    """查询自评分使用长度比 1，和文档共用词频、逆文档频率及求和顺序。"""
+    return _bm25(query, query, df, doc_count, 1.0, 1)
 
 
 def _hash_vector(text: str, dim: int = 256) -> list[float]:
@@ -414,23 +409,19 @@ class VectorIndex:
                 elif len(vector) != target_dim:
                     raise ValueError(
                         f"向量维度不一致：索引 {target_dim}，本次 {len(vector)}；请清空索引后重建")
-            # 同一知识点重复 embed 时先删旧切片，避免旧正文继续被检索/引用
-            kp_ids = {chunk.kp_id for chunk in chunks}
-            for chunk_id, existing in list(self._chunks.items()):
-                if existing.kp_id in kp_ids:
-                    self._chunks.pop(chunk_id, None)
-                    self._vectors.pop(chunk_id, None)
+            # 写入时替换整组字典。读线程可继续使用旧版本，无需每次查询都复制全库。
+            updated = {chunk.kp_id for chunk in chunks}
+            current = {cid: c for cid, c in self._chunks.items() if c.kp_id not in updated}
+            values = {cid: self._vectors[cid] for cid in current}
             for chunk, vector in zip(chunks, vectors):
-                self._chunks[chunk.chunk_id] = chunk
-                self._vectors[chunk.chunk_id] = vector
-            # P1-4：条数上限，防止 /embed 反复灌入撑爆内存与磁盘
-            if len(self._chunks) > MAX_INDEX_CHUNKS:
-                total = len(self._chunks)
-                keep = list(self._chunks)[:MAX_INDEX_CHUNKS]
-                self._chunks = {cid: self._chunks[cid] for cid in keep}
-                self._vectors = {cid: self._vectors[cid] for cid in keep}
-                logger.warning("索引切片数 %s 超过上限 %s，已截断为前 %s 条",
-                               total, MAX_INDEX_CHUNKS, MAX_INDEX_CHUNKS)
+                current[chunk.chunk_id] = chunk
+                values[chunk.chunk_id] = vector
+            if len(current) > MAX_INDEX_CHUNKS:
+                logger.warning("索引切片数 %s 超过上限，保留前 %s 条", len(current), MAX_INDEX_CHUNKS)
+                keep = list(current)[:MAX_INDEX_CHUNKS]
+                current = {cid: current[cid] for cid in keep}
+                values = {cid: values[cid] for cid in keep}
+            self._chunks, self._vectors = current, values
             self._dim = target_dim
             self.mode = mode
             self._rebuild_stats()
@@ -534,9 +525,8 @@ class VectorIndex:
             if not self._chunks:
                 return []
             effective_threshold = self._effective_threshold(threshold)
-            # 更新会替换矩阵与统计对象，但在原字典上增删正文和向量。锁内固定同一次读取。
-            snapshot = self._chunks.copy()
-            vectors = self._vectors.copy() if self._matrix is None or _np is None else {}
+            # 字典、矩阵和倒排表在同一把锁下取自同一版本，编码和打分在锁外完成。
+            snapshot, vectors = self._chunks, self._vectors
             dim = self._dim
             stats = self._stats
             mode = self.mode
@@ -550,7 +540,7 @@ class VectorIndex:
         query = retrieval_query(query)
         # 查询与建库必须使用同一种编码。安装 BGE 后，已有词法索引仍按原方式查询。
         if mode == "hash-bigram":
-            qv = _hash_vector(_clean(query))
+            qv = _hash_vector(query)
         else:
             query_vector, query_mode = embed_texts([query])
             if query_mode != mode:
@@ -567,7 +557,16 @@ class VectorIndex:
             self_score = _bm25_self(query_counts, stats["df"], stats["n"]) or 1.0
         # bge 语义为主；hash 是随机投影近似，改用 BM25 为主（60 题评测见模块 docstring）
         vector_weight = settings.rag_hybrid_vector if mode == "bge" else _HASH_VECTOR_WEIGHT
-        hits: list[tuple[float, Hit]] = []
+        # 所有路径先保留未取整分数。仅对最终返回的切片构造 Hit，避免取整改变并列顺序。
+        scores: list[tuple[float, str, float, float]] = []
+
+        def keyword_score(cid: str) -> float:
+            if not stats:
+                return 0.0
+            value = _bm25(query_counts, stats["counts"][cid], stats["df"], stats["n"],
+                          stats["avgdl"], stats["lengths"][cid])
+            return min(1.0, value / self_score)
+
         if (_np is not None and matrix is not None
                 and matrix.shape[0] == len(ids) and len(qv) == dim):
             # ---- numpy 快路径：向量通道一次 GEMV；BM25 走 CSR 或倒排候选 ----
@@ -592,13 +591,7 @@ class VectorIndex:
                 for gram in query_counts:
                     candidates.update(stats["gram_docs"].get(gram, ()))
                 for cid in candidates:
-                    pos = positions.get(cid)
-                    if pos is None:
-                        continue
-                    bm25 = _bm25(query_counts, stats["counts"].get(cid, {}),
-                                 stats["df"], stats["n"], stats["avgdl"],
-                                 stats["lengths"].get(cid, 0))
-                    kw_arr[pos] = min(1.0, bm25 / self_score)
+                    kw_arr[positions[cid]] = keyword_score(cid)
             finals = vector_weight * vec_all + (1.0 - vector_weight) * kw_arr
             # 阈值与 kp/课程过滤合成布尔掩码，一次向量化；只遍历真正入选的行
             mask = finals >= effective_threshold
@@ -608,13 +601,7 @@ class VectorIndex:
                 mask &= course_array == course_id
             for raw_index in _np.nonzero(mask)[0]:
                 i = int(raw_index)
-                cid = ids[i]
-                chunk = snapshot[cid]
-                # 排序用未取整分数，避免四舍五入制造并列、改变 top-k 顺序
-                hits.append((float(finals[i]),
-                             Hit(chunk, round(float(finals[i]), 4),
-                                 round(float(vec_all[i]), 4),
-                                 round(float(kw_arr[i]), 4))))
+                scores.append((float(finals[i]), ids[i], float(vec_all[i]), float(kw_arr[i])))
         else:
             # ---- 纯 Python 回退路径（无 numpy 环境，如 CI requirements-dev）----
             for chunk_id, chunk in snapshot.items():
@@ -622,21 +609,14 @@ class VectorIndex:
                     continue
                 if course_id is not None and chunk.course_id != course_id:
                     continue
-                vector = vectors[chunk_id]
-                vec_score = max(0.0, _dot(qv, vector))
-                kw_score = 0.0
-                if stats:
-                    bm25 = _bm25(query_counts, stats["counts"].get(chunk_id, {}),
-                                 stats["df"], stats["n"], stats["avgdl"],
-                                 stats["lengths"].get(chunk_id, 0))
-                    kw_score = min(1.0, bm25 / self_score)
+                vec_score = max(0.0, _dot(qv, vectors[chunk_id]))
+                kw_score = keyword_score(chunk_id)
                 final = vector_weight * vec_score + (1 - vector_weight) * kw_score
                 if final >= effective_threshold:
-                    # 排序用未取整分数，避免四舍五入制造并列、改变 top-k 顺序
-                    hits.append((final, Hit(chunk, round(final, 4),
-                                            round(vec_score, 4), round(kw_score, 4))))
-        hits.sort(key=lambda item: (-item[0], item[1].chunk.chunk_id))
-        return [hit for _, hit in hits[:top_k]]
+                    scores.append((final, chunk_id, vec_score, kw_score))
+        scores.sort(key=lambda row: (-row[0], row[1]))
+        return [Hit(snapshot[cid], round(score, 4), round(vec, 4), round(kw, 4))
+                for score, cid, vec, kw in scores[:top_k]]
 
     def save(self, directory: str | Path | None = None) -> Path:
         path = Path(directory or settings.vector_index_dir).resolve()

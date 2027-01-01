@@ -471,3 +471,29 @@ def test_stale_failed_load_cannot_flush_over_recovered_index(tmp_path, monkeypat
         vector_index.embed_document("K2", "另一条正文")
     assert set(vector_index.VectorIndex.load(tmp_path)._chunks) == {"K1#1"}
     vector_index.reset_index()
+
+
+@pytest.mark.parametrize("fallback", [True, False])
+def test_search_materializes_only_top_hits_and_keeps_old_snapshot(monkeypatch, fallback):
+    if fallback:
+        monkeypatch.setattr(vector_index, "_np", None)
+    index = vector_index.VectorIndex()
+    text = "先判断候选码的最小性"
+    chunks = [vector_index.Chunk(f"K{i}#1", f"K{i}", "", 1, None, "", text) for i in range(9, 0, -1)]
+    index.add(chunks, [vector_index._hash_vector(text)] * len(chunks), "hash-bigram")
+    original = index._chunks
+    hit = vector_index.Hit
+    created = []
+
+    def observe(*args):
+        created.append(args[0].chunk_id)
+        return hit(*args)
+
+    monkeypatch.setattr(vector_index, "Hit", observe)
+    result = index.search(text, top_k=2, threshold=0)
+    assert [item.chunk.chunk_id for item in result] == ["K1#1", "K2#1"]
+    assert created == ["K1#1", "K2#1"]
+    replacement = vector_index.Chunk("K1#2", "K1", "", 1, None, "", text)
+    index.add([replacement], [vector_index._hash_vector(text)], "hash-bigram")
+    assert "K1#1" in original and "K1#2" not in original
+    assert "K1#2" in index._chunks and "K1#1" not in index._chunks
