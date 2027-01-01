@@ -147,16 +147,17 @@ def _crossed(patch, *, diagonal: bool = False) -> bool:
     columns = (xs * (w - 1)).astype(int)
     radius = max(1, round(h * .05))
     offsets = np.arange(-radius, radius + 1)[:, None]
-    slopes = np.linspace(-.44, .44, 17)
-    if diagonal:
-        slopes = np.concatenate((np.linspace(-.8, -.4, 9), np.linspace(.4, .8, 9)))
+    slopes = (np.concatenate((np.linspace(-.8, -.4, 9), np.linspace(.4, .8, 9))) if diagonal
+              else np.linspace(-.44, .44, 17))
+    # 每次只批量计算一种斜率的采样线。先排除越界斜线，再沿垂直方向放宽容差。
+    centers = np.linspace(.34, .66, 13)[:, None]
     for rise in slopes:
-        for mid in np.linspace(.34, .66, 13):
-            ys = ((mid + rise * (xs - .5)) * (h - 1)).astype(int)
-            if diagonal and (ys.min() < radius or ys.max() + radius >= h):
-                continue
-            if ink[ys + offsets, columns].any(axis=0).mean() >= .96:
-                return True
+        ys = ((centers + rise * (xs - .5)) * (h - 1)).astype(int)
+        if diagonal:
+            ys = ys[(ys.min(axis=1) >= radius) & (ys.max(axis=1) + radius < h)]
+        covered = ink[ys[:, None, :] + offsets, columns].any(axis=1)
+        if (covered.mean(axis=1) >= .96).any():
+            return True
     return False
 
 

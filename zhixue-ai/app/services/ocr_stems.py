@@ -148,10 +148,7 @@ def _round_refs(items, aligned, source):
     """从同一条 SQL 的 FROM 和整数比较取 O 和 0，形状过近时不作参照。"""
     import numpy as np
 
-    if not source:
-        return None
-    letter = _round_vector(source[2])
-    if letter is None:
+    if not source or (letter := _round_vector(source[2])) is None:
         return None
     for row in range(2, min(len(items), 5)):
         number = re.fullmatch(r"(?:WHERE|OR|AND)\s+\w+\s*(?:>=|<=|<>|!=|=|<|>)\s*(\d+);?", items[row][1], re.ASCII)
@@ -162,15 +159,12 @@ def _round_refs(items, aligned, source):
         first = number[1].index("0")
         pos = len("".join(number.string[:number.start(1)].split())) + first
         zero = _round_vector(digits[pos])
-        if zero is not None:
-            separation = float(np.abs(letter - zero).mean())
-            if separation >= .085:
-                # 同一整数中确实有两个 0 时，第二个独立字位可辅助核对单次出现的表名。
-                next_zero = number[1].find("0", first + 1)
-                extra = None
-                if next_zero >= 0:
-                    extra = _round_vector(digits[pos + next_zero - first])
-                return letter, zero, separation, extra
+        if zero is None or (separation := float(np.abs(letter - zero).mean())) < .085:
+            continue
+        # 同一个整数内的第二个 0 可以辅助核对只出现一次的表名。
+        second = number[1].find("0", first + 1)
+        extra = _round_vector(digits[pos + second - first]) if second >= 0 else None
+        return letter, zero, separation, extra
     return None
 
 
@@ -188,13 +182,13 @@ def _read_round(sample, refs, *, single=False):
     return "O" if a < b else "0"
 
 
-def _table_letter(sample, refs, second):
+def _table_letter(sample, refs):
     """两个数字参照都明显远于字母才恢复 O。只处理首读为 0 的位置。"""
     import numpy as np
 
-    if sample is None or second is None or refs is None:
+    letter, zero, separation, second = refs
+    if sample is None or second is None:
         return None
-    letter, zero, separation = refs[:3]
     d_letter = float(np.abs(sample - letter).mean())
     d_zero = min(float(np.abs(sample - x).mean()) for x in (zero, second))
     if (d_letter <= .075 and d_zero >= .12 and d_zero >= 2 * d_letter
@@ -293,6 +287,7 @@ def paired_fields(items, gray):
     if not columns or not table or not test:
         return {}
     name = re.fullmatch(r"[A-Za-z]{2,26}([O0])\d{1,5}", table[1], re.ASCII)
+
     # 参照数字和待核字段可能来自同一行。缓存仅活到本次页面核对结束。
     @cache
     def aligned(index):
@@ -309,7 +304,7 @@ def paired_fields(items, gray):
         sample = _round_vector(source[4+index])
         value = _read_round(sample, refs, single=True)
         if value is None and name[1] == "0":
-            value = _table_letter(sample, refs, refs[3])
+            value = _table_letter(sample, refs)
         if value and value != name[1]:
             pos = table.start(1) + index
             result[1] = table.string[:pos] + value + table.string[pos+1:]
@@ -344,13 +339,13 @@ def round_vote(sample, letter, zeros):
     separation = np.abs(dims[1] - np.median(dims[2:], axis=0))
     if separation.max() < 3:
         return None
-    vectors = [v for m in masks if (v := _round_vector(m)) is not None]
-    if len(vectors) != len(masks):
-        return None
     # 先比实际宽高，再检查轮廓，防止把相近尺寸的其他字母当成 O。
     distances = np.max(np.abs(dims[1:] - dims[0]), axis=1)
     a, b = distances[0], distances[1:].min()
     if min(a, b) > 1 or abs(a-b) < 2:
+        return None
+    vectors = [v for m in masks if (v := _round_vector(m)) is not None]
+    if len(vectors) != len(masks):
         return None
     target = 1 if a < b else 2 + int(np.argmin(distances[1:]))
     if np.abs(vectors[0] - vectors[target]).mean() > .105:
@@ -389,10 +384,7 @@ def _restore_separator(gray, row, selected=None):
     if len(following):
         ink = ink[:h + following[0]]
     cols = np.flatnonzero(ink[y:].any(axis=0))
-    if not len(cols):
-        return text
-    runs = column_runs(cols)
-    marks = [r for r in runs if .26*h <= len(r) <= .85*h]
+    marks = [r for r in column_runs(cols) if .26*h <= len(r) <= .85*h]
     if len(marks) != 1:
         return text
     r = marks[0]

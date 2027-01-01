@@ -139,8 +139,7 @@ def _flat_stems(patch, left, top, count: int, first: int) -> tuple[int, list[lis
     # 单字模型容易倾向数字。只有左邻有独立的点、竖笔高于后两位数字时，才裁出两个字复读。
     if found != 1 or first < 2 or first + 2 >= len(runs):
         return found, None
-    heights = [np.flatnonzero(ink[:, run].any(axis=1)) for run in runs[first-1:first+3]]
-    previous, stem, d1, d2 = heights
+    previous, stem, d1, d2 = (np.flatnonzero(ink[:, run].any(axis=1)) for run in runs[first-1:first+3])
     gaps = np.flatnonzero(np.diff(previous) > 1)
     if (len(gaps) != 1 or gaps[0] >= .35 * len(previous)
             or np.ptp(stem) <= max(np.ptp(d1), np.ptp(d2))
@@ -169,18 +168,19 @@ def table_read(text: str, table: re.Match, box, gray, read) -> str:
         return text
     patch, left, top = region
     local = local_stems(patch, left, top, letters, digits + end)
-    # 保留原先整行可分割时的平顶笔画判据。大写 I 仅交给含负例的分类器。
-    if digits.startswith("I") and local is None:
-        return text
-    stems, pair = _flat_stems(patch, left, top, count, start)
-    stems = min(len(digits)-2, stems)
-    prefix_box, twins = None, False
+    # 局部证据充分时只在需要核对 il 连笔的情况下再切整行。
+    check_pair = letters.endswith("i") and not digits.startswith("11")
+    pair = None
     if local:
         size, prefix_box, twins = local
-    elif stems:
-        size = 2 if stems == 2 and digits.startswith("11") else 1
     else:
-        return text
+        if digits.startswith("I"):  # 大写 I 只能由含负例的字形分类器判断。
+            return text
+        stems, pair = _flat_stems(patch, left, top, count, start)
+        if not stems:
+            return text
+        size = 2 if stems == 2 and len(digits) >= 4 and digits.startswith("11") else 1
+        prefix_box, twins = None, False
     target = letters + "l"*size + digits[size:]
     support = {target}
     if size == 2:
@@ -205,7 +205,9 @@ def table_read(text: str, table: re.Match, box, gray, read) -> str:
     if prefix_box is not None and (votes or twins):
         # 去掉数字后缀再次解码，避免语言模型把连续竖笔一律并入编号。
         return head + target + end if _confirmed(read, prefix_box, letters + "l"*size, .95) else text
-    if pair is not None and letters.endswith("i") and not digits.startswith("11") and _confirmed(read, pair, "il", .94):
+    if local and check_pair:
+        _, pair = _flat_stems(patch, left, top, count, start)
+    if check_pair and pair is not None and _confirmed(read, pair, "il", .94):
         return head + target + end
     return text
 

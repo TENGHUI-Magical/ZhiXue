@@ -84,3 +84,11 @@ def test_vertical_suffix_needs_no_round_reference(monkeypatch):
     monkeypatch.setattr(glyph, "_letter_score", lambda _: .95)
     assert glyph.paired_fields(rows, object()) == {0: "SELECT cell_l", 2: "WHERE cell_l = 0"}
     assert calls == [rows[0][1], rows[2][1]]
+
+
+def test_round_vote_checks_size_before_resampling(monkeypatch):
+    def unused(*args):
+        pytest.fail("候选字宽与两种参照都不符，无需缩放")
+
+    monkeypatch.setattr(glyph, "_round_vector", unused)
+    assert glyph.round_vote(ring(17, 22), ring(20, 22), [ring(14, 22)]) is None
