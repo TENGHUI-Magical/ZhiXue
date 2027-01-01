@@ -321,7 +321,6 @@ const { drawerVisible, detailLoading, detailError, detail, openDetail } = useDet
   getKnowledgePoint, "知识点详情加载失败"
 );
 const { practice, practiceVisible, openPractice } = usePracticeDrawer();
-const practiceLoading = ref(false);
 const chapterFilter = ref<number | null>(null);
 const activeId = ref("");
 const review = computed(() => prerequisitePath(activeId.value, nodes.value, edges.value, weakEvidence.value));
@@ -329,7 +328,6 @@ const chapters = ref<Chapter[]>([]);
 
 /** chapterId 是 course_chapter 主键，展示章号必须用教材章号 chapterNo（契约 chapters 接口）。 */
 const chapterMeta = computed(() => chapterIndex(chapters.value));
-
 const chapterLayouts = computed(() => layoutChapters(nodes.value, chapterMeta.value));
 const chapterNoLabel = (id: number) => `第 ${chapterMeta.value.get(id)?.chapterNo ?? id} 章`;
 
@@ -366,7 +364,7 @@ const load = async () => {
       listCourses(),
       getPortrait().catch(() => null)
     ]);
-    const courseId = courses[0]?.courseId ?? 1;
+    const courseId = courses[0]?.courseId ?? DEFAULT_COURSE_ID;
     const [data, chapterList] = await Promise.all([
       getKnowledgeGraph(courseId),
       listChapters(courseId).catch(() => [] as Chapter[])
@@ -389,39 +387,42 @@ const openNode = (id?: string) => {
   return openDetail(id);
 };
 
+// 详情关闭或切换后，上一条推荐不能再打开练习或结束新请求的加载状态。
+const practiceLoading = ref(false);
+let practiceSeq = 0;
+watch([activeId, drawerVisible], () => {
+  practiceSeq++;
+  practiceLoading.value = false;
+});
+
 const startPractice = async () => {
   const kpId = activeId.value || detail.value?.kpId || "";
   if (!kpId || practiceLoading.value) return;
+  const seq = ++practiceSeq;
   practiceLoading.value = true;
   try {
     const [first] = await getRecommendations({ kpId, courseId: DEFAULT_COURSE_ID });
-    if (!first) {
-      ElMessage.info("该知识点暂无推荐练习");
-      return;
-    }
+    if (seq !== practiceSeq) return;
+    if (!first) return ElMessage.info("该知识点暂无推荐练习");
     drawerVisible.value = false;
     openPractice(first, kpId);
   } catch (e) {
-    ElMessage.error((e as Error).message || "练习加载失败，请重试");
+    if (seq === practiceSeq) ElMessage.error((e as Error).message || "练习加载失败，请重试");
   } finally {
-    practiceLoading.value = false;
+    if (seq === practiceSeq) practiceLoading.value = false;
   }
 };
 
 /** 深链：?chapterId=3 先筛选章节；?kpId=KP0301 自动打开节点详情（来自画像/今日的深链） */
 const applyQuery = async () => {
-  const chapterRaw = route.query.chapterId;
-  const chapter = typeof chapterRaw === "string" ? Number(chapterRaw) : NaN;
+  const chapter = typeof route.query.chapterId === "string" ? Number(route.query.chapterId) : NaN;
   if (Number.isFinite(chapter) && chapter > 0) {
     chapterFilter.value = chapter;
     // 等筛选 watch 执行完（会清 activeId/关抽屉）再打开深链节点
     await nextTick();
   }
-  const kpRaw = route.query.kpId;
-  const kpId = typeof kpRaw === "string" ? kpRaw.trim() : "";
-  if (kpId && nodes.value.some((node) => node.id === kpId)) {
-    await openNode(kpId);
-  }
+  const kpId = typeof route.query.kpId === "string" ? route.query.kpId.trim() : "";
+  if (kpId && nodeNames.value.has(kpId)) await openNode(kpId);
 };
 
 onMounted(load);
@@ -571,12 +572,10 @@ onMounted(load);
   fill: var(--app-text);
   font-size: 16px;
   font-weight: 700;
-  pointer-events: none;
 }
 .chapter-meta {
   fill: var(--app-text-secondary);
   font-size: 12px;
-  pointer-events: none;
 }
 .graph-edge {
   stroke: var(--app-border-strong);
@@ -641,13 +640,14 @@ onMounted(load);
   fill: var(--app-surface);
   font-size: var(--app-fs-xs);
   font-weight: 700;
-  pointer-events: none;
   user-select: none;
 }
 .node-label {
   fill: var(--app-text-secondary);
   font-size: 14px;
   font-weight: 500;
+}
+.chapter-label, .chapter-meta, .node-label, .node-code {
   pointer-events: none;
 }
 .graph-note {

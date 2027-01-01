@@ -10,6 +10,7 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
     await checkListLayouts({ student, teacher, open, check })
     await checkPracticePage(teacher, open, check, json)
     await checkBatchReview(teacher, open, check, json, reviewsPage)
+    await checkGraphPractice(student, open, check, json)
     const page = await student.newPage()
     const dashboard = await teacher.newPage()
     for (const [p, paths, home] of [[page, ['/teacher', '/teacher/reviews', '/teacher/class'], '/today'],
@@ -239,5 +240,47 @@ async function checkBatchReview(teacher, open, check, json, reviewsPage) {
     await page.locator('.batch-bar').waitFor({ state: 'hidden' })
   } finally {
     await page.close()
+  }
+}
+
+/** 推荐比知识点详情返回得晚，不能把用户拉回上一个知识点。 */
+async function checkGraphPractice(student, open, check, json) {
+  for (const change of ['切到先修点', '关闭详情']) {
+    const page = await student.newPage()
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    try {
+      await page.route('**/api/recommendations?*', async route => {
+        await pending
+        await json(route, [{ qId: 'Q_0301', recommendationId: 901 }])
+      })
+      await open(page, '/knowledge-graph?kpId=KP0009')
+      const drawer = page.locator('.kp-drawer')
+      const requested = page.waitForRequest('**/api/recommendations?*')
+      await drawer.locator('.kp-practice').click()
+      await requested
+      if (change === '切到先修点') {
+        await drawer.getByRole('button', { name: '函数依赖' }).click()
+        await drawer.locator('.kp-title').filter({ hasText: 'KP0006' }).waitFor()
+      } else {
+        await page.keyboard.press('Escape')
+        await drawer.waitFor({ state: 'hidden' })
+      }
+      const response = page.waitForResponse('**/api/recommendations?*')
+      release()
+      await (await response).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const switched = change === '切到先修点'
+      check('图谱旧推荐失效 ' + change, !await page.locator('.practice-drawer.open').isVisible() &&
+        await drawer.isVisible() === switched && (!switched || await drawer.locator('.kp-practice').isEnabled()))
+      if (switched) {
+        await drawer.locator('.kp-practice').click()
+        await page.locator('.practice-drawer.open').waitFor()
+        check('新知识点仍可打开推荐练习', await page.locator('.practice-drawer.open').isVisible())
+      }
+    } finally {
+      release()
+      await page.close()
+    }
   }
 }
