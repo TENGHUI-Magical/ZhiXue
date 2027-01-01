@@ -294,6 +294,7 @@
 </template>
 
 <script setup lang="ts">
+import { useExplainStream } from "../composables/useExplainStream";
 import { layerLabel } from "../utils/format";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -321,8 +322,7 @@ import {
   streamExplain,
   uploadOcrImage,
   type MapResult,
-  type Recommendation,
-  type SourceRef
+  type Recommendation
 } from "../api/diagnosis";
 import {
   DIAGNOSIS_PREFILL_KEY,
@@ -379,15 +379,6 @@ const decisionType = computed(() => {
 });
 
 const explaining = ref(false);
-const explainText = ref("");
-const explainBox = ref<HTMLElement | null>(null);
-const sources = ref<SourceRef[]>([]);
-const degraded = ref(false);
-const degradeLevel = ref("");
-const blocked = ref(false);
-const explainId = ref("");
-/** 仅收到 SSE done 才置 true：用户主动停止/中断不显示“已完成” */
-const completed = ref(false);
 const reviewResult = ref<"PASS" | "RETURN" | null>(null);
 const reviewComment = ref<string | null>(null);
 const logId = ref("");
@@ -404,6 +395,10 @@ const practiceVisible = ref(false);
 const practiceQId = ref("");
 const practiceRecommendationId = ref<number | null>(null);
 const errorMsg = ref("");
+const {
+  explainText, explainBox, sources, sourceKey, degraded, degradeLevel, degradeLabel,
+  degradeTip, blocked, explainId, completed, handleFrame, clearContent, resetStream
+} = useExplainStream(errorMsg, id => void loadReviewState(id));
 
 const parsing = ref(false);
 const lowConfidence = ref(false);
@@ -470,8 +465,6 @@ let pollTimer: number | null = null;
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 let controller: AbortController | null = null;
-/** 本轮流是否收到 done；连接提前结束且无 done 时不能把半截内容当完成 */
-let doneSeen = false;
 let authExpired = false;
 /** 换图让上一轮上传、轮询和自动匹配的在途结果失效。 */
 let uploadSeq = 0;
@@ -612,8 +605,6 @@ const handleUpload = async (options: UploadRequestOptions) => {
 };
 
 const percent = (value: number) => `${Math.round(value * 100)}%`;
-const sourceKey = (source: SourceRef) =>
-  `${source.kpId}|${source.textbookPage ?? ""}|${source.title ?? ""}`;
 const shortText = (text?: string | null) => {
   const value = (text ?? "").replace(/\s+/g, " ").trim();
   return value.length > 24 ? `${value.slice(0, 24)}…` : value || "（无题干）";
@@ -652,21 +643,6 @@ let pendingLink = Promise.resolve();
 watch(selectedKpId, () => {
   pendingLink = loadLinkedQuestions();
 });
-// 降级标签用学生话术，不暴露 L2/L3 内部词；标签保留可读文本，释义放 tooltip。
-// L3=本地教材知识卡（未调用大模型）；L2=备用模型完整产出或远程流中断仅返回部分正文，
-// 两种情形都没有切换本地模板，文案不能写成“已切换备用模型”。
-const degradeLabel = computed(() => {
-  if (degradeLevel.value === "L3") return "本地教材知识卡";
-  if (degradeLevel.value === "L4") return "暂未生成讲解";
-  return "简化讲解";
-});
-const degradeTip = computed(() => {
-  if (degradeLevel.value === "L3") return "显示本地课程资料和自查建议";
-  if (degradeLevel.value === "L4") return "知识点原文缺失，暂无法生成讲解，请联系教师补全";
-  if (degradeLevel.value === "L2") return "当前讲解由备用通道生成或只返回了部分内容，可重试获取完整讲解";
-  return "当前讲解未完整返回，可重试获取完整讲解";
-});
-
 let recSeq = 0;
 let explainQuerySeq = 0;
 const resetExplainState = () => {
@@ -674,29 +650,25 @@ const resetExplainState = () => {
   explainQuerySeq += 1;
   recommendLoading.value = false;
   recommendFailed.value = false;
-  explainText.value = "";
-  sources.value = [];
-  degraded.value = false;
-  degradeLevel.value = "";
-  blocked.value = false;
-  explainId.value = "";
-  completed.value = false;
+  resetStream();
   reviewResult.value = null;
   reviewComment.value = null;
 
   questions.value = [];
-  errorMsg.value = "";
-  doneSeen = false;
   authExpired = false;
 };
 
-const resetDiagnosis = () => {
+const cancelExplanation = () => {
   explainRunSeq += 1;
   // 先中止在途讲解流，避免旧流继续写入已清空的 explainText（竞态）
   controller?.abort();
   controller = null;
   explaining.value = false;
   resetExplainState();
+};
+
+const resetDiagnosis = () => {
+  cancelExplanation();
   logId.value = "";
   draftLogId.value = draftToken = priorReturn.value = "";
   mapResult.value = null;
@@ -791,53 +763,6 @@ watch(
   { immediate: true }
 );
 
-/** SSE 事件分发：delta/source/degraded/done/error（error 含 60004 合规拦截） */
-const handleFrame = (event: string, payload: Record<string, unknown>) => {
-  switch (event) {
-    case "meta":
-      explainId.value = String(payload.explainId ?? "");
-      break;
-    case "source": {
-      const source = payload as unknown as SourceRef;
-      if (source.kpId && !sources.value.some((item) => sourceKey(item) === sourceKey(source))) {
-        sources.value.push(source);
-      }
-      break;
-    }
-    case "delta":
-      explainText.value += String(payload.text ?? "");
-      // 流式长文自动跟随到底部（读屏由容器 aria-live 播报增量）
-      void nextTick(() => {
-        if (explainBox.value) explainBox.value.scrollTop = explainBox.value.scrollHeight;
-      });
-      break;
-    case "degraded":
-      degraded.value = true;
-      degradeLevel.value = String(payload.level ?? "");
-      break;
-    case "done":
-      doneSeen = true;
-      completed.value = true;
-      explainId.value = String(payload.explainId ?? explainId.value);
-
-      void loadReviewState(explainId.value);
-      break;
-    case "error":
-      // 契约 §2：60004 展示学术诚信提示，不展示讲解正文
-      if (Number(payload.code) === 60004) {
-        blocked.value = true;
-        explainText.value = "";
-      }
-      explainId.value = "";
-
-      errorMsg.value = String(payload.message ?? "讲解失败");
-      break;
-    default:
-      // `: heartbeat` 注释帧在无 data 时已被跳过
-      break;
-  }
-};
-
 const redirectIfUnauthorized = (raw: unknown) => {
   const body = raw as { code?: number } | null;
   if (body?.code === 40100) {
@@ -886,19 +811,13 @@ const startExplain = async () => {
     );
     if (seq !== explainRunSeq) return;
     // 连接正常结束却没有 done：不能把半截讲解当成完整结果
-    if (!doneSeen && !blocked.value && !errorMsg.value && !authExpired) {
-      explainText.value = "";
-      sources.value = [];
-      explainId.value = "";
-
+    if (!completed.value && !blocked.value && !errorMsg.value && !authExpired) {
+      clearContent();
       errorMsg.value = "讲解生成中断，请重试";
     }
   } catch (error) {
     if (seq !== explainRunSeq || (error instanceof DOMException && error.name === "AbortError")) return;
-    explainText.value = "";
-    sources.value = [];
-    explainId.value = "";
-
+    clearContent();
     errorMsg.value = error instanceof Error ? error.message : "讲解失败，请稍后重试";
   } finally {
     if (seq === explainRunSeq) explaining.value = false;
@@ -1028,11 +947,7 @@ const resetForChange = (clearLinkedQuestion: boolean) => {
     linkedQId.value = "";
   }
   if (explaining.value || completed.value || explainText.value || questions.value.length || recommendLoading.value || recommendFailed.value) {
-    explainRunSeq += 1;
-    controller?.abort();
-    controller = null;
-    explaining.value = false;
-    resetExplainState();
+    cancelExplanation();
   }
 };
 watch([questionText, selectedKpId], () => {

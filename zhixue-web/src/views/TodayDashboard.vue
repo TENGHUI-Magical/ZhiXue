@@ -218,7 +218,7 @@
 <script setup lang="ts">
 import { addDays, formatDate, layerLabel, mondayOf, pct } from "../utils/format";
 import { ERROR_LABELS } from "../utils/errorLabels";
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, type Ref } from "vue";
 import { useRouter } from "vue-router";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import BrandEmpty from "../components/BrandEmpty.vue";
@@ -379,95 +379,50 @@ const errorTypeLabel = (value?: string | null) => {
 
 let loadSeq = 0;
 
-const loadPlans = async (seq: number) => {
-  try {
-    const data = await listPlans(overdueStart, weekEnd);
-    if (seq !== loadSeq) return; // 刷新/练习完成可能并发触发，只认最新一轮
-    allPlans.value = data;
-    planError.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    planError.value = (e as Error).message || "计划加载失败";
-    allPlans.value = [];
-  }
-};
+/** 同批卡片各自降级，静默刷新不切换骨架屏。推荐依赖本轮画像和最近错题。 */
+const loadAll = async (silent = false) => {
+  const seq = ++loadSeq;
+  recommendations.value = [];
+  if (!silent) loading.value = true;
 
-const loadPortrait = async (seq: number) => {
-  try {
-    const data = await getPortrait();
-    if (seq !== loadSeq) return;
-    portrait.value = data;
-    portraitError.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    portraitError.value = (e as Error).message || "画像加载失败";
-    portrait.value = null;
+  async function loadCard<T>(request: () => Promise<T>, target: Ref<T>, empty: T,
+                             error: Ref<string>, fallback: string) {
+    try {
+      const result = await request();
+      if (seq !== loadSeq) return;
+      target.value = result;
+      error.value = "";
+    } catch (e) {
+      if (seq !== loadSeq) return;
+      error.value = (e as Error)?.message || fallback;
+      target.value = empty;
+    }
   }
-};
 
-const loadLatestError = async (seq: number) => {
-  try {
-    const page = await listErrorRecords({ page: 1, size: 1, status: "CONFIRMED" });
-    if (seq !== loadSeq) return;
-    latestError.value = page.records?.[0] ?? null;
-    latestErrorMsg.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    latestErrorMsg.value = (e as Error).message || "最近错题加载失败";
-    latestError.value = null;
-  }
-};
+  await Promise.all([
+    loadCard(() => listPlans(overdueStart, weekEnd), allPlans, [], planError, "计划加载失败"),
+    loadCard(() => getPortrait(), portrait, null, portraitError, "画像加载失败"),
+    loadCard(async () => {
+      const page = await listErrorRecords({ page: 1, size: 1, status: "CONFIRMED" });
+      return page.records?.[0] ?? null;
+    }, latestError, null, latestErrorMsg, "最近错题加载失败"),
+    loadCard(async () => (await getDueReviews(DEFAULT_COURSE_ID)) ?? [],
+      dueReviews, [], dueError, "到期复习加载失败")
+  ]);
+  if (seq !== loadSeq) return;
 
-const loadRecommendations = async (seq: number) => {
   const params = latestError.value?.logId && (!weakest.value?.kpId || latestError.value.kpId === weakest.value.kpId)
     ? { logId: latestError.value.logId, courseId: DEFAULT_COURSE_ID }
     : weakest.value?.kpId
       ? { kpId: weakest.value.kpId, courseId: DEFAULT_COURSE_ID }
       : null;
-  if (!params) {
-    recommendations.value = [];
-    recError.value = "";
-    return;
-  }
-  try {
+  await loadCard(async () => {
+    if (!params) return [];
     const data = await getRecommendations(params);
-    if (seq !== loadSeq) return;
-    recommendations.value = weakest.value ? [...data].sort((a, b) =>
+    return weakest.value ? [...data].sort((a, b) =>
       Number(b.layer === "CONSOLIDATE") - Number(a.layer === "CONSOLIDATE")) : data;
-    recError.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    recError.value = (e as Error).message || "推荐加载失败";
-    recommendations.value = [];
-  }
-};
-
-const loadDueReviews = async (seq: number) => {
-  try {
-    // 到期复习独立降级：失败只影响本卡片，不阻断计划/画像
-    const data = (await getDueReviews(DEFAULT_COURSE_ID)) ?? [];
-    if (seq !== loadSeq) return;
-    dueReviews.value = data;
-    dueError.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    dueError.value = (e as Error).message || "到期复习加载失败";
-    dueReviews.value = [];
-  }
-};
-
-/**
- * silent=true：练习/打卡后的后台刷新，不整页切骨架屏（用户刚看完结果，页面不应该“白一下”）。
- */
-const loadAll = async (silent = false) => {
-  const seq = ++loadSeq;
-  recommendations.value = [];
-  if (!silent) loading.value = true;
-  await Promise.all([loadPlans(seq), loadPortrait(seq), loadLatestError(seq), loadDueReviews(seq)]);
-  if (seq !== loadSeq) return;
-  await loadRecommendations(seq);
-  if (seq !== loadSeq) return;
-  loading.value = false;
+  }, recommendations, [], recError, "推荐加载失败");
+  if (seq === loadSeq) loading.value = false;
 };
 
 const handlePrimary = () => {
