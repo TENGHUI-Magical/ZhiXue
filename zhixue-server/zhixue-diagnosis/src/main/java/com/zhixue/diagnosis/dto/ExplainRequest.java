@@ -11,7 +11,7 @@ import jakarta.validation.constraints.Size;
  * 契约要求 logId + CONFIRMED 记录；RagExplainService 会校验记录状态与 kpId 一致性。
  * <p>
  * forceRefresh：契约声明 {@code default: false}。代码保留 Boolean 类型以兼容 Jackson 显式 null，
- * 但业务逻辑层将 null 等价于 false（见 {@code RagExplainService.shouldSkipCache}）。
+ * 仅显式 true 跳过缓存，null 与缺省值均允许读取缓存。
  */
 public class ExplainRequest {
 

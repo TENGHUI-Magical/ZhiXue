@@ -218,34 +218,34 @@ public class RepairPriorityService {
         if (priority == null) {
             return fallback == null || fallback.isBlank() ? "用这道题检查理解" : fallback;
         }
-        StringBuilder builder = new StringBuilder();
-        if (priority.prereqDistance() == 1) {
-            builder.append("这道题要用到它");
-        } else if (priority.prereqDistance() == 2) {
-            builder.append("它是更基础的知识");
-        } else if (priority.prereqDistance() == 0) {
-            builder.append("这里有过错题");
-        } else if (priority.successor()) {
-            builder.append("可以试试相关的新题");
+        return limitReason(relation(priority, "用这道题检查理解") + practiceEvidence(priority));
+    }
+
+    /** 普通推荐与首题共用同一组已知关系。无关系时保留各自的引导语。 */
+    private static String relation(Priority priority, String fallback) {
+        return switch (priority.prereqDistance()) {
+            case 1 -> "这道题要用到它";
+            case 2 -> "它是更基础的知识";
+            case 0 -> "这里有过错题";
+            default -> priority.successor() ? "可以试试相关的新题" : fallback;
+        };
+    }
+
+    /** 最近练习不等于最近答错。缺少正确记录和从未练过需要分别表述。 */
+    private static String practiceEvidence(Priority priority) {
+        Integer days = priority.daysSinceLastCorrect();
+        String type = priority.lastErrorType();
+        String status;
+        if (days == null) {
+            status = priority.daysSinceLastPractice() == null && type == null ? "先试一道题" : "暂未记录答对";
         } else {
-            builder.append("用这道题检查理解");
+            status = days == 0 ? "今天刚答对" : "已 " + days + " 天没答对";
         }
-        if (priority.daysSinceLastCorrect() == null) {
-            builder.append(priority.daysSinceLastPractice() == null && priority.lastErrorType() == null
-                    ? "，先试一道题" : "，暂未记录答对");
-        } else if (priority.daysSinceLastCorrect() == 0) {
-            builder.append("，今天刚答对");
-        } else {
-            builder.append("，已 ").append(priority.daysSinceLastCorrect()).append(" 天没答对");
-        }
-        if (priority.lastErrorType() != null && !priority.lastErrorType().isBlank()) {
-            builder.append("，").append(errorStudentPhrase(priority.lastErrorType()));
-        }
-        String reason = builder.toString();
-        if (reason.length() <= MAX_REASON_LENGTH) {
-            return reason;
-        }
-        return reason.substring(0, MAX_REASON_LENGTH - 1) + "…";
+        return "，" + status + (type == null || type.isBlank() ? "" : "，" + errorStudentPhrase(type));
+    }
+
+    private static String limitReason(String reason) {
+        return reason.length() <= MAX_REASON_LENGTH ? reason : reason.substring(0, MAX_REASON_LENGTH - 1) + "…";
     }
 
     /** 先修权重（docs/05 §3.7 决策表）。 */
@@ -280,75 +280,22 @@ public class RepairPriorityService {
         return ERROR_LABEL.getOrDefault(errorType.trim().toUpperCase(Locale.ROOT), "错因未归类");
     }
 
-    private String label(String errorType) {
-        return errorLabel(errorType);
-    }
-
-    /** firstReason 上限（top1Reason 契约 maxLength=45 对齐） */
-    private static final int MAX_FIRST_REASON_LENGTH = 45;
-
     /**
-     * “为什么排第一”一句话（05 §3.7，算法创新评审唯一采纳项）：由现有三因子
-     * （先修权重 / 遗忘紧迫度 / 错因可修复性）确定性模板拼接，不新增模型、不调 LLM、不改分数，
-     * 同一输入永远同一句话，可单测。与 {@link #explain} 的分工：explain 是每条推荐的逐条
-     * 简短理由；firstReason 是重排后第一名的叙事句。
-     *
-     * <p><b>学生语言硬约束（改文案前必读）</b>：目标读者是怕考试的
-     * 大二学生，只回答三件事——练哪个、为什么是它、不练会怎样。</p>
-     * <ul>
-     *   <li>长度硬上限 <b>45 字</b>，一段话说清，不分号堆砌；</li>
-     *   <li><b>禁用词</b>：先修、权重、优先级、因子、可修复、紧迫度、补漏、聚合、后验——
-     *       这些词只能出现在 docs/05 的技术说明层，不得进入返回值；</li>
-     *   <li>术语换具体对象：直接先修 → “这道题要用到它”；概念混淆 → “你把两个概念记混了”；</li>
-     *   <li>保留数字证据（天数、次数），学生能感知；</li>
-     *   <li>仍是确定性模板，同一输入同一句话，禁止改为模型自由生成。</li>
-     * </ul>
-     * <p>四种退化边界各有固定文案：无先修关系、从未答对、错因待归类、冷却期内刚练过仍排第一。</p>
+     * 首题理由只使用排序证据，不重新打分。冷却期只描述练习时间，不推断答错。
+     * 两种理由均须使用面向学生的确定性短句，保留天数，避免展示算法术语。
      */
     public String firstReason(String kpName, Priority priority, String fallback) {
         if (priority == null) {
             return fallback == null || fallback.isBlank() ? "先试这道题" : fallback;
         }
         String name = kpName == null || kpName.isBlank() ? priority.kpId() : kpName;
-        StringBuilder builder = new StringBuilder("先练").append(name).append("：");
-        // 最近练习时间不表示该次答错。
-        boolean inCooldown = priority.daysSinceLastPractice() != null
-                && priority.daysSinceLastPractice() < cooldownDays;
-        // 仅描述已知关系。
-        if (priority.prereqDistance() == 1) {
-            builder.append("这道题要用到它");
-        } else if (priority.prereqDistance() == 2) {
-            builder.append("它是更基础的知识");
-        } else if (priority.prereqDistance() == 0) {
-            builder.append("这里有过错题");
-        } else if (priority.successor()) {
-            builder.append("可以试试相关的新题");
-        } else {
-            builder.append("用一道题检验掌握情况");
+        String lead = "先练" + name + "：" + relation(priority, "用一道题检验掌握情况");
+        Integer days = priority.daysSinceLastPractice();
+        if (days != null && days < cooldownDays) {
+            String recent = days == 0 ? "今天已练过" : days + " 天前练过";
+            return limitReason(lead + "，" + recent + "，换一道题自查");
         }
-        // 有练习才解释练习结果。
-        if (inCooldown) {
-            builder.append(priority.daysSinceLastPractice() == 0 ? "，今天已练过" :
-                    "，" + priority.daysSinceLastPractice() + " 天前练过").append("，换一道题自查");
-        } else if (priority.daysSinceLastCorrect() == null) {
-            builder.append(priority.daysSinceLastPractice() == null && priority.lastErrorType() == null
-                    ? "，先试一道题" : "，暂未记录答对");
-        } else if (priority.daysSinceLastCorrect() == 0) {
-            builder.append("，今天刚答对");
-        } else {
-            builder.append("，已 ").append(priority.daysSinceLastCorrect()).append(" 天没答对");
-        }
-        // 因子三：错因话术（冷却句已收尾，不再拼错因避免超长；未归类说“再做一遍才知道”）
-        String errorType = priority.lastErrorType();
-        if (!inCooldown && errorType != null && !errorType.isBlank()) {
-            builder.append("，").append(errorStudentPhrase(errorType));
-        }
-        if (!inCooldown) {
-            builder.append("，再练一道检验一下");
-        }
-        String reason = builder.toString();
-        return reason.length() <= MAX_FIRST_REASON_LENGTH ? reason
-                : reason.substring(0, MAX_FIRST_REASON_LENGTH - 1) + "…";
+        return limitReason(lead + practiceEvidence(priority) + "，再练一道检验一下");
     }
 
     /**
