@@ -187,3 +187,40 @@ def test_first_visible_output_commits_the_model(isolated, monkeypatch, outcomes)
         assert body == f"尝试{first+1}。"
     terminal = [d["modelUsed"] for e, d in events if e == "done"]
     assert terminal == ([] if partial else [(models + ["local-template"])[first]])
+
+
+def test_local_template_does_not_build_a_remote_prompt(monkeypatch):
+    monkeypatch.setattr(settings, "deepseek_api_key", "")
+    monkeypatch.setattr(settings, "glm_api_key", "")
+    monkeypatch.setattr(vi, "retrieve", lambda *_: [])
+    monkeypatch.setattr(rag, "_prompt", lambda *_: pytest.fail("纯本地讲解不需要提示词"))
+
+    async def collect():
+        return [frame async for frame in rag.stream_explain(request())]
+
+    frames = asyncio.run(collect())
+    assert [line.splitlines()[0] for line in frames] == [
+        "event: meta", "event: degraded", "event: chunk", "event: done",
+    ]
+    assert "local-template" in frames[-1]
+
+
+def test_guard_reuses_page_range_across_sentence_limit_and_tail(monkeypatch):
+    parse = rag._pages
+    calls = []
+
+    def counted(value):
+        calls.append(value)
+        return parse(value)
+
+    async def source():
+        yield "教材P20。答案为A。"
+        yield "段" * (rag.MAX_GUARD_BUFFER + 1)
+        yield "教材P23"
+
+    async def collect():
+        return [part async for part in rag._guard_pages(source(), "P20-22", "A")]
+
+    monkeypatch.setattr(rag, "_pages", counted)
+    assert asyncio.run(collect()) == ["教材P20。", "段" * (rag.MAX_GUARD_BUFFER + 1), "教材相关章节"]
+    assert calls == ["P20-22"]
