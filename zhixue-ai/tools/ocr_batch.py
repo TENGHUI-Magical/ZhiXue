@@ -32,6 +32,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 PAGE_PATTERN = re.compile(r"^\d+$")
@@ -146,6 +147,25 @@ def write_aggregates(out_dir: Path, pages: list[int]) -> tuple[Path, Path]:
     return out_dir / "ocr.json", out_dir / "ocr.md"
 
 
+@contextmanager
+def _exclusive_output(directory: Path):
+    """同目录的缓存、图文和汇总是一份结果。锁随文件句柄关闭释放，不删除共享锁文件。"""
+    with (directory / ".ocr.lock").open("a+b") as lock:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise SystemExit("输出目录正在使用或无法加锁，请稍后重试或更换输出目录") from exc
+        yield
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="PDF 按页 OCR（本地 RapidOCR，不生成题目）")
     parser.add_argument("--pdf", required=True, help="PDF 文件路径")
@@ -160,6 +180,11 @@ def main() -> int:
         raise SystemExit(f"PDF 不存在: {pdf}")
     out_dir = Path(args.out).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+    with _exclusive_output(out_dir):
+        return _run(args, pdf, out_dir)
+
+
+def _run(args: argparse.Namespace, pdf: Path, out_dir: Path) -> int:
     (out_dir / "images").mkdir(exist_ok=True)
     (out_dir / "pages").mkdir(exist_ok=True)
 
