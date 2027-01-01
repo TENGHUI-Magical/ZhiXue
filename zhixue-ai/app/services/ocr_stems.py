@@ -1,5 +1,8 @@
 """按局部灰度和同页参照字形复核 SQL 标识符。"""
 import re
+from functools import cache
+
+from app.services.ocr_pixels import crop_bounds, runs as column_runs
 
 
 def features(mask):
@@ -59,27 +62,30 @@ def _letter_score(x) -> float:
     return float(probabilities[0] / probabilities.sum())
 
 
+def _glyph_runs(patch, ratios):
+    """逐步收紧分割阈值，调用方根据字数和间距决定是否接受。"""
+    import numpy as np
+
+    dark, paper = np.percentile(patch, [7, 85])
+    if paper - dark >= 70:
+        for ratio in ratios:
+            cols = np.flatnonzero((patch < dark + ratio*(paper-dark)).any(axis=0))
+            if len(cols):
+                yield paper, column_runs(cols)
+
+
 def local_stems(patch, left, top, prefix: str, suffix: str):
     """从表名右边界反推字位，分隔不清时放弃。返回竖笔数、复读区域和双字佐证。"""
     import numpy as np
 
-    dark, paper = np.percentile(patch, [7, 85])
-    if paper - dark < 70:
-        return None
     count = len(prefix) + len(suffix)
     h, w = patch.shape
     # 模糊时字间浅色像素会把两字连成一个。只在表名内要求一字一段。
-    for ratio in (.48, .36, .27):
-        cols = np.flatnonzero((patch < dark + ratio*(paper-dark)).any(axis=0))
-        if len(cols) < count:
-            continue
-        runs = np.split(cols, np.flatnonzero(np.diff(cols) > 1) + 1)
-        if len(runs) <= count or runs[-count][0] - runs[-count-1][-1] < .30*h:
-            continue
-        name = runs[-count:]
-        if not .18*w < name[0][0] < .78*w:
-            continue
-        break
+    for paper, runs in _glyph_runs(patch, (.48, .36, .27)):
+        if (len(runs) > count and runs[-count][0] - runs[-count-1][-1] >= .30*h
+                and .18*w < runs[-count][0] < .78*w):
+            name = runs[-count:]
+            break
     else:
         return None
 
@@ -110,29 +116,16 @@ def local_stems(patch, left, top, prefix: str, suffix: str):
 
 def _aligned_ink(gray, item):
     """只在字符与列墨迹能一一对应时取样。保留低于正文的下划线。"""
-    import numpy as np
-
     box, text, confidence = item
     if not .90 <= confidence <= 1 or len(text) > 160:
         return None
-    corners = np.asarray(box, dtype=float)
-    if corners.shape != (4, 2) or not np.isfinite(corners).all():
+    region = crop_bounds(gray, box)
+    if region is None:
         return None
-    x, y = np.floor(corners.min(axis=0)).astype(int)
-    r, b = np.ceil(corners.max(axis=0)).astype(int)
-    if x < 0 or y < 0 or b > gray.shape[0] or r > gray.shape[1] or not (
-            16 <= b-y <= 240 and 40 <= r-x <= 1600):
-        return None
+    x, y, r, b = region
     patch = gray[y:b, x:r]
-    dark, paper = np.percentile(patch, [7, 85])
-    if paper-dark < 70:
-        return None
     count = len("".join(text.split()))
-    for ratio in (.45, .32, .22):
-        cols = np.flatnonzero((patch < dark+ratio*(paper-dark)).any(axis=0))
-        if not len(cols):
-            continue
-        runs = np.split(cols, np.flatnonzero(np.diff(cols) > 1) + 1)
+    for paper, runs in _glyph_runs(patch, (.45, .32, .22)):
         if len(runs) == count:
             return [(paper-patch[:, run]).clip(0) for run in runs]
     return None
@@ -151,7 +144,7 @@ def _round_vector(mask):
     return cv.resize(glyph, (10, 14), interpolation=cv.INTER_AREA)
 
 
-def _round_refs(items, gray, source):
+def _round_refs(items, aligned, source):
     """从同一条 SQL 的 FROM 和整数比较取 O 和 0，形状过近时不作参照。"""
     import numpy as np
 
@@ -164,18 +157,19 @@ def _round_refs(items, gray, source):
         number = re.fullmatch(r"(?:WHERE|OR|AND)\s+\w+\s*(?:>=|<=|<>|!=|=|<|>)\s*(\d+);?", items[row][1], re.ASCII)
         if not number:
             break
-        if "0" not in number[1] or not (digits := _aligned_ink(gray, items[row])):
+        if "0" not in number[1] or not (digits := aligned(row)):
             continue
-        pos = len("".join(number.string[:number.start(1)].split())) + number[1].index("0")
+        first = number[1].index("0")
+        pos = len("".join(number.string[:number.start(1)].split())) + first
         zero = _round_vector(digits[pos])
         if zero is not None:
             separation = float(np.abs(letter - zero).mean())
             if separation >= .085:
                 # 同一整数中确实有两个 0 时，第二个独立字位可辅助核对单次出现的表名。
-                next_zero = number[1].find("0", number[1].index("0") + 1)
+                next_zero = number[1].find("0", first + 1)
                 extra = None
                 if next_zero >= 0:
-                    extra = _round_vector(digits[pos + next_zero - number[1].index("0")])
+                    extra = _round_vector(digits[pos + next_zero - first])
                 return letter, zero, separation, extra
     return None
 
@@ -210,57 +204,48 @@ def _table_letter(sample, refs, second):
     return None
 
 
-def _round_suffix(items, gray, columns, test, refs):
-    """两次首读可能犯相同的错。逐处对照同页字形，不要求两个字段相同。"""
+def _matching_suffix(aligned, columns, test, round_refs):
+    """首读相同也可能是同一种误读。两处都需独立字形证据，且不能覆盖并列字段。"""
     name = columns[1]
-    if refs is None or not name.endswith(("_0", "_O")):
+    siblings = [field.strip() for field in columns.string.split(",")[1:]]
+    vertical = name.endswith(("_1", "_I"))
+    if vertical:
+        if any(field[:-1].casefold() == name[:-1].casefold() for field in siblings):
+            return {}
+    elif name.endswith(("_0", "_O")) and round_refs() is not None:
+        variants = {(name[:-1] + c).casefold() for c in "O0"}
+        if any(field.casefold() in variants for field in siblings):
+            return {}
+    else:
         return {}
-    # 并列字段可以刻意区分 O 和 0，不能用第一列改写筛选对象。
-    if any(field.strip().casefold() in {(name[:-1] + c).casefold() for c in "O0"}
-           for field in columns.string.split(",")[1:]):
-        return {}
-    result = {}
+
+    edits = {}
     for row, match in ((0, columns), (2, test)):
-        ink = _aligned_ink(gray, items[row])
+        ink = aligned(row)
         if not ink:
             return {}
         pos = match.end(1) - 1
-        index = len("".join(match.string[:pos].split()))
-        value = _read_round(_round_vector(ink[index]), refs, single=True)
-        if value is None:
-            return {}
+        mask = ink[len("".join(match.string[:pos].split()))]
+        if vertical:
+            if _letter_score(features(mask)) < .80:
+                return {}
+            value = "l"
+        else:
+            value = _read_round(_round_vector(mask), round_refs(), single=True)
+            if value is None:
+                return {}
         if value != name[-1]:
-            result[row] = match.string[:pos] + value + match.string[pos+1:]
-    return result
-
-
-def _repeated_stem(items, gray, columns, test):
-    """同一后缀在两行都被读成 1 或 I。要求两个字形独立支持小写 l。"""
-    name = columns[1]
-    if not name.endswith(("_1", "_I")):
-        return {}
-    if any(field.strip()[:-1].casefold() == name[:-1].casefold()
-           for field in columns.string.split(",")[1:]):
-        return {}
-    edits = {}
-    for row, match in ((0, columns), (2, test)):
-        ink = _aligned_ink(gray, items[row])
-        pos = match.end(1) - 1
-        index = len("".join(match.string[:pos].split()))
-        if not ink or _letter_score(features(ink[index])) < .80:
-            return {}
-        edits[row] = match.string[:pos] + "l" + match.string[pos+1:]
+            edits[row] = match.string[:pos] + value + match.string[pos+1:]
     return edits
 
 
-def _paired_column(items, gray, columns, test, refs):
+def _paired_column(aligned, columns, test, round_refs):
     import numpy as np
 
     if len(columns[1]) != len(test[1]) or "_" not in columns[1]:
         return {}
     if columns[1] == test[1]:
-        return (_repeated_stem(items, gray, columns, test)
-                or _round_suffix(items, gray, columns, test, refs))
+        return _matching_suffix(aligned, columns, test, round_refs)
     diff = [i for i, (a, b) in enumerate(zip(columns[1], test[1], strict=True)) if a != b]
     if len(diff) != 1:
         return {}
@@ -272,13 +257,14 @@ def _paired_column(items, gray, columns, test, refs):
     # 两种拼写已并列出现在同一投影中。不能覆盖第一列或改变筛选对象。
     if test[1] in (field.strip() for field in columns.string.split(",")[1:]):
         return keep
-    s, w = _aligned_ink(gray, items[0]), _aligned_ink(gray, items[2])
+    s, w = aligned(0), aligned(2)
     if s is None or w is None:
         return {}
     if pair == {"O", "0"}:
         a, b = _round_vector(s[6+j]), _round_vector(w[5+j])
         if a is None or b is None:
             return {}
+        refs = round_refs()
         first, second = _read_round(a, refs), _read_round(b, refs)
         if not first or not second:
             # 两处墨迹近似但缺乏参照，交还整行复读，仍须两个视图都支持。
@@ -307,12 +293,18 @@ def paired_fields(items, gray):
     if not columns or not table or not test:
         return {}
     name = re.fullmatch(r"[A-Za-z]{2,26}([O0])\d{1,5}", table[1], re.ASCII)
-    if not name and columns[1] == test[1] and not columns[1].endswith(("_0", "_O", "_1", "_I")):
-        return {}
-    source = _aligned_ink(gray, items[1])
-    refs = _round_refs(items, gray, source)
-    result = _paired_column(items, gray, columns, test, refs)
-    if name and refs and source:
+    # 参照数字和待核字段可能来自同一行。缓存仅活到本次页面核对结束。
+    @cache
+    def aligned(index):
+        return _aligned_ink(gray, items[index])
+
+    # 只在比较 O/0 或复核表名时提取圆形参照。
+    @cache
+    def round_refs():
+        return _round_refs(items, aligned, aligned(1))
+
+    result = _paired_column(aligned, columns, test, round_refs)
+    if name and (refs := round_refs()) and (source := aligned(1)):
         index = name.start(1)
         sample = _round_vector(source[4+index])
         value = _read_round(sample, refs, single=True)
@@ -377,15 +369,11 @@ def _restore_separator(gray, row, selected=None):
         m = re.fullmatch(r"SELECT\s+([a-zA-Z]\w{0,58}) +([0O])(?:\s*,\s*[a-zA-Z]\w{0,62})?", text, re.ASCII)
     if not m or not .90 <= score <= 1 or (selected is not None and m[1] + "_" + m[2] not in selected):
         return text
-    corners = np.asarray(box, dtype=float)
-    if corners.shape != (4, 2) or not np.isfinite(corners).all():
+    region = crop_bounds(gray, box)
+    if region is None:
         return text
-    left, top = np.floor(corners.min(axis=0)).astype(int)
-    right, bottom = np.ceil(corners.max(axis=0)).astype(int)
+    left, top, right, bottom = region
     h = bottom - top
-    if not (16 <= h <= 240 and 40 <= right-left <= 1600 and 0 <= left < right <= gray.shape[1]
-            and 0 <= top < bottom <= gray.shape[0]):
-        return text
     patch = gray[top:bottom+h//5, left:right]
     dark, paper = np.percentile(patch[:h], [7, 85])
     if paper - dark < 70:
@@ -403,7 +391,7 @@ def _restore_separator(gray, row, selected=None):
     cols = np.flatnonzero(ink[y:].any(axis=0))
     if not len(cols):
         return text
-    runs = np.split(cols, np.flatnonzero(np.diff(cols) > 1)+1)
+    runs = column_runs(cols)
     marks = [r for r in runs if .26*h <= len(r) <= .85*h]
     if len(marks) != 1:
         return text
@@ -445,12 +433,7 @@ def review_identifiers(rows, gray):
         if not select:
             return original
     selected = {field.strip() for field in select[1].split(",")}
-    rows = list(rows)
-    rows[0] = (rows[0][0], texts[0], rows[0][2])
-    for i in range(2, len(rows)):
-        box, _, score = rows[i]
-        texts[i] = _restore_separator(gray, rows[i], selected)
-        rows[i] = (box, texts[i], score)
+    texts[2:] = [_restore_separator(gray, row, selected) for row in rows[2:]]
     if texts[0] != original[0] and not any(
             texts[i] != original[i] and texts[i].split()[1] == select[1].split(",")[0].strip()
             for i in range(2, len(rows))):
@@ -476,7 +459,7 @@ def review_identifiers(rows, gray):
                     n != first and n[:-1].lower() == first[:-1].lower() for _, _, n in fields))
     if not (edits and anchors) and not vertical:
         return texts
-    ink = [_aligned_ink(gray, item) or [] for item in rows]
+    ink = [_aligned_ink(gray, (row[0], text, row[2])) or [] for row, text in zip(rows, texts, strict=True)]
     if not ink[1]:
         return texts
 

@@ -49,3 +49,38 @@ def test_vertical_suffix_requires_reference_and_two_independent_votes(monkeypatc
     assert glyph.review_identifiers(rows, True) == ["SELECT label_l, cost", texts[1], "WHERE label_l > 28"]
     ink[2][11] = ring(16, 22)
     assert glyph.review_identifiers(rows, True) == texts
+
+
+def test_pair_alignment_is_local_to_one_page_and_reuses_the_condition(monkeypatch):
+    texts = ["SELECT axle_0", "FROM Rail", "WHERE axle_0 >= 100"]
+    rows = [(None, text, .99) for text in texts]
+    letter, zero = ring(20, 22), ring(15, 22)
+    letter[:, 8:12] = 220
+    calls = []
+
+    def align(gray, row):
+        calls.append(row[1])
+        masks = [zero] * len("".join(row[1].split()))
+        if row[1] == texts[1]:
+            masks[2] = letter
+        return masks
+
+    monkeypatch.setattr(glyph, "_aligned_ink", align)
+    for _ in range(2):
+        assert glyph.paired_fields(rows, object()) == {}
+        assert sorted(calls) == sorted(texts)
+        calls.clear()
+
+
+def test_vertical_suffix_needs_no_round_reference(monkeypatch):
+    rows = [(None, text, .99) for text in ("SELECT cell_1", "FROM Rail", "WHERE cell_1 = 0")]
+    calls = []
+
+    def align(gray, row):
+        calls.append(row[1])
+        return [np.ones((22, 9))] * 20
+
+    monkeypatch.setattr(glyph, "_aligned_ink", align)
+    monkeypatch.setattr(glyph, "_letter_score", lambda _: .95)
+    assert glyph.paired_fields(rows, object()) == {0: "SELECT cell_l", 2: "WHERE cell_l = 0"}
+    assert calls == [rows[0][1], rows[2][1]]
