@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>我的错题本</h2>
-        <p class="sub">先重做，再对照讲解和老师的评语。</p>
+        <p class="sub">按知识点或状态筛选，重做后查看讲解。</p>
       </div>
       <el-button type="primary" @click="router.push('/diagnosis')">录入错题</el-button>
     </div>
@@ -80,7 +80,11 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="createdAt" label="录入时间" width="150" show-overflow-tooltip />
+          <el-table-column label="录入时间" width="156">
+            <template #default="{ row }">
+              <time :datetime="row.createdAt" :title="row.createdAt">{{ displayTime(row.createdAt) }}</time>
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="155" fixed="right">
             <template #default="{ row }">
               <el-button
@@ -184,6 +188,7 @@
 </template>
 
 <script setup lang="ts">
+import { displayTime } from "../utils/format";
 import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { useDetailQuery } from "../composables/useDetailQuery";
 import { usePagedQuery } from "../composables/usePagedQuery";
@@ -318,16 +323,7 @@ watch(
 .sub {
   color: var(--app-text-secondary);
 }
-/* C 层：筛选器是阅读承载面，近实底 + 发丝边 + 轻阴影 */
-.page .filter-card {
-  margin-bottom: 16px;
-  border-radius: var(--app-radius-inner);
-  border-color: var(--app-hairline);
-  box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
-}
-.page .filter-card :deep(.el-card__body) {
-  padding: 12px;
-}
+.filter-card { margin-bottom: 14px; }
 .filters {
   display: flex;
   gap: 10px;
@@ -336,27 +332,8 @@ watch(
 .filters :deep(.el-button + .el-button) {
   margin-left: 0;
 }
-.page .filter-card :deep(.el-select__wrapper) {
-  border-radius: var(--app-radius-sm);
-  background: var(--app-surface-muted);
-  box-shadow: inset 0 0 0 1px var(--app-hairline);
-}
 .filter {
   width: 220px;
-}
-.page .table-card {
-  border-radius: var(--app-radius-inner);
-  border-color: var(--app-hairline);
-  box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
-  overflow: hidden;
-}
-.table-card :deep(.el-table th.el-table__cell) {
-  background: var(--app-surface-muted);
-}
-.pager :deep(.el-pager li),
-.pager :deep(.btn-prev),
-.pager :deep(.btn-next) {
-  border-radius: var(--app-radius-sm);
 }
 .pending-link {
   color: var(--app-text-muted);
@@ -372,13 +349,7 @@ watch(
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
-/* C 层子卡：18 外层里的 16 圆角，组内行距统一 12 */
-.page .mobile-card {
-  width: 100%;
-  border-radius: var(--app-radius-lg);
-  border-color: var(--app-hairline);
-  box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
-}
+.mobile-card { width: 100%; }
 .page .mobile-card :deep(.el-card__body) {
   display: flex;
   flex-direction: column;

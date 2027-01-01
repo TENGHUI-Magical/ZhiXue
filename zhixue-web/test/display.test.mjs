@@ -24,3 +24,12 @@ test("推荐层级保留未知值，空值由页面选择兜底文字", () => {
   assert.equal(display.layerLabel(undefined), "推荐");
   assert.equal(display.layerLabel("", ""), "");
 });
+
+test("列表时间保留服务端的日期和分钟，缺失、短日期与异常输入可区分", () => {
+  assert.equal(display.displayTime("2026-11-30T08:04:05+08:00"), "2026-11-30 08:04");
+  assert.equal(display.displayTime("2026-11-30 12:45:10"), "2026-11-30 12:45");
+  assert.equal(display.displayTime("2026-11-30"), "2026-11-30");
+  assert.equal(display.displayTime("时间待定"), "时间待定");
+  assert.equal(display.displayTime(null), "—");
+  assert.equal(display.displayTime("", "暂无活跃"), "暂无活跃");
+});

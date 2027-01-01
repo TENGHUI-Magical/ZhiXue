@@ -3,7 +3,6 @@
     <div class="page-head">
       <div>
         <h2>教学概览</h2>
-        <p class="sub">查看班级薄弱点和需要跟进的学生。</p>
       </div>
       <div class="head-actions">
         <el-button :loading="loading" @click="load">刷新</el-button>
@@ -23,7 +22,6 @@
       <el-card class="overview-brief course-summary" shadow="never">
         <div class="brief-main">
           <div>
-            <div class="brief-eyebrow">本次备课</div>
             <h3 class="brief-title">{{ overviewTitle }}</h3>
             <p class="brief-sub">{{ overviewSub }}</p>
           </div>
@@ -102,7 +100,7 @@
             </div>
           </div>
           <div v-else class="muted">
-            {{ students.length ? "本页暂无低于 75% 的学生" : "暂无学生作答记录" }}
+            {{ students.length ? "本页暂无掌握度低于 75% 的学生" : "暂无学生作答记录" }}
           </div>
         </el-card>
       </div>
@@ -167,7 +165,7 @@ const overviewSub = computed(() => {
   if (!head) {
     return `当前覆盖 ${classPortrait.value?.studentCount ?? 0} 名学生。每个知识点积累 3 次练习后参与排名。`;
   }
-  return `平均掌握度 ${pct(head.avgMastery)} · 错误 ${head.errorCount ?? 0} 次 · 覆盖 ${classPortrait.value?.studentCount ?? 0} 名学生 · 待评阅 ${pendingTotal.value ?? "—"} 条`;
+  return `平均掌握度 ${pct(head.avgMastery)} · 错误 ${head.errorCount ?? 0} 次 · 覆盖 ${classPortrait.value?.studentCount ?? 0} 名学生`;
 });
 
 const errorRows = computed(() => {
@@ -204,9 +202,6 @@ onMounted(load);
 </script>
 
 <style scoped>
-/* B 层焦点卡（每屏 1 张）：外层 24px + 近实底 + 高一档阴影。
-   父层 .content 已有 backdrop-filter，卡内禁止再写模糊，避免嵌套模糊掉帧。
-   外边距留在低优先级规则里，矮视口的紧凑媒体查询仍可覆盖。 */
 .overview-brief {
   margin-bottom: 16px;
 }
@@ -250,12 +245,11 @@ onMounted(load);
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
-/* C 层阅读承载面：近实底 + 发丝边 + 轻阴影，子卡 18px 与外层 24px 形成同心层级 */
 .section-card {
   margin-bottom: 12px;
 }
 .page .section-card {
-  border-radius: var(--app-radius-inner);
+  border-radius: var(--app-radius-md);
 }
 .section-head {
   display: flex;

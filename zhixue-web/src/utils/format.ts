@@ -12,6 +12,13 @@ export function formatDate(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** 列表按服务端给出的当地时间展示到分钟，不触发浏览器的跨时区换算。 */
+export function displayTime(value?: string | null, empty = "—") {
+  if (!value) return empty;
+  const timestamp = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(value);
+  return timestamp ? timestamp[1] + " " + timestamp[2] : value;
+}
+
 export function addDays(date: Date, days: number) {
   const next = new Date(date);
   next.setDate(next.getDate() + days);

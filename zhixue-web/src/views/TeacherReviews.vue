@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>教师评阅</h2>
-        <p class="sub">核对题干、答案与讲解后提交，每条仅评一次。</p>
+        <p class="sub">核对题干、答案和讲解后评分。每条只能提交一次。</p>
       </div>
       <div class="head-actions">
         <el-select v-model="statusFilter" size="small" class="status-select" aria-label="按评阅状态筛选" @change="onStatusChange">
@@ -11,31 +11,25 @@
         </el-select>
         <el-button :loading="loading" @click="load">刷新队列</el-button>
         <el-button :loading="exporting" @click="onExport">导出留痕</el-button>
-        <input type="date" v-model="exportFrom" class="export-date" aria-label="导出起始日期" />
-        <input type="date" v-model="exportTo" class="export-date" aria-label="导出结束日期" />
+        <div class="export-range" role="group" aria-label="导出日期范围">
+          <input type="date" v-model="exportFrom" class="export-date" aria-label="导出起始日期" />
+          <span>至</span>
+          <input type="date" v-model="exportTo" class="export-date" aria-label="导出结束日期" />
+        </div>
       </div>
     </div>
 
-    <el-card class="review-brief course-summary" shadow="never">
-      <div class="brief-main">
-        <div>
-          <div class="brief-eyebrow">{{ queue.heading }}</div>
-          <h3 class="brief-title">{{ queue.prefix }} {{ total }} 条</h3>
-          <p class="brief-sub">{{ queueSub }}</p>
-        </div>
-        <div class="brief-stats">
-          <div><span>{{ queue.label }}</span><strong>{{ total }}</strong></div>
-          <div><span>本页记录</span><strong>{{ records.length }}</strong></div>
-          <div><span>评分标准</span><strong>1—5</strong></div>
-        </div>
-      </div>
-    </el-card>
+    <div v-if="!error && !loading && records.length" class="review-brief">
+      <strong>{{ queue.prefix }} {{ total }} 条</strong>
+      <span v-if="total > records.length">本页 {{ records.length }} 条</span>
+      <span>{{ queueSub }}</span>
+    </div>
 
     <PageState
       :loading="loading"
       :error="error"
       :empty="!loading && !error && records.length === 0"
-      empty-text="当前没有待评阅的讲解。学生生成讲解后将进入评阅队列。"
+      :empty-text="queue.empty"
       @retry="load"
     >
 
@@ -76,7 +70,11 @@
           <el-table-column label="讲解摘要" min-width="220" show-overflow-tooltip>
             <template #default="{ row }">{{ row.content || "（空）" }}</template>
           </el-table-column>
-          <el-table-column prop="createdAt" label="生成时间" width="150" show-overflow-tooltip />
+          <el-table-column label="生成时间" width="156">
+            <template #default="{ row }">
+              <time :datetime="row.createdAt" :title="row.createdAt">{{ displayTime(row.createdAt) }}</time>
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="80" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" @click="openReview(row as ReviewItem)">评阅</el-button>
@@ -93,7 +91,7 @@
             <el-tag v-if="row.degraded" size="small" type="warning">降级</el-tag>
           </div>
           <div class="mobile-meta">
-            {{ errorTypeLabel(row.errorType || "") }} · {{ row.model || "—" }} · {{ row.createdAt?.replace("T", " ") }}
+            {{ errorTypeLabel(row.errorType || "") }} · {{ row.model || "—" }} · {{ displayTime(row.createdAt) }}
           </div>
           <div class="mobile-content">{{ row.content || "（空讲解）" }}</div>
           <div class="mobile-foot">
@@ -127,7 +125,7 @@
           >
             {{ selected.reviewResult === "RETURN" ? "已退回" : "已通过" }}
           </el-tag>
-          <span class="review-time">{{ selected.createdAt }}</span>
+          <span class="review-time">{{ displayTime(selected.createdAt) }}</span>
         </div>
         <div class="section-label">评阅证据</div>
         <div v-if="selected.questionText" class="evidence-block">
@@ -177,7 +175,7 @@
           </div>
         </div>
 
-        <div class="section-label">评分</div>
+        <div class="section-label">评分（1 至 5 分）</div>
         <div class="score-row" role="radiogroup" aria-label="评分 1 到 5 分">
           <button
             v-for="n in 5"
@@ -246,6 +244,7 @@
 </template>
 
 <script setup lang="ts">
+import { displayTime } from "../utils/format";
 import { useCsvExport } from "../composables/useCsvExport";
 import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
@@ -294,15 +293,14 @@ const {
 const errorTypeLabel = (value: string) => ERROR_LABELS[value] ?? (value || "—");
 
 const queueLabels = {
-  PENDING: { heading: "评阅队列", label: "待评阅", prefix: "待评阅" },
-  REVIEWED: { heading: "评阅记录", label: "已评阅", prefix: "已评阅" },
-  ALL: { heading: "全部评阅", label: "全部", prefix: "共" }
+  PENDING: { label: "待评阅", prefix: "待评阅", empty: "当前没有待评阅的讲解。" },
+  REVIEWED: { label: "已评阅", prefix: "已评阅", empty: "暂时没有已评阅的讲解。" },
+  ALL: { label: "全部", prefix: "共", empty: "暂无讲解记录。" }
 };
 const queue = computed(() => queueLabels[statusFilter.value]);
 const queueSub = computed(() => {
   if (statusFilter.value === "ALL") return "切换到“待评阅”继续处理。";
   if (statusFilter.value === "REVIEWED") return "可查看已提交的结论和评语。";
-  if (!records.value.length) return "队列为空时，学生生成的新讲解会自动进入这里。";
   if (oldestWaitingText.value) {
     return `本页最长等待 ${oldestWaitingText.value}，建议优先处理。`;
   }
@@ -452,10 +450,16 @@ onMounted(load);
 </script>
 
 <style scoped>
-/* B 层焦点卡：队列结论带用外层 24px + 近实底 + 高一档阴影（父层已模糊，卡内不再叠 backdrop-filter） */
 .review-brief {
-  margin-bottom: 16px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+  font-size: var(--app-fs-sm);
+  color: var(--app-text-secondary);
 }
+.review-brief strong { color: var(--app-text); }
 .table-card {
   overflow: hidden;
 }
@@ -552,7 +556,7 @@ onMounted(load);
   color: var(--app-text);
   white-space: pre-wrap;
   background: var(--app-surface-muted);
-  border-radius: var(--app-radius-inner);
+  border-radius: var(--app-radius-md);
   padding: 14px;
 }
 .review-sources {
@@ -605,9 +609,6 @@ onMounted(load);
   outline: 2px solid var(--app-primary);
   outline-offset: 2px;
 }
-.score-pill:active {
-  transform: scale(0.97);
-}
 .drawer-actions {
   display: flex;
   justify-content: flex-end;
@@ -615,10 +616,6 @@ onMounted(load);
   margin-top: 18px;
 }
 @media (max-width: 1024px) {
-  .brief-stats {
-    gap: 18px;
-    justify-content: space-between;
-  }
 }
 @media (max-width: 768px) {
   /* 手机输入字号 ≥16px，避免 iOS 聚焦时自动放大页面 */
@@ -642,8 +639,16 @@ onMounted(load);
 .status-select {
   width: 108px;
 }
+.export-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--app-text-secondary);
+  font-size: var(--app-fs-xs);
+}
 .export-date {
-  height: 32px;
+  min-width: 0;
+  height: 36px;
   padding: 0 6px;
   border: 1px solid var(--el-border-color);
   border-radius: 4px;
@@ -700,9 +705,6 @@ onMounted(load);
   font-size: var(--app-fs-xs);
   margin-bottom: 8px;
 }
-.page-head h2 {
-  font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
-}
 .review-content, .evidence-v, .evidence-options, .mobile-content {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -721,7 +723,8 @@ onMounted(load);
     margin: 0;
     min-height: 44px;
   }
-  .head-actions .export-date { grid-column: span 3; border-radius: 10px; }
+  .head-actions .export-range { grid-column: 1 / -1; }
+  .export-date { flex: 1; width: 0; }
   .head-actions .el-button { padding-inline: 3px; }
   .status-select :deep(.el-select__wrapper) { min-height: 44px; padding-inline: 8px; }
   .drawer-actions, .score-row { display: grid; gap: 6px; }
