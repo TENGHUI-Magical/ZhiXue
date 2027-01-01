@@ -10,6 +10,7 @@ declare module 'vue' {
     AccountMenu: typeof import('./../components/AccountMenu.vue')['default']
     BrandEmpty: typeof import('./../components/BrandEmpty.vue')['default']
     BrandMark: typeof import('./../components/BrandMark.vue')['default']
+    DiagnosisProgress: typeof import('./../components/DiagnosisProgress.vue')['default']
     ElAlert: typeof import('element-plus/es')['ElAlert']
     ElAside: typeof import('element-plus/es')['ElAside']
     ElButton: typeof import('element-plus/es')['ElButton']
