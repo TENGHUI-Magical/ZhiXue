@@ -484,16 +484,6 @@ useStudyDataRefresh(() => void load(true));
 .hero-alert {
   margin-top: 2px;
 }
-.card-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-.card-sub {
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-  font-weight: 400;
-}
 .cap {
   display: flex;
   flex-direction: column;

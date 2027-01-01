@@ -323,12 +323,6 @@ onMounted(load);
 .table-card {
   border-radius: var(--app-radius-md);
 }
-.table-card :deep(.el-table th.el-table__cell) {
-  background: transparent;
-  color: var(--app-text-muted);
-  font-weight: 600;
-  border-bottom: 1px solid var(--app-hairline);
-}
 .pager {
   padding-top: 12px;
 }

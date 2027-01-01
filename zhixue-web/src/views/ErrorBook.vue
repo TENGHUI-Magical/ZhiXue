@@ -312,24 +312,11 @@ watch(
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
 .page-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
   gap: 12px;
-  margin-bottom: var(--app-space-5);
-}
-.page-head h2 {
-  margin: 0;
-  letter-spacing: -0.01em;
 }
 .sub {
-  margin: 6px 0 0;
   color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
 }
 /* C 层：筛选器是阅读承载面，近实底 + 发丝边 + 轻阴影 */
 .page .filter-card {

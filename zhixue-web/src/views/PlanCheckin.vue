@@ -404,24 +404,13 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
 .page-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
   gap: 12px;
   margin-bottom: 16px;
   flex-wrap: wrap;
 }
-.page-head h2 {
-  margin: 0;
-}
 .sub {
-  margin: 6px 0 0;
   color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
 }
 .week-actions {
   display: flex;

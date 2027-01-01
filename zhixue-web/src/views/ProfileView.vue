@@ -297,7 +297,6 @@ onMounted(() => {
 .sub {
   margin: 0;
   color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
 }
 .profile-grid {
   display: grid;
@@ -359,16 +358,6 @@ onMounted(() => {
   margin-top: 18px;
   flex-wrap: wrap;
   justify-content: center;
-}
-.card-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-.card-sub {
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-  font-weight: 400;
 }
 .info-list {
   margin: 0;

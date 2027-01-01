@@ -313,6 +313,20 @@ a {
   line-height: 1.55;
 }
 
+/* 画像与个人中心共用卡片标题，计划和诊断页保留各自的对齐方式。 */
+.profile-grid .card-head,
+.dash .card-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.profile-grid .card-sub,
+.dash .card-sub {
+  font-size: var(--app-fs-xs);
+  color: var(--app-text-muted);
+  font-weight: 400;
+}
+
 /* 课程页面共用的标题、摘要与数据排版。玻璃效果仅由外层容器提供。 */
 .report-page {
   --report-surface: linear-gradient(110deg, color-mix(in srgb, var(--app-primary) 5%, var(--app-surface-raised)), var(--app-surface-raised) 68%);
@@ -326,6 +340,12 @@ a {
 .report-page .page-head h2 {
   font-size: clamp(22px, 2vw, 28px);
   letter-spacing: -.02em;
+}
+.report-page .table-card .el-table th.el-table__cell {
+  background: transparent;
+  color: var(--app-text-muted);
+  font-weight: 600;
+  border-bottom: 1px solid var(--app-hairline);
 }
 .report-page .head-actions {
   display: flex;

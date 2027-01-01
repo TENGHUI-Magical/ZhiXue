@@ -430,7 +430,6 @@ onMounted(load);
 
 <style scoped>
 .page {
-  max-width: var(--app-page-max);
   /* 图谱卡下方保留一档留白：滚轮在缩放边界交还页面时，页面本身必须有可滚动余量 */
   padding-bottom: var(--app-space-6);
 }
