@@ -215,7 +215,8 @@
 </template>
 
 <script setup lang="ts">
-import { usePagedQuery } from "../composables/usePagedQuery";
+import { useCsvExport } from "../composables/useCsvExport";
+import { LIST_PAGE_SIZE, usePagedQuery } from "../composables/usePagedQuery";
 import { duration, pct } from "../utils/format";
 import { computed, onMounted, ref } from "vue";
 import ListPager from "../components/ListPager.vue";
@@ -239,20 +240,11 @@ const { page, records, total, loading, error, load } = usePagedQuery(
   params => listCourseStudents({ ...params, courseId: DEFAULT_COURSE_ID, sort: sort.value }),
   "学生列表加载失败"
 );
-const exporting = ref(false);
 
-/** 导出班级学情 CSV（完整结果，非当前分页）；下载由 downloadCsv 触发浏览器保存 */
-const onExport = async () => {
-  exporting.value = true;
-  try {
-    await exportClassLearning(DEFAULT_COURSE_ID, sort.value);
-    ElMessage.success("已导出班级学情 CSV");
-  } catch {
-    // downloadCsv 已按业务 code 提示，这里只需止住未处理拒绝
-  } finally {
-    exporting.value = false;
-  }
-};
+const { exporting, onExport } = useCsvExport(
+  () => exportClassLearning(DEFAULT_COURSE_ID, sort.value),
+  () => ElMessage.success("已导出班级学情 CSV")
+);
 
 const drawerVisible = ref(false);
 const detailLoading = ref(false);
@@ -311,7 +303,7 @@ const loadDetail = async () => {
     const data = await getStudentLearningRecords(userId, {
       courseId: DEFAULT_COURSE_ID,
       page: pageNo,
-      size: 10
+      size: LIST_PAGE_SIZE
     });
     // 快速切换学生/翻页时，先发请求可能后返回，只认最新一次
     if (seq !== detailSeq) return;

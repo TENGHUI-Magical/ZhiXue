@@ -233,7 +233,7 @@ import {
   type Recommendation
 } from "../api/diagnosis";
 import { getPortrait } from "../api/portrait";
-import { describeError, isGloballyNotified } from "../api/errors";
+import { notifyFailure } from "../api/request";
 import { notifyStudyDataChanged } from "../composables/useStudyData";
 import { useIsMobile } from "../composables/useBreakpoint";
 import { reportError } from "../utils/telemetry";
@@ -397,12 +397,6 @@ const loadMastery = async (kpId: string) => {
   }
 };
 
-/** 请求层已统一提示的码（40300/40900/42900/50000/网络）不再重复弹 toast */
-const notifyFailure = (error: unknown, fallback: string) => {
-  const code = (error as { code?: number } | null)?.code;
-  if (typeof code === "number" && isGloballyNotified(code)) return;
-  ElMessage.error(describeError(error, fallback));
-};
 const goPortrait = () => {
   visible.value = false;
   void router.push("/portrait");

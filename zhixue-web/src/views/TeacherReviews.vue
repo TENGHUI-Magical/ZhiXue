@@ -248,14 +248,15 @@
 </template>
 
 <script setup lang="ts">
+import { useCsvExport } from "../composables/useCsvExport";
 import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import ListPager from "../components/ListPager.vue";
 import PageState from "../components/PageState.vue";
-import { ApiError } from "../api/request";
-import { describeError, isGloballyNotified } from "../api/errors";
+import { ApiError, notifyFailure } from "../api/request";
+import { describeError } from "../api/errors";
 import { getExplain } from "../api/diagnosis";
 import { exportReviewLog, listReviews, submitReview, type ReviewItem } from "../api/review";
 import { useIsMobile } from "../composables/useBreakpoint";
@@ -270,27 +271,18 @@ const { page, records, total, loading, error, load } = usePagedQuery(
   "评阅队列加载失败",
   { backtrack: true }
 );
-const exporting = ref(false);
 /** 导出起止日期（可选）：超限提示要求缩小范围时，老师可在此设置后重试 */
 const exportFrom = ref("");
 const exportTo = ref("");
 
-/** 导出评阅留痕 CSV（与当前状态筛选同口径，完整结果；可按起止日期缩小范围） */
-const onExport = async () => {
-  exporting.value = true;
-  try {
-    await exportReviewLog({
-      status: statusFilter.value,
-      from: exportFrom.value || undefined,
-      to: exportTo.value || undefined
-    });
-    ElMessage.success("已导出评阅留痕 CSV");
-  } catch {
-    // downloadCsv 已按业务 code 提示，这里只需止住未处理拒绝
-  } finally {
-    exporting.value = false;
-  }
-};
+const { exporting, onExport } = useCsvExport(
+  () => exportReviewLog({
+    status: statusFilter.value,
+    from: exportFrom.value || undefined,
+    to: exportTo.value || undefined
+  }),
+  () => ElMessage.success("已导出评阅留痕 CSV")
+);
 const drawerVisible = ref(false);
 const selected = ref<ReviewItem | null>(null);
 const score = ref<number | null>(null);
@@ -306,12 +298,6 @@ const batchProgress = ref("");
 
 const errorTypeLabel = (value: string) => ERROR_LABELS[value] ?? (value || "—");
 
-/** 请求层已统一提示的码（40300/40900/42900/50000/网络）不再重复弹 toast */
-const notifyFailure = (error: unknown, fallback: string) => {
-  const code = (error as { code?: number } | null)?.code;
-  if (typeof code === "number" && isGloballyNotified(code)) return;
-  ElMessage.error(describeError(error, fallback));
-};
 const queueEyebrow = computed(() =>
   statusFilter.value === "ALL" ? "全部评阅" : statusFilter.value === "REVIEWED" ? "评阅记录" : "评阅队列"
 );

@@ -8,6 +8,7 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
   })
   try {
     await checkListLayouts({ student, teacher, open, check })
+    await checkPracticePage(teacher, open, check, json)
     const page = await student.newPage()
     const dashboard = await teacher.newPage()
     for (const [p, paths, home] of [[page, ['/teacher', '/teacher/reviews', '/teacher/class'], '/today'],
@@ -164,5 +165,34 @@ async function checkListLayouts({ student, teacher, open, check }) {
     } finally {
       await page.close()
     }
+  }
+}
+
+/** 详情有独立页码，第二页请求必须先收到新页码，并保持每页十条。 */
+async function checkPracticePage(teacher, open, check, json) {
+  const page = await teacher.newPage()
+  const calls = []
+  const items = Array.from({ length: 11 }, (_, i) => ({ practiceId: i + 1, questionText: '练习记录第' + (i + 1) + '题' }))
+  try {
+    await page.route('**/api/teacher/students/*/learning-records?*', route => {
+      const search = new URL(route.request().url()).searchParams
+      const current = Number(search.get('page'))
+      const size = Number(search.get('size'))
+      calls.push([current, size])
+      return json(route, {
+        summary: { displayName: '测试学生' }, errors: [], kpMastery: [],
+        practices: { page: current, size, total: items.length, records: items.slice((current - 1) * size, current * size) }
+      })
+    })
+    await open(page, '/teacher/class')
+    await page.getByRole('button', { name: '学习记录' }).first().click()
+    const drawer = page.locator('.student-drawer')
+    await drawer.locator('.el-pager').getByText('2', { exact: true }).click()
+    await drawer.locator('.desktop-only').getByText('练习记录第11题', { exact: true }).waitFor()
+    check('班级详情翻页使用独立页码及固定页长',
+      JSON.stringify(calls) === '[[1,10],[2,10]]' && await drawer.locator('.el-table__row').count() === 1,
+      JSON.stringify(calls))
+  } finally {
+    await page.close()
   }
 }

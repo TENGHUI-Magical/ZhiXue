@@ -1,6 +1,8 @@
 import { ref } from "vue";
 import type { PageResult } from "../api/request";
 
+export const LIST_PAGE_SIZE = 10;
+
 type Page = { page: number; size: number };
 
 /** 各列表独立持有请求序号。旧响应不能修改新页，也不能提前撤销加载提示。 */
@@ -21,7 +23,7 @@ export function usePagedQuery<T>(
     loading.value = true;
     error.value = "";
     try {
-      const result = await query({ page: page.value, size: 10 });
+      const result = await query({ page: page.value, size: LIST_PAGE_SIZE });
       if (seq !== latest) return;
       records.value = result.records ?? [];
       total.value = result.total ?? 0;

@@ -227,4 +227,11 @@ export async function downloadCsv(url: string, params: object, filename: string)
   }, 1000)
 }
 
+/** 拦截器已经提示过的业务错误不在页面重复弹出。 */
+export function notifyFailure(error: unknown, fallback: string) {
+  const code = (error as { code?: number } | null)?.code
+  if (typeof code === 'number' && isGloballyNotified(code)) return
+  ElMessage.error(describeError(error, fallback))
+}
+
 export default request
