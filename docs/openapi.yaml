@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: 智学领航 API
-  version: 2.3.2
+  version: 2.3.3
   description: |
     高校课程学情诊断系统接口契约 V2（唯一机器可读源）。
     人读语义、状态机与降级规则见 docs/01-接口契约V2.md；本文档只定义结构与字段，不重复业务解释。
@@ -751,14 +751,23 @@ components:
         code: { type: integer, example: 0 }
         message: { type: string, example: success }
         timestamp: { type: integer, format: int64, example: 1792838400000 }
+    EmptyData:
+      type: object
+      additionalProperties: false
+      example: {}
+    QuestionType:
+      type: string
+      description: 规范题型枚举；“判断题”仅为既有运行时兼容别名，不属于题库导入值或接口枚举值。
+      enum: &questionTypes [单选, 多选, 判断, 填空, 简答, 综合, 编程]
     ErrorEnvelope:
       allOf:
         - $ref: '#/components/schemas/ApiEnvelope'
         - type: object
+          required: [data]
           properties:
             code: { type: integer, example: 40000 }
             message: { type: string, example: 参数校验失败 }
-            data: { type: 'null' }
+            data: { $ref: '#/components/schemas/EmptyData' }
     LoginResponse:
       allOf:
         - $ref: '#/components/schemas/ApiEnvelope'
@@ -791,8 +800,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/ApiEnvelope'
         - type: object
+          required: [data]
           properties:
-            data: { type: 'null' }
+            data: { $ref: '#/components/schemas/EmptyData' }
     CheckinResponse:
       allOf:
         - $ref: '#/components/schemas/ApiEnvelope'
@@ -1344,7 +1354,7 @@ components:
         createdAt: { type: string }
         # —— C3 评阅证据（2026-10-31）——
         questionText: { type: string, nullable: true, description: 题干；为空表示证据不完整 }
-        questionType: { type: string, nullable: true }
+        questionType: { type: [string, 'null'], enum: [单选, 多选, 判断, 填空, 简答, 综合, 编程, null] }
         options:
           type: array
           nullable: true
@@ -1499,7 +1509,7 @@ components:
       properties:
         qId: { type: string, example: Q_0201 }
         primaryKpId: { type: string, example: KP0201 }
-        questionType: { type: string, enum: [单选, 多选, 填空, 简答, 编程] }
+        questionType: { type: string, enum: *questionTypes }
         questionText: { type: string }
         difficulty: { type: integer, minimum: 1, maximum: 3 }
     QuestionDetail:
@@ -1509,7 +1519,7 @@ components:
         courseId: { type: integer, format: int64 }
         kpId: { type: string, example: KP0201 }
         kpName: { type: string, nullable: true }
-        questionType: { type: string, enum: [单选, 多选, 填空, 简答, 编程] }
+        questionType: { type: string, enum: *questionTypes }
         questionText: { type: string }
         options:
           type: array
@@ -1538,7 +1548,7 @@ components:
         qId: { type: string, example: Q_001 }
         courseId: { type: integer, format: int64 }
         primaryKpId: { type: string }
-        questionType: { type: string, enum: [单选, 多选, 填空, 简答, 编程] }
+        questionType: { type: string, enum: *questionTypes }
         questionText: { type: string }
         options:
           type: array
@@ -1556,7 +1566,7 @@ components:
         qId: { type: string }
         courseId: { type: integer, format: int64 }
         primaryKpId: { type: string }
-        questionType: { type: string, enum: [单选, 多选, 填空, 简答, 编程] }
+        questionType: { type: string, enum: *questionTypes }
         questionText: { type: string }
         options:
           type: array

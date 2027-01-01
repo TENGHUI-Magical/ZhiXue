@@ -34,4 +34,14 @@ class ApiResponseTest {
         assertTrue(data.isObject());
         assertEquals(0, data.size());
     }
+
+    @Test
+    void typedEmptyDataSerializesEmptyObject() throws Exception {
+        ApiResponse<EmptyData> response = ApiResponse.ok(new EmptyData());
+
+        assertNotNull(response.getData());
+        JsonNode data = objectMapper.readTree(objectMapper.writeValueAsString(response)).get("data");
+        assertTrue(data.isObject());
+        assertEquals(0, data.size());
+    }
 }

@@ -7,7 +7,7 @@ import java.util.List;
  *
  * @param qId           题目编号
  * @param primaryKpId   主知识点
- * @param questionType  单选/多选/填空/简答/编程
+ * @param questionType  单选/多选/判断/填空/简答/综合/编程
  * @param questionText  题干
  * @param options       选项；非选择题为空数组
  * @param difficulty    1 简单，2 中等，3 困难

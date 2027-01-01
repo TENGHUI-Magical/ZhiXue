@@ -1,6 +1,7 @@
 package com.zhixue.diagnosis.controller;
 
 import com.zhixue.common.api.ApiResponse;
+import com.zhixue.common.api.EmptyData;
 import com.zhixue.diagnosis.dto.ReviewPageView;
 import com.zhixue.diagnosis.dto.ReviewSubmitRequest;
 import com.zhixue.diagnosis.service.TeacherReviewService;
@@ -81,9 +82,9 @@ public class TeacherReviewController {
     }
 
     @PostMapping("/{logPk}")
-    public ApiResponse<Void> submit(@PathVariable long logPk,
+    public ApiResponse<EmptyData> submit(@PathVariable long logPk,
                                     @Valid @RequestBody ReviewSubmitRequest request) {
         teacherReviewService.submit(logPk, request);
-        return ApiResponse.ok();
+        return ApiResponse.ok(new EmptyData());
     }
 }
