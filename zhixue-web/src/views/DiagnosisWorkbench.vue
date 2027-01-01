@@ -1,12 +1,20 @@
 <template>
-  <div class="page">
+  <div class="page diagnosis">
     <div class="page-head">
       <div>
-        <h2>错题诊断工作台</h2>
-        <p class="sub">上传或录入错题，匹配知识点后生成启发式讲解与分层练习。</p>
+        <h2>错题诊断</h2>
       </div>
       <el-button @click="router.push('/error-book')">查看错题本</el-button>
     </div>
+    <ol class="steps" aria-label="诊断进度" aria-live="polite">
+      <li
+        v-for="(step, index) in steps" :key="index"
+        :class="{ done: index < stage }" :aria-current="index === stage ? 'step' : undefined"
+      >
+        <span><Check v-if="index < stage" :size="16" aria-hidden="true" /><template v-else>{{ index + 1 }}</template></span>
+        {{ step }}
+      </li>
+    </ol>
 
     <el-alert
       v-if="errorMsg"
@@ -19,276 +27,242 @@
     />
 
     <div class="workspace-row">
-      <div class="workspace-col">
-        <el-card class="upload-card">
-          <template #header>
-            <div class="card-head"><span>01 · 题目录入</span><span class="card-sub">图片识别或手动输入</span></div>
-          </template>
-          <el-upload
-            class="ocr-upload"
-            drag
-            accept="image/jpeg,image/png"
-            :show-file-list="false"
-            :http-request="handleUpload"
+      <el-card class="upload-card">
+        <div class="card-head">原题</div>
+        <el-upload
+          class="ocr-upload" :disabled="explaining" :class="{ compact: originalPhoto }"
+          drag
+          accept="image/jpeg,image/png"
+          :show-file-list="false"
+          :http-request="handleUpload"
+        >
+          <UploadIcon v-if="!originalPhoto" class="upload-icon" :size="28" aria-hidden="true" />
+          <div class="upload-title">{{ originalPhoto ? "更换图片" : "上传错题图片" }}</div>
+          <div v-if="!originalPhoto" class="upload-sub">点击选择或拖入 JPG、PNG 图片，单张不超过 5 MB</div>
+        </el-upload>
+        <div v-if="parsing" class="ocr-status" role="status">
+          <span class="ocr-dot" />正在识别，请稍候…
+        </div>
+        <div v-if="ocrFollowUp" class="ocr-status ocr-follow-up" role="status">
+          {{ ocrFollowUp }}
+        </div>
+        <details v-if="originalPhoto && !parsing" :key="originalPhoto" :open="showOriginal">
+          <summary>查看原图，逐行核对</summary>
+          <div class="photo">
+            <img :src="originalPhoto" alt="本次上传的错题原图" />
+          </div>
+        </details>
+        <el-alert
+          v-if="needsReview"
+          type="warning"
+          :closable="false"
+          show-icon
+          class="ocr-alert"
+          :title="lowConfidence ? '整题或部分文字的识别置信度低于 75%，请对照原图核对题干' : '以下字符可能改变题意，请对照原图核对'"
+        >
+          <button
+            v-for="hint in reviewHints" :key="hint.title"
+            type="button" class="review-link" @click="locateHint(hint)"
           >
-            <UploadIcon class="upload-icon" :size="26" />
-            <div class="upload-title">上传错题图片</div>
-            <div class="upload-sub">JPG / PNG，单张不超过 5MB；识别结果可手动校正</div>
-          </el-upload>
-          <div v-if="parsing" class="ocr-status" role="status">
-            <span class="ocr-dot" />正在识别，请稍候…
-          </div>
-          <div v-if="ocrFollowUp" class="ocr-status ocr-follow-up" role="status">
-            {{ ocrFollowUp }}
-          </div>
-          <el-alert
-            v-if="lowConfidence"
-            type="warning"
-            :closable="false"
-            show-icon
-            class="ocr-alert"
-            title="整题或部分文字的识别置信度低于 75%，请对照原图核对题干"
-          />
+            {{ hint.title }}
+          </button>
+        </el-alert>
+        <el-alert
+          v-if="ocrError"
+          type="error"
+          :closable="false"
+          show-icon
+          class="ocr-alert"
+          :title="ocrError"
+        />
+        <label class="label" for="question-stem">题干</label>
+        <el-input
+          id="question-stem" v-model="questionText" :readonly="explaining"
+          type="textarea"
+          :rows="5"
+          maxlength="3000"
+          show-word-limit
+          placeholder="直接输入或粘贴题目，也可以先上传图片。"
+          @input="onManualInput"
+        />
+        <el-button
+          v-if="needsReview"
+          class="ack-btn"
+          link
+          type="primary"
+          @click="acknowledgeLowConfidence"
+        >
+          我已核对识别结果，继续
+        </el-button>
+        <div class="actions">
           <el-button
-            v-if="lowConfidence"
-            class="ack-btn"
-            link
             type="primary"
-            @click="acknowledgeLowConfidence"
+            :loading="matching"
+            :disabled="explaining || parsing || needsReview || answerKeyDetected"
+            @click="analyze"
           >
-            我已核对识别结果，继续
+            匹配知识点
           </el-button>
-          <el-alert
-            v-if="ocrError"
-            type="error"
-            :closable="false"
-            show-icon
-            class="ocr-alert"
-            :title="ocrError"
-          />
-          <el-input
-            v-model="questionText"
-            type="textarea"
-            :rows="4"
-            maxlength="3000"
-            show-word-limit
-            placeholder="粘贴或手动输入题干，也可先上传图片自动识别。"
-            @input="onManualInput"
-          />
-          <el-form-item label="错因分类" class="error-type">
-            <el-select v-model="errorType" class="full-select" placeholder="选择错因分类">
-              <el-option
-                v-for="item in ERROR_TYPES"
-                :key="item.value"
-                :label="item.label"
-                :value="item.value"
-              />
-            </el-select>
-          </el-form-item>
-          <div class="actions">
-            <el-button
-              type="primary"
-              :loading="matching"
-              :disabled="parsing || lowConfidence || answerKeyDetected"
-              @click="analyze"
+        </div>
+      </el-card>
+      <el-card class="match-card">
+        <div class="card-head">
+          <span ref="matchHeading">知识点匹配</span>
+          <el-tag v-if="mapResult" :type="decisionType">{{ decisionLabel }}</el-tag>
+        </div>
+        <el-skeleton v-if="matching" :rows="3" animated class="skeleton" />
+        <div v-else-if="candidates.length" class="match-list">
+          <div class="label">选择最符合题意的一项</div>
+          <el-radio-group v-model="selectedKpId" :disabled="explaining">
+            <el-radio
+              v-for="item in candidates"
+              :key="item.kpId"
+              :value="item.kpId"
+              border
+              class="match-item"
             >
-              匹配知识点
-            </el-button>
-            <el-tag v-if="mapResult" :type="decisionType">{{ decisionLabel }}</el-tag>
-          </div>
-
-          <el-skeleton v-if="matching" :rows="3" animated class="skeleton" />
-          <div v-else-if="candidates.length" class="match-list">
-            <div class="label">候选知识点（请选择确认）</div>
-            <el-radio-group v-model="selectedKpId">
-              <el-radio
-                v-for="item in candidates"
-                :key="item.kpId"
-                :value="item.kpId"
-                border
-                class="match-item"
-              >
-                {{ item.kpId }} {{ item.name }} · {{ percent(item.score) }}
-              </el-radio>
-            </el-radio-group>
-            <el-select
-              v-if="otherCandidates.length"
-              v-model="otherKpId"
-              filterable
-              class="full-select more-candidates"
-              aria-label="搜索其余知识点"
-              placeholder="前三项都不合适？按编号或名称搜索其余知识点"
-            >
-              <el-option
-                v-for="item in otherCandidates"
-                :key="item.kpId"
-                :value="item.kpId"
-                :label="`${item.kpId} · ${item.name}`"
-              />
-            </el-select>
-          </div>
-          <BrandEmpty v-else description="录入题干后开始知识点匹配" />
-
-          <div v-if="selectedKpId" class="linked-question">
-            <div class="label">关联题库题目（可选）</div>
-            <el-select
-              v-model="linkedQId"
-              clearable
-              filterable
-              class="full-select"
-              :loading="linkedLoading"
-              :disabled="!!logId"
-              placeholder="选择一道题库题目，错题本即可直接练习"
-            >
-              <el-option
-                v-for="(item, index) in linkedQuestions"
-                :key="item.qId ?? index"
-                :label="`${item.qId} · ${shortText(item.questionText)}`"
-                :value="item.qId ?? ''"
-              />
-            </el-select>
-            <p v-if="logId" class="linked-hint">
-              错题记录已创建，关联题目已固定；如需更换，请修改题干或知识点后重新分析。
-            </p>
-            <p v-else-if="!linkedLoading && !linkedQuestions.length" class="linked-hint">
-              该知识点暂无题目；可先保存错题，之后在错题本查看。
-            </p>
-            <p v-else class="linked-hint">
-              当前列出该知识点最多 20 道题；若没有原题，可暂不关联。
-            </p>
-          </div>
-        </el-card>
-      </div>
-
-      <div class="workspace-col">
-        <el-card class="explain-detail">
-          <template #header>
-            <div class="card-head card-head-actions">
-              <span class="card-title">
-                <span>02 · 启发式讲解</span>
-                <span class="card-sub">基于教材知识切片</span>
-              </span>
-              <span class="head-actions">
-                <el-tooltip v-if="degraded" :content="degradeTip" placement="top">
-                  <el-tag type="warning">{{ degradeLabel }}</el-tag>
-                </el-tooltip>
-                <el-tag v-if="blocked" type="danger">学术诚信拦截</el-tag>
-                <el-button v-if="explaining" size="small" @click="stopExplain">停止生成</el-button>
-                <el-button
-                  type="primary"
-                  :loading="explaining"
-                  :disabled="parsing || lowConfidence || answerKeyDetected || !selectedKpId"
-                  @click="startExplain"
-                >
-                  生成启发式讲解
-                </el-button>
-              </span>
-            </div>
-          </template>
-
-          <el-skeleton v-if="explaining && !explainText" :rows="4" animated class="skeleton" />
-          <div
-            v-else-if="explainText"
-            ref="explainBox"
-            class="explain-text"
-            aria-live="polite"
-          >{{ explainText }}</div>
-          <ReviewStatus v-if="explainText" :result="reviewResult" :comment="reviewComment" />
-          <div
-            v-if="completed && !explaining && !errorMsg && !blocked"
-            class="explain-done"
-            role="status"
+              {{ item.kpId }} {{ item.name }} · {{ percent(item.score) }}
+            </el-radio>
+          </el-radio-group>
+          <el-select
+            v-if="otherCandidates.length"
+            v-model="otherKpId" :disabled="explaining"
+            filterable
+            class="full-select more-candidates"
+            aria-label="搜索其余知识点"
+            placeholder="前三项都不合适？按编号或名称搜索其余知识点"
           >
-            <div class="done-copy">
-              <strong>讲解已生成，错题已归档</strong>
-              <span>本次诊断已保存，可继续去错题本复盘或安排练习。</span>
-            </div>
-            <div class="done-actions">
-              <el-button type="primary" size="small" @click="goErrorBook">去错题本</el-button>
-              <el-button size="small" @click="goPlan">去周计划</el-button>
-            </div>
-          </div>
-          <div v-else-if="!explainText && !explaining" class="explain-empty">
-            <p class="empty-title">确认知识点后可生成讲解</p>
-            <div class="guide">
-              <span><i>1</i>录入或上传题干</span>
-              <span><i>2</i>确认匹配知识点</span>
-              <span><i>3</i>生成讲解并查看教材依据</span>
-            </div>
-            <p class="empty-note">讲解将引用教材知识点切片，并标注来源页码。</p>
-          </div>
-
-          <div v-if="sources.length" class="sources">
-            <div class="label">教材依据</div>
-            <div v-for="source in sources" :key="sourceKey(source)" class="source-item">
-              《数据库系统概论（第6版）》{{ source.textbookPage || "页码待定" }} ·
-              {{ source.title || source.kpId }}
-            </div>
-          </div>
-          <div v-if="explainId" class="meta-line">
-            讲解编号 {{ explainId }}<span v-if="latencyMs > 0"> · 生成耗时 {{ (latencyMs / 1000).toFixed(1) }} 秒</span>
-          </div>
-        </el-card>
-
-        <el-card class="diagnosis-state" shadow="never">
-          <template #header>
-            <div class="card-head"><span>本次诊断</span><span class="card-sub">实时状态</span></div>
-          </template>
-          <ul class="state-list">
-            <li :class="{ done: !!questionText.trim() }">
-              <span>题干</span><strong>{{ questionText.trim() ? "已录入" : "待录入" }}</strong>
-            </li>
-            <li :class="{ done: !!selectedKpId }">
-              <span>知识点</span><strong>{{ selectedKpId || "待确认" }}</strong>
-            </li>
-            <li :class="{ done: !!linkedQId }">
-              <span>关联题目</span><strong>{{ linkedQId || "可选" }}</strong>
-            </li>
-            <li :class="{ done: !!explainText }">
-              <span>讲解</span>
-              <strong>{{ explainText ? "已生成" : explaining ? "生成中" : "未生成" }}</strong>
-            </li>
-          </ul>
-          <p class="state-note">讲解生成后，下方会按巩固、变式、进阶给出练习。</p>
-        </el-card>
-      </div>
-    </div>
-
-    <el-card class="recommend-card">
-      <template #header>
-        <div class="card-head"><span>03 · 分层练习推荐</span><span class="card-sub">巩固 / 变式 / 进阶</span></div>
-      </template>
-      <div v-if="!questions.length" class="recommend-empty">
-        <div class="recommend-copy">
-          <strong>{{ recommendLoading ? "正在生成分层练习…" : explainText ? "本次暂未生成推荐" : "还差一次讲解" }}</strong>
-          <p>
-            {{
-              recommendLoading
-                ? "讲解已生成，正在按巩固、变式、进阶取题。"
-                : recommendFailed
-                  ? "推荐服务本次未成功返回，可点下方按钮重试；也可先去错题本查看已确认错题。"
-                  : explainText
-                    ? "推荐接口本次未返回结果；可稍后重试，或先去错题本查看已确认错题。"
-                    : "确认知识点并生成讲解后，系统会按三层给出练习，而不是一次堆题。"
-            }}
+            <el-option
+              v-for="item in otherCandidates"
+              :key="item.kpId"
+              :value="item.kpId"
+              :label="`${item.kpId} · ${item.name}`"
+            />
+          </el-select>
+        </div>
+        <div v-else-if="!selectedKpId" class="match-empty">
+          <BrandMark :size="88" />
+          <strong>{{ mapResult ? "未找到匹配的知识点" : needsReview ? "请先核对题干" : "等待匹配知识点" }}</strong>
+          <p>{{ mapResult ? "补充题目条件后再试一次。" : "确认知识点后，可以查看讲解、教材依据和练习。" }}</p>
+        </div>
+        <div v-if="selectedKpId" class="linked-question">
+          <div class="label">关联题库题目（可选）</div>
+          <el-select
+            v-model="linkedQId"
+            clearable
+            filterable
+            class="full-select"
+            :loading="linkedLoading"
+            :disabled="!!logId || explaining"
+            placeholder="选择一道题库题目，错题本即可直接练习"
+          >
+            <el-option
+              v-for="(item, index) in linkedQuestions"
+              :key="item.qId ?? index"
+              :label="`${item.qId} · ${shortText(item.questionText)}`"
+              :value="item.qId ?? ''"
+            />
+          </el-select>
+          <p v-if="logId" class="linked-hint">
+            错题记录已创建，关联题目已固定。如需更换，请修改题干或知识点后重新分析。
           </p>
-          <el-button
-            v-if="recommendFailed && !recommendLoading"
-            size="small"
-            type="primary"
-            plain
-            class="recommend-retry"
-            @click="loadRecommend"
-          >
-            重新获取推荐
-          </el-button>
+          <p v-else-if="!linkedLoading && !linkedQuestions.length" class="linked-hint">
+            暂未关联题目，确认后将保存错题并提供教材学习卡。
+          </p>
+          <p v-else class="linked-hint">
+            确认后将保存到错题本。未关联原题时提供教材学习卡。
+          </p>
         </div>
-        <div class="layer-preview">
-          <div v-for="(label, key) in LAYER_LABELS" :key="key" class="layer-chip">
-            <span>{{ label }}</span>
-            <small>{{ LAYER_HINTS[key] }}</small>
-          </div>
+        <div v-if="selectedKpId && !parsing" class="cause-check">
+          <details>
+            <summary>回看解题过程（选填）</summary>
+            <textarea
+              v-model="work" rows="3" maxlength="500" aria-label="本题解题过程"
+              :placeholder="reflectionExample(questionText)" :disabled="explaining || !!logId"
+              @input="errorType = ''"
+            />
+            <p v-if="work.trim()" aria-live="polite">
+              <strong v-if="suggestion.type">可能是{{ causeLabel(suggestion.type) }}。</strong>{{ suggestion.reason }}
+            </p>
+            <p>过程只在本页核对，不会随错题保存。</p>
+          </details>
+          <label>我认为的错因
+            <select v-model="errorType" :disabled="explaining || !!logId">
+              <option value="">请根据自己的解题过程选择</option>
+              <option v-for="item in causes" :key="item.value" :value="item.value">{{ item.label }}</option>
+            </select>
+          </label>
+          <p v-if="!logId">点击生成讲解时，题目和所选错因会一起存入错题本。</p>
         </div>
+        <el-button
+          v-show="candidates.length || selectedKpId || parsing"
+          class="generate"
+          type="primary"
+          :loading="explaining"
+          :disabled="!canExplain"
+          @click="startExplain"
+        >
+          生成启发式讲解
+        </el-button>
+      </el-card>
+    </div>
+    <el-card v-if="explaining || explainText || blocked || degraded" class="explain-detail">
+      <div class="card-head">
+        <span ref="explainHeading">启发式讲解</span>
+        <span class="head-actions">
+          <el-tooltip v-if="degraded" :content="degradeTip" placement="top">
+            <el-tag type="warning">{{ degradeLabel }}</el-tag>
+          </el-tooltip>
+          <el-tag v-if="blocked" type="danger">学术诚信拦截</el-tag>
+          <el-button v-if="explaining" size="small" @click="stopExplain">停止生成</el-button>
+        </span>
+      </div>
+      <el-skeleton v-if="explaining && !explainText" :rows="4" animated class="skeleton" />
+      <div
+        v-else-if="explainText"
+        ref="explainBox"
+        class="explain-text"
+        aria-live="polite"
+      >{{ explainText }}</div>
+      <p v-if="priorReturn && reviewResult == null" role="status">上次讲解被退回，教师意见为“{{ priorReturn }}”。本次讲解待复核。</p>
+      <ReviewStatus v-if="explainText" :result="reviewResult" :comment="reviewComment" />
+      <div
+        v-if="completed && !explaining && !errorMsg && !blocked"
+        class="explain-done"
+        role="status"
+      >
+        <div class="done-copy">
+          <strong>{{ degradeLevel === "L3" ? "已展示教材学习卡" : "讲解已生成" }}，错题已归档</strong>
+          <span>{{ linkedQId ? "可在错题本查看教师复核意见，或继续练习。" : "未关联题库原题，本次学习卡不进入常规教师评阅队列。" }}</span>
+        </div>
+        <div class="done-actions">
+          <el-button type="primary" size="small" @click="goErrorBook">去错题本</el-button>
+          <el-button size="small" @click="goPlan">去周计划</el-button>
+        </div>
+      </div>
+      <div v-if="sources.length" class="sources">
+        <div class="label">教材依据</div>
+        <div v-for="source in sources" :key="sourceKey(source)" class="source-item">
+          《数据库系统概论（第6版）》{{ source.textbookPage || "页码待定" }} ·
+          {{ source.title || source.kpId }}
+        </div>
+      </div>
+    </el-card>
+
+    <el-card v-if="logId || questions.length || recommendFailed || recommendLoading" class="recommend-card">
+      <div class="card-head">分层练习</div>
+      <div v-if="!questions.length" class="recommend-empty">
+        <p>{{ recommendLoading ? "正在准备练习…" : recommendFailed ? "练习加载失败，请重试。" : "暂无同类练习，可以先去错题本复习。" }}</p>
+        <el-button
+          v-if="recommendFailed && !recommendLoading"
+          size="small"
+          type="primary"
+          plain
+          class="recommend-retry"
+          @click="loadRecommend"
+        >
+          重新获取推荐
+        </el-button>
       </div>
       <div v-else>
         <button
@@ -323,13 +297,15 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import type { UploadRequestOptions } from "element-plus";
-import { Upload as UploadIcon } from "@lucide/vue";
+import { Check, Upload as UploadIcon } from "@lucide/vue";
 import { ApiError } from "../api/request";
 import { ErrorCode } from "../api/errors";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import ReviewStatus from "../components/ReviewStatus.vue";
+import { getErrorRecord } from "../api/errorBook";
 import { getQuestionDetail } from "../api/questions";
-import BrandEmpty from "../components/BrandEmpty.vue";
+import { ocrReviewHints, type ReviewHint } from "../utils/ocrReview";
+import BrandMark from "../components/BrandMark.vue";
 import { listQuestionsByKp, type QuestionBrief } from "../api/course";
 import {
   DEFAULT_COURSE_ID,
@@ -343,7 +319,6 @@ import {
   newClientToken,
   streamExplain,
   uploadOcrImage,
-  type ErrorRecord,
   type MapResult,
   type Recommendation,
   type SourceRef
@@ -356,30 +331,29 @@ import {
 import { useStudyDataRefresh } from "../composables/useStudyData";
 import { clearSession } from "../utils/authSession";
 import { reportError } from "../utils/telemetry";
+import { ERROR_TYPE_OPTIONS, reflect, reflectionExample } from "../utils/practiceReflection";
 
-const ERROR_TYPES = [
-  { value: "CONCEPT_CONFUSION", label: "概念混淆" },
-  { value: "STEP_OMISSION", label: "步骤遗漏" },
-  { value: "BOUNDARY_ERROR", label: "边界条件忽略" },
-  { value: "CALCULATION_ERROR", label: "计算失误" },
-  { value: "METHOD_MISSING", label: "方法缺失" }
-];
+const causes = ERROR_TYPE_OPTIONS;
+const causeLabel = (type: string) => causes.find(item => item.value === type)?.label;
 
 const LAYER_LABELS: Record<string, string> = {
   CONSOLIDATE: "同点巩固",
   VARIANT: "变式迁移",
   ADVANCE: "进阶挑战"
 };
-const LAYER_HINTS: Record<string, string> = {
-  CONSOLIDATE: "先把同一知识点练稳",
-  VARIANT: "换条件，迁移方法",
-  ADVANCE: "再往前一步挑战"
-};
 
 const router = useRouter();
 const route = useRoute();
 const questionText = ref("");
-const errorType = ref("CONCEPT_CONFUSION");
+const errorType = ref("");
+const work = ref("");
+const suggestion = computed(() => reflect({
+  steps: work.value, question: questionText.value, type: "", answer: "", standard: ""
+}));
+const clearCause = () => {
+  errorType.value = "";
+  work.value = "";
+};
 const matching = ref(false);
 const mapResult = ref<MapResult | null>(null);
 const selectedKpId = ref("");
@@ -421,9 +395,11 @@ const completed = ref(false);
 const reviewResult = ref<"PASS" | "RETURN" | null>(null);
 const reviewComment = ref<string | null>(null);
 const logId = ref("");
+const priorReturn = ref("");
+let draftToken = "";
 /** 本轮讲解对应的 DRAFT 记录：confirm 失败重试时复用，不重复建草稿 */
 const draftLogId = ref("");
-const latencyMs = ref(0);
+
 const questions = ref<Recommendation[]>([]);
 const recommendLoading = ref(false);
 /** 推荐请求失败时提供可点重试出口，避免「失败」与「无推荐」在界面上不可区分 */
@@ -435,9 +411,61 @@ const errorMsg = ref("");
 
 const parsing = ref(false);
 const lowConfidence = ref(false);
+const reviewHints = ref<ReviewHint[]>([]);
+const locateHint = ({ row, target }: ReviewHint) => {
+  const field = document.getElementById("question-stem");
+  if (!(field instanceof HTMLTextAreaElement)) return;
+  const lines = field.value.split("\n");
+  const source = lines[row - 1];
+  if (!source) return;
+  const offset = lines.slice(0, row - 1).join("\n").length + (row > 1 ? 1 : 0);
+  // 用原始字符定位，兼容全角符号。规范化改变长度时只定位，不误选其他文字。
+  const normalized = source.normalize("NFKC");
+  const at = normalized.length === source.length ? normalized.indexOf(target) : source.indexOf(target);
+  const start = offset + Math.max(at, 0);
+  field.focus();
+  field.setSelectionRange(start, at < 0 ? start : start + target.length);
+};
+const needsReview = computed(() => lowConfidence.value || reviewHints.value.length > 0);
+const answerKeyDetected = ref(false);
+const canExplain = computed(() => !!selectedKpId.value && !!errorType.value && !!questionText.value.trim()
+  && !parsing.value && !matching.value && !linkedLoading.value && !needsReview.value && !answerKeyDetected.value);
+const steps = computed(() => [
+  parsing.value ? "识别题目" : needsReview.value ? "核对题干" : "录入题目",
+  matching.value ? "匹配中" : selectedKpId.value && !errorType.value ? "确认错因" : "确认知识点",
+  explaining.value ? "生成讲解" : "查看讲解",
+  "分层练习"
+]);
+const stage = computed(() => {
+  if (parsing.value || needsReview.value || answerKeyDetected.value) return 0;
+  if (completed.value && !explaining.value && !blocked.value) return 3;
+  if (explaining.value || explainText.value || blocked.value) return 2;
+  return matching.value || candidates.value.length || selectedKpId.value ? 1 : 0;
+});
+const matchHeading = ref<HTMLElement>();
+const explainHeading = ref<HTMLElement>();
+// 小屏上下一步可能完全在屏幕外，进入新步骤时只滚动一次。
+watch(stage, async (next, prev) => {
+  if (next <= prev || next === 3) return;
+  await nextTick();
+  const heading = next === 1 ? matchHeading.value : explainHeading.value;
+  if (heading && heading.getBoundingClientRect().top > window.innerHeight * 0.65) {
+    heading.scrollIntoView({ block: "start" });
+  }
+});
+const originalPhoto = ref("");
+const showOriginal = ref(false);
+const clearPhoto = () => {
+  if (originalPhoto.value) URL.revokeObjectURL(originalPhoto.value);
+  originalPhoto.value = "";
+  showOriginal.value = false;
+};
+const clearReview = () => {
+  lowConfidence.value = false;
+  reviewHints.value = [];
+};
 // 规则 14 例外（2026-11-08）：本视图已超行数线，本次新增预填/答案页状态；
 // 原因：必须复用既有 questionText/lowConfidence 生命周期；回滚：删除本次 hunk；到期：下次拆 composable。
-const answerKeyDetected = ref(false);
 const ocrError = ref("");
 const ocrFollowUp = ref("");
 let pollTimer: number | null = null;
@@ -498,7 +526,16 @@ const pollTask = (taskId: string, seq: number) => {
           ocrFollowUp.value = "识别到答案页/答案区，请上传题干页或手动输入题干";
           return;
         }
-        if (lowConfidence.value) {
+        reviewHints.value = ocrReviewHints(text, lines);
+        const rows = text.split(/\r?\n/);
+        if (weakLine && lines?.length === rows.length) {
+          const i = lines.findIndex(line => typeof line?.score === "number" && line.score < LOW_CONFIDENCE_THRESHOLD);
+          if (i >= 0 && rows[i] && !reviewHints.value.some(h => h.row === i + 1)) {
+            reviewHints.value.unshift({ row: i + 1, title: `第${i + 1}行 · 识别分数较低，点击定位`, target: rows[i] });
+          }
+        }
+        if (needsReview.value) {
+          showOriginal.value = true;
           ocrFollowUp.value = "识别完成。请先核对题干，再点击匹配知识点";
           return;
         }
@@ -513,23 +550,18 @@ const pollTask = (taskId: string, seq: number) => {
           const chosen = selectedKpId.value;
           ocrFollowUp.value = "正在核对关联题目…";
           await nextTick();
-          // 等待唯一题目关联完成，不能让 ensureRecord 抢先落一条缺 qId 的错题。
-          await loadLinkedQuestions();
+          // 复用知识点变更时的关联请求，避免发起第二次查询。
+          await pendingLink;
           if (seq !== uploadSeq || questionText.value !== text || selectedKpId.value !== chosen) return;
           const linked = linkedQuestions.value.find(q => q.qId === linkedQId.value);
-          // 片段匹配只辅助选题，整条题干一致才允许自动写入。
+          // 自动流程止于核对关联题目。选择错因后仍需本人点击生成。
           if (!linkedQId.value || linked?.questionText?.trim() !== text.trim()) {
             ocrFollowUp.value = "题干未能完整匹配唯一题目，请核对题干和知识点后再生成讲解";
             return;
           }
-          ocrFollowUp.value = "已关联题库题目，正在生成讲解…";
-          await startExplain();
-          if (seq !== uploadSeq) return;
-          ocrFollowUp.value = explainText.value
-            ? "讲解已生成，可继续查看或开始分层练习"
-            : "自动生成未完成，请检查提示后重试";
+          ocrFollowUp.value = "已关联题库题目，请核对知识点并选择错因";
         } else if (mapResult.value?.decision === "CONFIRM") {
-          ocrFollowUp.value = "识别完成。请确认候选知识点，再生成讲解";
+          ocrFollowUp.value = "识别完成。请确认知识点并选择错因";
         } else {
           ocrFollowUp.value = "未匹配到可靠知识点，请改写题干后重试";
         }
@@ -551,10 +583,13 @@ const pollTask = (taskId: string, seq: number) => {
 
 const handleUpload = async (options: UploadRequestOptions) => {
   const seq = ++uploadSeq;
+  autoExplainSeq += 1;
+  clearCause();
   matching.value = false;
   stopPolling();
   parsing.value = false;
-  lowConfidence.value = false;
+  clearReview();
+  clearPhoto();
   answerKeyDetected.value = false;
   ocrError.value = "";
   ocrFollowUp.value = "";
@@ -568,6 +603,7 @@ const handleUpload = async (options: UploadRequestOptions) => {
     ocrError.value = "仅支持 JPG/PNG 图片";
     return;
   }
+  originalPhoto.value = URL.createObjectURL(file);
   parsing.value = true;
   try {
     const data = await uploadOcrImage(file);
@@ -587,29 +623,26 @@ const shortText = (text?: string | null) => {
   const value = (text ?? "").replace(/\s+/g, " ").trim();
   return value.length > 24 ? `${value.slice(0, 24)}…` : value || "（无题干）";
 };
-/** 辅助关联兼容全半角与空白，保留 SQL 比较符、引号及大小写。 */
-const normalizeQuestionText = (text?: string | null) =>
-  (text ?? "").normalize("NFKC").replace(/\s+/g, "");
-
 let linkedSeq = 0;
 /** 选定知识点后拉该点题库题目；高置信唯一匹配时自动选中，失败只清空候选 */
 const loadLinkedQuestions = async () => {
   const kp = selectedKpId.value;
   linkedQId.value = "";
   linkedQuestions.value = [];
-  if (!kp) return;
   const seq = ++linkedSeq;
+  if (!kp) {
+    linkedLoading.value = false;
+    return;
+  }
   linkedLoading.value = true;
   try {
     const data = await listQuestionsByKp(kp, 20);
-    if (seq !== linkedSeq) return;
+    if (seq !== linkedSeq || logId.value) return;
     linkedQuestions.value = data ?? [];
-    const target = normalizeQuestionText(questionText.value);
+    const target = questionText.value.trim();
     if (target.length >= 10) {
-      const matches = linkedQuestions.value.filter((item) => {
-        const candidate = normalizeQuestionText(item.questionText);
-        return candidate && (candidate === target || candidate.includes(target) || target.includes(candidate));
-      });
+      // 前缀相同的数值、SQL 引号内的空格和换行都可能改变题意。
+      const matches = linkedQuestions.value.filter(item => item.questionText?.trim() === target);
       if (matches.length === 1) {
         linkedQId.value = matches[0].qId ?? "";
       }
@@ -620,7 +653,10 @@ const loadLinkedQuestions = async () => {
     if (seq === linkedSeq) linkedLoading.value = false;
   }
 };
-watch(selectedKpId, loadLinkedQuestions);
+let pendingLink = Promise.resolve();
+watch(selectedKpId, () => {
+  pendingLink = loadLinkedQuestions();
+});
 // 降级标签用学生话术，不暴露 L2/L3 内部词；标签保留可读文本，释义放 tooltip。
 // L3=本地教材知识卡（未调用大模型）；L2=备用模型完整产出或远程流中断仅返回部分正文，
 // 两种情形都没有切换本地模板，文案不能写成“已切换备用模型”。
@@ -630,7 +666,7 @@ const degradeLabel = computed(() => {
   return "简化讲解";
 });
 const degradeTip = computed(() => {
-  if (degradeLevel.value === "L3") return "当前用教材原文作答，未调用大模型";
+  if (degradeLevel.value === "L3") return "显示本地课程资料和自查建议";
   if (degradeLevel.value === "L4") return "知识点原文缺失，暂无法生成讲解，请联系教师补全";
   if (degradeLevel.value === "L2") return "当前讲解由备用通道生成或只返回了部分内容，可重试获取完整讲解";
   return "当前讲解未完整返回，可重试获取完整讲解";
@@ -652,7 +688,7 @@ const resetExplainState = () => {
   completed.value = false;
   reviewResult.value = null;
   reviewComment.value = null;
-  latencyMs.value = 0;
+
   questions.value = [];
   errorMsg.value = "";
   doneSeen = false;
@@ -660,13 +696,14 @@ const resetExplainState = () => {
 };
 
 const resetDiagnosis = () => {
+  explainRunSeq += 1;
   // 先中止在途讲解流，避免旧流继续写入已清空的 explainText（竞态）
   controller?.abort();
   controller = null;
   explaining.value = false;
   resetExplainState();
   logId.value = "";
-  draftLogId.value = "";
+  draftLogId.value = draftToken = priorReturn.value = "";
   mapResult.value = null;
   selectedKpId.value = "";
 };
@@ -681,6 +718,8 @@ const analyze = async () => {
     return;
   }
   resetDiagnosis();
+  showOriginal.value = false;
+  ocrFollowUp.value = "";
   const seq = uploadSeq;
   const text = questionText.value;
   matching.value = true;
@@ -688,7 +727,7 @@ const analyze = async () => {
     const data = await mapKnowledgePoint(text);
     if (seq !== uploadSeq || text !== questionText.value) return;
     mapResult.value = data;
-    // 重新匹配只认本次结果。练习题由专用的载入逻辑还原。
+    // 重新匹配只认本次结果。已确认记录和练习题由各自的载入逻辑还原。
     if (data.decision === "AUTO" && data.candidates.length) {
       selectedKpId.value = data.candidates[0].kpId;
     }
@@ -785,8 +824,7 @@ const handleFrame = (event: string, payload: Record<string, unknown>) => {
       doneSeen = true;
       completed.value = true;
       explainId.value = String(payload.explainId ?? explainId.value);
-      latencyMs.value = Number(payload.latencyMs ?? 0);
-      void loadRecommend();
+
       void loadReviewState(explainId.value);
       break;
     case "error":
@@ -796,7 +834,7 @@ const handleFrame = (event: string, payload: Record<string, unknown>) => {
         explainText.value = "";
       }
       explainId.value = "";
-      latencyMs.value = 0;
+
       errorMsg.value = String(payload.message ?? "讲解失败");
       break;
     default:
@@ -818,7 +856,13 @@ const redirectIfUnauthorized = (raw: unknown) => {
 
 let explainRunSeq = 0;
 const startExplain = async () => {
-  if (!selectedKpId.value || explaining.value) return;
+  if (!canExplain.value || explaining.value) return;
+  ocrFollowUp.value = "";
+  if (questionText.value.length > 2000) {
+    errorMsg.value = "讲解题干最多 2000 字，请保留本题的题干、条件和选项。";
+    return;
+  }
+  if (reviewResult.value === "RETURN") priorReturn.value = reviewComment.value || "请核对原讲解";
   const seq = ++explainRunSeq;
   const streamController = new AbortController();
   controller?.abort();
@@ -828,15 +872,16 @@ const startExplain = async () => {
 
   try {
     // 契约前置：先落一条 CONFIRMED 错题记录，再请求讲解
-    const recordId = await ensureRecord();
-    if (seq !== explainRunSeq) return;
+    const recordId = await ensureRecord(seq);
+    if (!recordId || seq !== explainRunSeq) return;
+    void loadRecommend();
     await streamExplain(
       {
         logId: recordId,
         kpId: selectedKpId.value,
         errorType: errorType.value,
         questionText: questionText.value,
-        forceRefresh: false
+        forceRefresh: !!priorReturn.value
       },
       (event, payload) => {
         if (seq === explainRunSeq) handleFrame(event, payload);
@@ -850,7 +895,7 @@ const startExplain = async () => {
       explainText.value = "";
       sources.value = [];
       explainId.value = "";
-      latencyMs.value = 0;
+
       errorMsg.value = "讲解生成中断，请重试";
     }
   } catch (error) {
@@ -858,7 +903,7 @@ const startExplain = async () => {
     explainText.value = "";
     sources.value = [];
     explainId.value = "";
-    latencyMs.value = 0;
+
     errorMsg.value = error instanceof Error ? error.message : "讲解失败，请稍后重试";
   } finally {
     if (seq === explainRunSeq) explaining.value = false;
@@ -866,39 +911,53 @@ const startExplain = async () => {
 };
 
 let autoExplainSeq = 0;
-watch(
-  () => [route.query.autoExplain, route.query.qId, route.query.kpId] as const,
-  async ([autoExplain, qId, kpId]) => {
-    const seq = ++autoExplainSeq;
-    explainRunSeq += 1;
-    controller?.abort();
-    controller = null;
-    explaining.value = false;
-    if (autoExplain !== "1" || typeof qId !== "string" || typeof kpId !== "string") return;
-    resetExplainState();
-    matching.value = true;
-    try {
-      const detail = await getQuestionDetail(qId);
-      if (seq !== autoExplainSeq) return;
-      questionText.value = detail.questionText || "";
-      answerKeyDetected.value = false;
-      selectedKpId.value = detail.kpId || kpId;
-      // 让常规“题干/知识点变化” watcher 先完成，再恢复本题关联并自动讲解。
-      await nextTick();
-      if (seq !== autoExplainSeq) return;
-      linkedQId.value = qId;
-      if (!questionText.value.trim()) throw new Error("题目缺少题干，无法生成讲解");
-      await startExplain();
-    } catch (error) {
-      if (seq === autoExplainSeq) {
-        errorMsg.value = error instanceof Error ? error.message : "本题讲解准备失败";
-      }
-    } finally {
-      if (seq === autoExplainSeq) matching.value = false;
+// 旧练习链接仅预填。已确认的错题可从复盘或错题本直接生成讲解，复用同一记录。
+watch(() => [route.query.record, route.query.autoExplain, route.query.qId] as const, async ([id, auto, qId]) => {
+  const seq = ++autoExplainSeq;
+  const saved = typeof id === "string" && !!id;
+  if (route.query.explainId || (!saved && (auto !== "1" || typeof qId !== "string"))) return;
+  practiceVisible.value = parsing.value = false;
+  uploadSeq += 1;
+  stopPolling();
+  clearPhoto();
+  clearReview();
+  resetDiagnosis();
+  clearCause();
+  ocrFollowUp.value = ocrError.value = "";
+  answerKeyDetected.value = false;
+  matching.value = true;
+  try {
+    const row = saved ? await getErrorRecord(id) : null;
+    if (seq !== autoExplainSeq) return;
+    if (saved && (!row || row.status !== "CONFIRMED" || !row.kpId || !row.qId || row.logId !== id))
+      throw new Error("请在错题本核对原题和确认状态。");
+    const key = row?.qId || String(qId);
+    const detail = row?.correctedText ? null : await getQuestionDetail(key);
+    if (seq !== autoExplainSeq) return;
+    questionText.value = row?.correctedText || detail?.questionText || "";
+    selectedKpId.value = row?.kpId || detail?.kpId || "";
+    if (!questionText.value.trim() || !selectedKpId.value) throw new Error("题目缺少题干或知识点");
+    await nextTick();
+    await pendingLink;
+    if (seq !== autoExplainSeq) return;
+    linkedQId.value = key;
+    if (!row) {
+      ocrFollowUp.value = "已带入练习题，请核对知识点并选择错因";
+      return;
     }
-  },
-  { immediate: true }
-);
+    errorType.value = row.errorType || "UNCLASSIFIED";
+    await nextTick();
+    if (seq !== autoExplainSeq) return;
+    logId.value = row.logId;
+    if (row.reviewResult === "RETURN") priorReturn.value = row.reviewComment || "请核对原讲解";
+    matching.value = false;
+    await startExplain();
+  } catch (err) {
+    if (seq === autoExplainSeq) errorMsg.value = err instanceof Error ? err.message : "读取错题失败";
+  } finally {
+    if (seq === autoExplainSeq) matching.value = false;
+  }
+}, { immediate: true });
 
 /** 用户主动中断流式讲解；abort 后 finally 会复位 explaining，不落错误提示 */
 const stopExplain = () => {
@@ -908,32 +967,30 @@ const stopExplain = () => {
 const goErrorBook = () => router.push("/error-book");
 const goPlan = () => router.push("/plan");
 
-/** 创建并确认错题记录：讲解必须基于 CONFIRMED 记录（契约前置）。
- *  create 成功但 confirm 失败时复用同一 DRAFT 重试确认，避免每次失败都多落一条孤儿草稿；
- *  confirm 返回 40900 视为上次确认已生效（响应丢失），直接复用该记录。 */
-const ensureRecord = async (): Promise<string> => {
+/** 只在学生明确生成时确认。超时复用同一令牌，冲突时核对已保存内容。 */
+const ensureRecord = async (seq: number) => {
   if (logId.value) return logId.value;
+  const qId = linkedQId.value || undefined;
+  const payload = { kpId: selectedKpId.value, errorType: errorType.value, correctedText: questionText.value };
   if (!draftLogId.value) {
-    const created = await createErrorRecord({
-      courseId: DEFAULT_COURSE_ID,
-      clientToken: newClientToken(),
-      qId: linkedQId.value || undefined,
-      kpId: selectedKpId.value,
-      errorType: errorType.value,
-      correctedText: questionText.value
-    });
+    draftToken ||= newClientToken();
+    const created = await createErrorRecord({ ...payload, courseId: DEFAULT_COURSE_ID, clientToken: draftToken, qId });
+    if (seq !== explainRunSeq) return;
     draftLogId.value = created.logId;
   }
-  const confirmed = await confirmErrorRecord(draftLogId.value, {
-    kpId: selectedKpId.value,
-    errorType: errorType.value,
-    correctedText: questionText.value
-  }).catch((error: unknown) => {
-    if (error instanceof ApiError && error.code === 40900) return null;
-    throw error;
-  });
-  logId.value = confirmed ? confirmed.logId : draftLogId.value;
-  return logId.value;
+  const id = draftLogId.value;
+  try {
+    const confirmed = await confirmErrorRecord(id, payload);
+    if (confirmed.status !== "CONFIRMED" || confirmed.logId !== id) throw new Error("请重试确认错题");
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.code !== 40900) throw err;
+    const saved = await getErrorRecord(id);
+    if (saved.status !== "CONFIRMED" || saved.kpId !== payload.kpId || saved.errorType !== payload.errorType
+        || saved.correctedText !== payload.correctedText || (saved.qId || undefined) !== qId) throw err;
+  }
+  if (seq !== explainRunSeq) return;
+  logId.value = id;
+  return id;
 };
 
 const openPractice = (question: Recommendation) => {
@@ -971,12 +1028,11 @@ const loadRecommend = async () => {
 // 只改错因时记录需重建，但关联题目仍有效，不能静默清空。
 const resetForChange = (clearLinkedQuestion: boolean) => {
   logId.value = "";
-  draftLogId.value = "";
+  draftLogId.value = draftToken = priorReturn.value = "";
   if (clearLinkedQuestion) {
     linkedQId.value = "";
   }
-  // 讲解流结束后，复核查询仍可能在等待重试。切题时使两者一并失效。
-  if (explaining.value || explainId.value || explainText.value) {
+  if (explaining.value || completed.value || explainText.value || questions.value.length || recommendLoading.value || recommendFailed.value) {
     explainRunSeq += 1;
     controller?.abort();
     controller = null;
@@ -984,23 +1040,36 @@ const resetForChange = (clearLinkedQuestion: boolean) => {
     resetExplainState();
   }
 };
-watch([questionText, selectedKpId], () => resetForChange(true));
+watch([questionText, selectedKpId], () => {
+  clearCause();
+  resetForChange(true);
+});
 watch(errorType, () => resetForChange(false));
-// 低置信门禁（契约 §4）：只认“手动改题干”或“显式点我已核对”，
-// 不能靠改错因/重选知识点绕过；否则用户没看 OCR 文本也能继续。
+watch(linkedQId, () => { if (!logId.value && draftToken) resetForChange(false); });
 
 /** 用户在题干框手动输入 / 粘贴：视为完成人工核对，解除低置信禁止 */
 const onManualInput = () => {
+  autoExplainSeq += 1;
+  matching.value = false;
+  clearCause();
+  if (mapResult.value || selectedKpId.value || explainText.value) resetDiagnosis();
+  // 只消除已处理的疑点。改一处不应让其他行的数字、引号等提醒随之消失。
+  if (needsReview.value) reviewHints.value = ocrReviewHints(questionText.value);
   lowConfidence.value = false;
   // 用户改写了文本，不再按答案页拦截；改错后仍可在映射结果里人工调整
   answerKeyDetected.value = false;
-  if (ocrFollowUp.value) ocrFollowUp.value = "题干已更新，请点击匹配知识点";
+  if (originalPhoto.value) ocrFollowUp.value = needsReview.value
+    ? "还有待核对的内容，点击提示可定位到题干"
+    : "题干已更新，请点击匹配知识点";
 };
 
 /** 低置信度不要求改写题干；显式确认“已核对”即可继续，符合契约人工核对要求 */
 const acknowledgeLowConfidence = () => {
-  lowConfidence.value = false;
+  clearReview();
   ocrError.value = "";
+  showOriginal.value = false;
+  // 仅撤掉核对提示，答案页和空题干仍需提示用户换图或补录。
+  if (!answerKeyDetected.value && questionText.value.trim()) ocrFollowUp.value = "";
 };
 
 /** 错题本“去诊断”带入原文（含选项）；长文本走 sessionStorage，不占 URL */
@@ -1014,7 +1083,7 @@ onMounted(() => {
     // 隐私模式/存储被禁用：按未预填处理，不阻断诊断
     prefill = "";
   }
-  if (route.query.autoExplain === "1" || !prefill) return;
+  if (route.query.record || route.query.autoExplain || !prefill) return;
   if (!questionText.value.trim()) {
     questionText.value = prefill;
     answerKeyDetected.value = isAnswerKeyText(prefill);
@@ -1025,7 +1094,10 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  clearPhoto();
   uploadSeq += 1;
+  autoExplainSeq += 1;
+  explainRunSeq += 1;
   explainQuerySeq += 1;
   controller?.abort();
   stopPolling();
@@ -1038,461 +1110,171 @@ useStudyDataRefresh(() => {
 </script>
 
 <style scoped>
-.page {
-  width: 100%;
-  max-width: var(--app-page-max);
-  margin: 0 auto;
-}
-.page :deep(.el-card) {
-  border-radius: var(--app-radius-2xl);
-  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
-}
-/* B 层焦点玻璃卡（本屏唯一）：结果区外层 24px。
-   半透明填充依赖 .content 已有的模糊底，页面内不再叠 backdrop-filter。 */
-.page :deep(.el-card.explain-detail) {
-  border: 1px solid var(--app-glass-edge);
-  background:
-    linear-gradient(180deg, var(--app-glass-edge-hi), transparent 42%),
-    var(--app-glass-fill);
-  box-shadow:
-    inset 0 1px 0 var(--app-glass-hi),
-    var(--app-shadow-lg);
-}
-.page :deep(.el-card.explain-detail .el-card__body) {
-  padding: 20px 22px 22px;
-}
-/* 两栏：等价原 el-row(gutter=16)/el-col(12/12) 布局，列宽与间距保持不变 */
-.workspace-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 16px;
-}
-.workspace-col {
-  min-width: 0;
-}
-@media (max-width: 991px) {
-  .workspace-row {
-    grid-template-columns: 1fr;
-  }
-}
-@media (prefers-reduced-motion: no-preference) {
-  .page :deep(.el-card) {
-    animation: card-in 0.28s ease-out both;
-  }
-  .page :deep(.workspace-row > :nth-child(2) .el-card) {
-    animation-delay: 0.05s;
-  }
-}
-@keyframes card-in {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-.page-head h2 {
-  margin: 6px 0 3px;
-  font-size: var(--app-fs-xl);
-  letter-spacing: -0.012em;
-}
-.page-head .sub {
-  margin: 0;
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-}
-.card-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-.card-head-actions {
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  width: 100%;
-}
-.card-title {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-width: 0;
-}
-.head-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.card-sub {
-  font-size: var(--app-fs-xs);
-  font-weight: 400;
-  color: var(--app-text-muted);
-}
-.error-bar {
-  margin-bottom: 12px;
-}
-.ocr-upload {
-  margin-bottom: 12px;
-}
-/* C 层材质：近实底 + 发丝虚线边 + 轻阴影（拖拽区仍是可读承载面） */
-.page .ocr-upload :deep(.el-upload-dragger) {
-  padding: 20px 14px;
-  border: 1px dashed var(--app-border);
-  border-radius: var(--app-radius-inner);
-  background: var(--app-surface-muted);
-  box-shadow: var(--app-shadow-xs);
-  transition: border-color var(--app-dur-base) var(--app-ease-standard),
-    background-color var(--app-dur-base) var(--app-ease-standard),
-    box-shadow var(--app-dur-base) var(--app-ease-standard);
-}
-@media (hover: hover) and (pointer: fine) {
-  .page .ocr-upload :deep(.el-upload-dragger:hover) {
-    border-color: var(--app-primary);
-    background: color-mix(in srgb, var(--app-primary) 4%, var(--app-surface));
-    box-shadow: var(--app-shadow-sm);
-  }
-}
-.upload-title {
-  font-size: var(--app-fs-sm);
-  color: var(--app-text);
-}
-.upload-icon {
-  display: block;
-  margin: 0 auto 8px;
-  color: var(--app-text-muted);
-}
-.upload-sub {
-  margin-top: 4px;
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-}
-.ocr-status {
+.diagnosis { --gap: clamp(16px, 1.65vw, 26px); }
+.diagnosis .page-head { align-items: center; margin-bottom: var(--gap); }
+.steps, .steps li, .card-head, .actions, .head-actions, .explain-done, .q-head, .done-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 8px 0;
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-secondary);
-}
-.ocr-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--app-primary);
-}
-.ocr-alert {
-  margin-bottom: 10px;
-}
-.ack-btn {
-  margin: -2px 0 10px;
-}
-.error-type {
-  margin-top: 12px;
-}
-.full-select {
-  width: 100%;
-}
-.actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  margin-top: 12px;
-}
-.label {
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-  margin-bottom: 8px;
-}
-.skeleton {
-  padding: 8px 0;
-}
-.match-list {
-  margin-top: 16px;
-}
-.match-item {
-  display: flex;
-  margin-bottom: 8px;
-  width: 100%;
-  height: auto;
-  align-items: flex-start;
-}
-.match-item :deep(.el-radio__label) {
-  white-space: normal;
-  overflow-wrap: anywhere;
-  line-height: 1.6;
-}
-.linked-question {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--app-divider);
-}
-.linked-hint {
-  margin: 6px 0 0;
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-  line-height: 1.5;
-}
-.explain-text {
-  margin-top: 12px;
-  line-height: 1.8;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  min-height: 80px;
-}
-.explain-done {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
   gap: 10px;
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid color-mix(in srgb, var(--app-success) 35%, var(--app-border));
-  border-radius: var(--app-radius-inner);
-  background: color-mix(in srgb, var(--app-success) 8%, var(--app-surface));
 }
-.done-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-.done-copy strong {
+.steps {
+  margin: 0 0 var(--gap);
+  padding: 16px var(--gap);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-lg);
+  background: var(--app-glass);
+  list-style: none;
   font-size: var(--app-fs-sm);
-}
-.done-copy span {
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-}
-.done-actions {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.explain-empty {
-  margin-top: 10px;
-  padding: 20px 4px 8px;
-  text-align: center;
-}
-.empty-title {
-  margin: 0 0 14px;
-  font-size: var(--app-fs-sm);
-  color: var(--app-text-muted);
-}
-.guide {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-  max-width: 280px;
-  margin: 0 auto;
-  text-align: left;
-}
-.guide span {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: var(--app-fs-xs);
   color: var(--app-text-secondary);
 }
-.guide i {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-  border-radius: 50%;
+.steps li:not(:last-child) { flex: 1; }
+.steps li:not(:last-child)::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  margin: 0 10px;
+  background: var(--app-border-strong);
+}
+.steps span {
   display: grid;
   place-items: center;
-  background: var(--app-surface-muted);
-  color: var(--app-primary);
-  font-size: var(--app-fs-xs);
-  font-style: normal;
+  border: 1px solid var(--app-border-strong);
+  border-radius: 50%;
+  width: 28px;
+  height: 28px;
   font-weight: 600;
 }
-.empty-note {
-  margin: 18px 0 0;
-  font-size: var(--app-fs-xs);
-  line-height: 1.6;
-  color: var(--app-text-muted);
-}
-.sources {
+.steps [aria-current], .steps .done { color: var(--app-primary); font-weight: 600; }
+.steps [aria-current] span { color: white; background: var(--app-primary-strong); border-color: transparent; }
+.steps .done span { background: var(--app-primary-soft); border-color: transparent; }
+.workspace-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
+.diagnosis .el-card :deep(.el-card__body) { padding: var(--gap); }
+.card-head, .actions, .explain-done { justify-content: space-between; flex-wrap: wrap; }
+.card-head span { scroll-margin-top: 34px; }
+.card-head { font-size: 17px; font-weight: 600; margin-bottom: 18px; }
+.actions { margin-top: 18px; justify-content: flex-end; }
+.actions :deep(.el-button), .match-card :deep(.generate) { height: 40px; min-width: 128px; }
+.cause-check {
   margin-top: 16px;
-  padding-top: 12px;
   border-top: 1px solid var(--app-border);
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-secondary);
-}
-.source-item {
-  line-height: 1.8;
-}
-.meta-line {
-  margin-top: 8px;
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-}
-.diagnosis-state {
-  margin-top: 16px;
-}
-.state-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.state-list li {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 0;
-  border-bottom: 1px solid var(--app-hairline);
-  color: var(--app-text-secondary);
+  padding-top: 14px;
   font-size: var(--app-fs-sm);
-}
-.state-list li:last-child {
-  border-bottom: none;
-}
-.state-list strong {
-  color: var(--app-text);
-  font-weight: 600;
-}
-.state-list li.done strong {
-  color: var(--app-success);
-}
-.state-note {
-  margin: 10px 0 0;
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
   line-height: 1.6;
 }
-.recommend-card {
-  margin-top: 16px;
-}
-.recommend-empty {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(320px, 1.1fr);
-  align-items: center;
-  gap: var(--app-space-6);
-  padding: 6px 0;
-}
-.recommend-copy strong {
-  display: block;
+.cause-check summary { color: var(--app-primary); cursor: pointer; }
+.cause-check label { display: grid; margin-top: 12px; }
+.cause-check textarea, .cause-check select {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  padding: 8px;
+  margin-top: 6px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius-sm);
+  background: var(--app-surface);
   color: var(--app-text);
-  font-size: var(--app-fs-lg);
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font: inherit;
+  resize: vertical;
 }
-.recommend-copy p {
-  margin: 8px 0 0;
-  color: var(--app-text-secondary);
+.cause-check p { margin: 6px 0 0; color: var(--app-text-secondary); overflow-wrap: anywhere; }
+.full-select, .ocr-upload :deep(.el-upload), .match-list :deep(.el-radio-group) { width: 100%; }
+.ocr-upload :deep(.el-upload-dragger) {
+  padding: 24px 10px;
+  color: var(--app-primary);
+  border: 1px dashed color-mix(in srgb, currentColor 45%, transparent);
+  background: color-mix(in srgb, var(--app-primary-soft) 50%, transparent);
+  border-radius: var(--app-radius-md);
+}
+.ocr-upload :deep(.el-upload-dragger:hover), .ocr-upload :deep(.is-dragover) {
+  border-color: var(--app-primary);
+  background: var(--app-primary-soft);
+}
+.ocr-upload.compact :deep(.el-upload-dragger) { padding: 9px; }
+.upload-title { font-weight: 600; font-size: var(--app-fs-md); }
+.upload-icon { display: block; margin: 0 auto 10px; }
+.upload-sub, .linked-hint, .match-empty p, .source-item, .q-id, .done-copy span {
   font-size: var(--app-fs-sm);
   line-height: 1.65;
-}
-.recommend-retry {
-  margin-top: var(--app-space-3);
-}
-.layer-preview {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--app-space-3);
-}
-.layer-chip {
-  padding: var(--app-space-3);
-  border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-inner);
-  background: var(--app-surface-muted);
-}
-.layer-chip span {
-  display: block;
-  color: var(--app-text);
-  font-size: var(--app-fs-xs);
-  font-weight: 600;
-}
-.layer-chip small {
-  display: block;
-  margin-top: 4px;
   color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-  line-height: 1.5;
+  margin: 6px 0 0;
 }
-.question {
+.label { display: block; margin: 18px 0 10px; font-weight: 500; font-size: var(--app-fs-sm); }
+.ocr-status, details { color: var(--app-primary); margin-top: 12px; font-size: var(--app-fs-sm); }
+summary { cursor: pointer; }
+.photo { max-height: 300px; overflow: auto; margin-top: 8px; }
+.photo img { width: 100%; display: block; }
+.error-bar { margin-bottom: 14px; }
+.ocr-alert, .ack-btn { margin-top: 12px; }
+.ocr-alert :deep(.el-alert__description) { color: var(--app-text); line-height: 1.65; }
+.review-link {
   display: block;
-  width: 100%;
-  min-height: 44px;
-  padding: 12px 8px;
+  padding: 5px 0;
   border: 0;
-  border-bottom: 1px dashed var(--app-border);
+  color: var(--app-text);
   background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
   cursor: pointer;
-}
-.question:hover {
-  background: var(--app-surface-muted);
-}
-.question:focus-visible {
-  outline: 2px solid var(--app-primary);
-  outline-offset: 2px;
-}
-.question:last-child {
-  border-bottom: none;
-}
-.q-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.q-id {
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-}
-.q-action {
-  margin-left: auto;
-  color: var(--app-primary);
-  font-size: var(--app-fs-sm);
-  white-space: nowrap;
-}
-.q-text {
-  display: block;
-  margin-top: 8px;
-  line-height: 1.7;
+  text-align: left;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
   overflow-wrap: anywhere;
 }
-@media (max-width: 1024px) {
-  .recommend-empty {
-    grid-template-columns: 1fr;
-    gap: var(--app-space-4);
-  }
+.review-link:hover { color: var(--app-primary-strong); }
+.upload-card :deep(.el-textarea__inner) { padding: 12px 14px 24px; font-size: 14px; line-height: 1.65; }
+.match-card :deep(.el-card__body) { height: 100%; display: flex; flex-direction: column; }
+.match-empty {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  align-content: center;
+  padding: 32px 0 56px;
+  text-align: center;
 }
-@media (max-width: 768px) {
-  .page-head {
-    flex-direction: column;
-    align-items: stretch;
-  }
-  .workspace-row {
-    row-gap: 12px;
-  }
-  .page :deep(.el-card.explain-detail .el-card__body) {
-    padding: 16px;
-  }
-  /* 手机输入字号 ≥16px：避免 iOS 聚焦自动放大 */
-  .page :deep(.el-input__inner),
-  .page :deep(.el-textarea__inner),
-  .page :deep(.el-select__wrapper) {
-    font-size: 16px;
-  }
-  .layer-preview {
-    grid-template-columns: 1fr;
-  }
-  .actions > .el-button {
-    flex: 1 1 auto;
-  }
-  .q-text {
-    font-size: var(--app-fs-md);
-  }
+.match-empty strong { margin-top: 20px; font-size: var(--app-fs-md); }
+.match-empty .brand-mark { opacity: .8; }
+.match-list :deep(.match-item) {
+  width: 100%;
+  min-height: 44px;
+  height: auto;
+  padding: 12px;
+  margin: 0 0 10px;
+  border-radius: var(--app-radius-sm);
+}
+.match-list :deep(.el-radio__label) { white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+.match-list :deep(.match-item.is-checked) { background: var(--app-primary-soft); }
+.generate { align-self: flex-end; margin-top: 20px; }
+.explain-detail, .recommend-card { margin-top: var(--gap); scroll-margin-top: 14px; }
+.head-actions, .q-head { flex-wrap: wrap; }
+.explain-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; max-height: 55vh; overflow: auto; }
+.explain-done { padding: 14px; margin-top: 18px; background: var(--app-primary-soft); border-radius: var(--app-radius-md); }
+.done-copy span, .q-text { display: block; }
+.question {
+  width: 100%;
+  display: block;
+  background: none;
+  text-align: left;
+  border: 0;
+  border-top: 1px solid var(--app-divider);
+  padding: 16px 4px;
+  font: inherit;
+  cursor: pointer;
+  color: inherit;
+}
+.question:hover, .question:focus-visible { background: var(--app-primary-soft); }
+.q-text { margin-top: 10px; line-height: 1.6; overflow-wrap: anywhere; }
+.q-action { margin-left: auto; color: var(--app-primary); font-size: var(--app-fs-sm); }
+@media (max-width: 1020px) {
+  .workspace-row { grid-template-columns: 1fr; }
+  .match-empty { padding: 16px 0; }
+}
+@media (max-width: 767px) {
+  .steps { justify-content: space-between; gap: 4px; padding: 12px 8px; font-size: var(--app-fs-xs); }
+  .steps li { flex: 1; flex-direction: column; gap: 6px; white-space: nowrap; }
+  .steps li:not(:last-child)::after { display: none; }
+  .cause-check select { min-height: 44px; }
+  .actions :deep(.el-button), .match-card :deep(.generate) { width: 100%; height: 44px; }
+  .ocr-upload :deep(.el-upload-dragger) { padding: 16px 6px; }
+  .match-empty .brand-mark { width: 58px; height: 58px; }
+  .match-empty strong { margin-top: 12px; }
 }
 </style>

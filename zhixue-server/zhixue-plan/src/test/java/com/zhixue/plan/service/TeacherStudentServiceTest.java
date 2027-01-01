@@ -17,6 +17,7 @@ import com.zhixue.diagnosis.entity.PracticeRecord;
 import com.zhixue.diagnosis.entity.StudentErrorRecord;
 import com.zhixue.diagnosis.mapper.PracticeRecordMapper;
 import com.zhixue.diagnosis.mapper.StudentErrorRecordMapper;
+import com.zhixue.diagnosis.service.LearningRecordQueryService;
 import com.zhixue.diagnosis.service.MasteryAggregationService;
 import com.zhixue.plan.dto.TeacherStudentViews;
 import com.zhixue.plan.dto.UserPlanAgg;
@@ -77,7 +78,7 @@ class TeacherStudentServiceTest {
     @BeforeEach
     void setUp() {
         service = new TeacherStudentService(courseService, questionBankService,
-                knowledgePointService, practiceRecordMapper, errorRecordMapper,
+                knowledgePointService, new LearningRecordQueryService(practiceRecordMapper, errorRecordMapper),
                 studyPlanMapper, userQueryService,
                 new MasteryAggregationService(practiceRecordMapper, errorRecordMapper, 30, 180),
                 3, 180);

@@ -17,46 +17,46 @@ class ErrorTypeClassifierTest {
     }
 
     @Test
-    void singleChoiceDistractorIsConceptConfusion() {
+    void singleChoiceAloneIsInsufficient() {
         assertThat(ErrorTypeClassifier.classify(question("单选", "B", 2), "A", false,
-                null, 0, 10)).isEqualTo(ErrorTypeClassifier.CONCEPT_CONFUSION);
+                null, 0, 10)).isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
     }
 
     @Test
-    void firstAttemptHardQuestionDistractorIsBoundaryError() {
+    void difficultyAloneIsNotBoundaryEvidence() {
         assertThat(ErrorTypeClassifier.classify(question("单选", "B", 3), "A", false,
-                null, 0, null)).isEqualTo(ErrorTypeClassifier.BOUNDARY_ERROR);
+                null, 0, null)).isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
     }
 
     @Test
-    void repeatedHardQuestionIsConceptConfusionNotBoundary() {
+    void secondAttemptDoesNotProveConceptConfusion() {
         assertThat(ErrorTypeClassifier.classify(question("单选", "B", 3), "A", false,
-                null, 1, null)).isEqualTo(ErrorTypeClassifier.CONCEPT_CONFUSION);
+                null, 1, null)).isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
     }
 
     @Test
-    void multiChoicePartialIsStepOmissionWhenRecent() {
+    void partialSelectionDoesNotProveOmission() {
         assertThat(ErrorTypeClassifier.classify(question("多选", "ABC", 2), "AC", false,
-                null, 0, 7)).isEqualTo(ErrorTypeClassifier.STEP_OMISSION);
+                null, 0, 7)).isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
     }
 
     @Test
-    void multiChoicePartialAfterLongGapIsConceptConfusion() {
+    void longGapDoesNotProveForgetting() {
         assertThat(ErrorTypeClassifier.classify(question("多选", "ABC", 2), "AC", false,
-                null, 0, 45)).isEqualTo(ErrorTypeClassifier.CONCEPT_CONFUSION);
+                null, 0, 45)).isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
     }
 
-    /** 自审补：无历史练习（daysSince=null）的部分对按“近期”处理 → 步骤遗漏，不落概念混淆。 */
+    /** 缺少历史信息时也不能从选项直接定性。 */
     @Test
-    void multiChoicePartialWithoutHistoryIsStepOmission() {
+    void partialSelectionWithoutHistoryRemainsUnclassified() {
         assertThat(ErrorTypeClassifier.classify(question("多选", "ABC", 2), "AC", false,
-                null, 0, null)).isEqualTo(ErrorTypeClassifier.STEP_OMISSION);
+                null, 0, null)).isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
     }
 
     @Test
-    void multiChoiceDistractorIsConceptConfusion() {
+    void distractorDoesNotProveConceptConfusion() {
         assertThat(ErrorTypeClassifier.classify(question("多选", "ABC", 2), "ABD", false,
-                null, 0, 3)).isEqualTo(ErrorTypeClassifier.CONCEPT_CONFUSION);
+                null, 0, 3)).isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
     }
 
     @Test
@@ -94,27 +94,27 @@ class ErrorTypeClassifierTest {
         return question;
     }
 
-    /**
-     * 重复作答口径（05 §2.7）：第 3 次及以后（priorAttempts≥2）仍错 → 方法缺失；
-     * 第 2 次仍错仍按干扰项规则归概念混淆，避免过早把“还没学会”判成“方法没建立”。
-     */
+    /** 作答次数包含答对的记录，无法由次数推断不会做。 */
     @Test
-    void thirdAttemptStillWrongIsMethodMissing() {
+    void repeatedAttemptsAloneDoNotRevealTheCause() {
         QuestionBank single = question("单选", "B", 2);
-        assertThat(ErrorTypeClassifier.classify(single, "A", false, null, 2, null))
-                .isEqualTo(ErrorTypeClassifier.METHOD_MISSING);
-        assertThat(ErrorTypeClassifier.classify(single, "A", false, null, 1, null))
-                .isEqualTo(ErrorTypeClassifier.CONCEPT_CONFUSION);
+        for (int count : new int[]{1, 2, 10}) {
+            assertThat(ErrorTypeClassifier.classify(single, "A", false, null, count, null))
+                    .isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
+        }
+        single.setQuestionText("最多10支，至少5支，刚好5支是否足够？");
+        assertThat(ErrorTypeClassifier.classify(single, "A", false, null, 5, null))
+                .isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
     }
 
-    /** 重复作答规则优先于“多选部分选中/选中干扰项”细分，第三次仍错不能落步骤遗漏。 */
+    /** 仍然只观察到选项差异，不能从第三次作答推断学生的方法。 */
     @Test
-    void repeatedPartialOrDistractorIsMethodMissing() {
+    void repeatedPartialOrDistractorStillNeedsEvidence() {
         QuestionBank multi = question("多选", "ABC", 2);
-        assertThat(ErrorTypeClassifier.classify(multi, "AC", false, null, 2, 3))
-                .isEqualTo(ErrorTypeClassifier.METHOD_MISSING);
-        assertThat(ErrorTypeClassifier.classify(multi, "ABD", false, null, 2, 3))
-                .isEqualTo(ErrorTypeClassifier.METHOD_MISSING);
+        for (String selected : new String[]{"AC", "ABD"}) {
+            assertThat(ErrorTypeClassifier.classify(multi, selected, false, null, 2, 3))
+                    .isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
+        }
     }
 
     /** 快路径：不依赖历史信号的分支直接定案，调用方可跳过 DB 查询。 */
@@ -132,10 +132,31 @@ class ErrorTypeClassifierTest {
                 .contains(ErrorTypeClassifier.UNCLASSIFIED);
     }
 
-    /** 客观题作答完整时快路径不越权判案，必须回落到历史信号分支。 */
+    /** 客观题作答完整时快路径不越权判案，留给题干端点判断。 */
     @Test
     void quickVerdictLeavesObjectiveAnsweredCasesToFullClassification() {
         assertThat(ErrorTypeClassifier.quickVerdict(question("单选", "B", 2), "A", null)).isEmpty();
         assertThat(ErrorTypeClassifier.quickVerdict(question("多选", "ABC", 2), "AC", null)).isEmpty();
+    }
+
+    @Test
+    void endpointNeedsOneExplicitThresholdInTheQuestionItself() {
+        QuestionBank q = question("判断", "B", 2);
+        for (String text : new String[]{
+                "库存不小于5件且不多于10件，刚好5件能入库吗？",
+                "费用至少为10元，以下说法是否错误？恰好10元不符合要求。",
+                "费用至少为10元，问用哪个字段筛选？A 价格等于10 B 库存",
+                "不要求年龄至少18岁，刚满18岁是否允许注册？",
+                "上限不超过1,000元，正好1元能否报销？",
+                "长度至少1米，恰好1厘米合格吗？",
+                "至少5人且每队限8人，刚好5人能否报名？"
+        }) {
+            q.setQuestionText(text);
+            assertThat(ErrorTypeClassifier.classify(q, "A", false, null)).as(text)
+                    .isEqualTo(ErrorTypeClassifier.UNCLASSIFIED);
+        }
+        q.setQuestionText("费用不超过 10 元，恰好 10 元是否可以报销？");
+        assertThat(ErrorTypeClassifier.classify(q, "A", false, null))
+                .isEqualTo(ErrorTypeClassifier.BOUNDARY_ERROR);
     }
 }

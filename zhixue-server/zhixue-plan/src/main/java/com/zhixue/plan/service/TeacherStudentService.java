@@ -1,7 +1,6 @@
 package com.zhixue.plan.service;
 
 import cn.dev33.satoken.stp.StpUtil;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.zhixue.common.api.ErrorCode;
 import com.zhixue.common.exception.BizException;
 import com.zhixue.course.entity.Course;
@@ -13,8 +12,7 @@ import com.zhixue.course.service.QuestionBankService;
 import com.zhixue.diagnosis.dto.UserPracticeAgg;
 import com.zhixue.diagnosis.entity.PracticeRecord;
 import com.zhixue.diagnosis.entity.StudentErrorRecord;
-import com.zhixue.diagnosis.mapper.PracticeRecordMapper;
-import com.zhixue.diagnosis.mapper.StudentErrorRecordMapper;
+import com.zhixue.diagnosis.service.LearningRecordQueryService;
 import com.zhixue.diagnosis.service.MasteryAggregationService;
 import com.zhixue.common.util.CsvWriter;
 import com.zhixue.common.util.NameMasker;
@@ -56,14 +54,12 @@ public class TeacherStudentService {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-    private static final int ERROR_LIMIT = 20;
     private static final List<String> SORTS = List.of("lastActiveDesc", "masteryAsc", "practiceDesc");
 
     private final CourseService courseService;
     private final QuestionBankService questionBankService;
     private final KnowledgePointService knowledgePointService;
-    private final PracticeRecordMapper practiceRecordMapper;
-    private final StudentErrorRecordMapper errorRecordMapper;
+    private final LearningRecordQueryService learningRecords;
     private final StudyPlanMapper studyPlanMapper;
     private final UserQueryService userQueryService;
     private final MasteryAggregationService masteryAggregationService;
@@ -74,8 +70,7 @@ public class TeacherStudentService {
     public TeacherStudentService(CourseService courseService,
                                  QuestionBankService questionBankService,
                                  KnowledgePointService knowledgePointService,
-                                 PracticeRecordMapper practiceRecordMapper,
-                                 StudentErrorRecordMapper errorRecordMapper,
+                                 LearningRecordQueryService learningRecords,
                                  StudyPlanMapper studyPlanMapper,
                                  UserQueryService userQueryService,
                                  MasteryAggregationService masteryAggregationService,
@@ -84,8 +79,7 @@ public class TeacherStudentService {
         this.courseService = courseService;
         this.questionBankService = questionBankService;
         this.knowledgePointService = knowledgePointService;
-        this.practiceRecordMapper = practiceRecordMapper;
-        this.errorRecordMapper = errorRecordMapper;
+        this.learningRecords = learningRecords;
         this.studyPlanMapper = studyPlanMapper;
         this.userQueryService = userQueryService;
         this.masteryAggregationService = masteryAggregationService;
@@ -158,7 +152,7 @@ public class TeacherStudentService {
             return List.of();
         }
         LocalDateTime now = LocalDateTime.now(ZONE);
-        List<UserPracticeAgg> aggregates = practiceRecordMapper.aggregateByUser(qIds, null,
+        List<UserPracticeAgg> aggregates = learningRecords.aggregateByUser(qIds, null,
                 aggregateSince(now));
         if (aggregates.isEmpty()) {
             return List.of();
@@ -203,7 +197,7 @@ public class TeacherStudentService {
         }
         List<Long> single = List.of(userId);
         LocalDateTime now = LocalDateTime.now(ZONE);
-        List<UserPracticeAgg> aggregateList = practiceRecordMapper.aggregateByUser(qIds, single,
+        List<UserPracticeAgg> aggregateList = learningRecords.aggregateByUser(qIds, single,
                 aggregateSince(now));
         if (aggregateList.isEmpty() || aggregateList.get(0).getPracticeCount() == null
                 || aggregateList.get(0).getPracticeCount() <= 0) {
@@ -221,11 +215,11 @@ public class TeacherStudentService {
 
         LocalDateTime fromTime = from == null ? null : from.atStartOfDay();
         LocalDateTime toTime = to == null ? null : to.atTime(23, 59, 59);
-        long total = practiceRecordMapper.countByUserPaged(userId, qIds, fromTime, toTime);
+        long total = learningRecords.countByUserPaged(userId, qIds, fromTime, toTime);
         long offset = (long) (page - 1) * size;
         List<PracticeRecord> rows = total == 0 || offset >= total || offset > Integer.MAX_VALUE
                 ? List.of()
-                : practiceRecordMapper.selectByUserPaged(userId, qIds, fromTime, toTime,
+                : learningRecords.selectByUserPaged(userId, qIds, fromTime, toTime,
                 size, (int) offset);
         Set<String> pageQIds = new LinkedHashSet<>();
         rows.forEach(row -> {
@@ -341,12 +335,7 @@ public class TeacherStudentService {
         if (kpIds.isEmpty()) {
             return List.of();
         }
-        List<StudentErrorRecord> records = errorRecordMapper.selectList(
-                new LambdaQueryWrapper<StudentErrorRecord>()
-                        .eq(StudentErrorRecord::getUserId, userId)
-                        .in(StudentErrorRecord::getKpId, kpIds)
-                        .orderByDesc(StudentErrorRecord::getCreatedAt)
-                        .last("LIMIT " + ERROR_LIMIT));
+        List<StudentErrorRecord> records = learningRecords.latestErrors(userId, kpIds);
         List<TeacherStudentViews.ErrorItem> result = new ArrayList<>(records.size());
         for (StudentErrorRecord record : records) {
             KnowledgePoint kp = record.getKpId() == null ? null : kpById.get(record.getKpId());

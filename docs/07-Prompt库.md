@@ -1,8 +1,12 @@
 # 07 · Prompt 库
 
-> 当前版本：`v2`（`rag_service.PROMPT_VERSION`）。每次改 Prompt 必须递增版本并写入 `ai_generation_log.prompt_version`；Java `RagExplainService.PROMPT_VERSION` 必须同步，`PromptVersionConsistencyTest` 会在两侧不一致时失败。
+> 当前版本：`v10`（`rag_service.PROMPT_VERSION`）。每次改 Prompt 必须递增版本并写入 `ai_generation_log.prompt_version`；Java `RagExplainService.PROMPT_VERSION` 必须同步，`PromptVersionConsistencyTest` 会在两侧不一致时失败。
 
-## 1. 讲解 Prompt（L1/L2 共用，v2）
+## 1. 讲解 Prompt（L1/L2 共用，v10）
+
+错因暂不确定时只提示核对条件，不推断学生的具体错误。区分无作答和已有作答，展示累计次数与错题次数。Java 与 Python 同步使用 v10。
+
+当有题干和课程概念，且错因明确选为“暂不确定”或提供了作答时，服务从课程材料中选取与任务相关的原句，结合可执行的核对动作生成讲解。模型只生成一个自查问题。问题须与题目或知识点有共同术语并通过格式、答案和页码检查。完整收取并过滤后才发正文，首段延迟包含生成时间。无合格问题时沿用重试与降级流程，学习卡单独计数。其余输入沿用分段流式点拨。上述规则无法替代课程内容复核。
 
 > 单一事实源：逐字文本在 `zhixue-ai/app/services/rag_service.py` 的 `_prompt()`；本节只记录结构与约束，避免复制后漂移。
 
@@ -13,19 +17,23 @@
 
 ## 2. 约束
 
-- 只用 `conceptText/misconception/textbookPage` 中的事实；没有就承认“资料不足”。
+- 事实依据来自课程概念及对应的检索材料。常见误区表示需核对的说法，不能作为正确结论。多项误区按换行或单个竖线分隔。连续两个竖线保留为 SQL 运算符。
 - 不输出完整作业答案；不编造引用；不生成“实验表明”等结论。
 - 引用格式：`《数据库系统概论（第6版）》Pxx`；`sources` 由 Java/Python 结构化下发，不靠模型自由生成。
-- 低温度 `0.3`；缓存键 `zhixue:explain:cache:{PROMPT_VERSION}:{sha256(canonicalContext)}`，TTL 7 天。`canonicalContext` 的字段与顺序以 `RagExplainService#canonicalContext` 为准（含 userId/courseId/kpId/kpName/qId/errorType/题干/概念/误区/页码/标准答案/最近作答/作答次数/先修弱项）；任一字段变化旧缓存自动失效。
+- 低温度 `0.3`；缓存键 `zhixue:explain:cache:{PROMPT_VERSION}:{sha256(canonicalContext)}`，TTL 7 天。`canonicalContext` 的字段与顺序以 `RagExplainService#canonicalContext` 为准（含 userId/logId/courseId/kpId/kpName/qId/errorType/题干/概念/误区/页码/标准答案/最近作答/作答次数/先修弱项）；任一字段变化旧缓存自动失效。
 
 ## 3. 版本与评估
+
+v10 只在学生确认的题干与题库原文一致时补齐选项。选项仅保留编号和文本，不读取选项中的解析。题干与全部选项超过模型输入限制时保留原题干。常见误区作为待辨别的说法。正文避免给出选择题结论，页码由课程资料提供。多选结论按选项集合核验，完整讲解仍需独立抽评。
 
 | 版本 | 变更 | 评估 |
 | --- | --- | --- |
 | v1 | 首版三段式讲解 | 教师 5 条试评（17/18 号材料） |
 | v2 | 结构化分区 Prompt（学生证据/教材证据/先修弱项/检索切片 + 输出格式；3000/4000 token 预算） | 尚未单独做 5 条样例对比（待补） |
 
-评估维度：准确性、贴合错因、可执行性、来源可追溯、是否泄露完整答案。任何改动先跑 5 条样例对比，人工复核后再上线。
+v3 以实际展示的 600 字概念前缀去重。跳过已展示或重复的切片后，继续检查已召回的结果，保留至多两段。
+
+2026 年 12 月 29 日对比了长概念、重复命中、重复切片、无命中和学习卡五组固定输入。前三组保留了原本缺失的补充内容，后两组不变。另核对了 L3 学习卡正文和 L4 空概念保护。记录见项目根目录 `spark-output/qa/2026-12-29-five/passages.json`。生成讲解的准确性、针对性和可执行性仍待教师评价。
 
 ## 4. 合规
 
@@ -36,4 +44,4 @@
 1. 改 `_prompt()` 或模板 → 递增 `PROMPT_VERSION`。
 2. 用固定 5 条样例（含 L3/L4）跑对比，记录差异。
 3. 更新本文与 `ai_generation_log.prompt_version` 口径。
-4. 提交信息写 `feat(prompt): v2 ...`，不与业务改动混提。
+4. 提交信息写 `feat(prompt): vN ...`，不与业务改动混提。

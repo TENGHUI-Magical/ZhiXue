@@ -64,6 +64,16 @@ def _profile_vectors(profiles: list[RagMapProfile]) -> tuple[list[list[float]], 
         return vectors, mode
 
 
+def _semantic_text(text: str) -> str:
+    """限定在语义召回层，保留业务原文。排除独立的选项答案标记和标识符内断行。"""
+    if "\n" not in text or any(mark in text for mark in ("'", '"', "\x60", "/*", "--")):
+        return text
+    stem, _, tail = text.rstrip().rpartition("\n")
+    if len(stem.strip()) >= 12 and re.fullmatch(r"\s*(?:答|答案)\s*[:：]\s*[A-H][.。]?\s*", tail):
+        text = stem.rstrip()
+    return re.sub(r"(?<=[A-Za-z0-9]_) *\r?\n *(?!(?:from|as|join|where|on|order|group|having|limit|union)\b)(?=[a-z][a-z0-9_]*\b)", "", text, flags=re.ASCII)
+
+
 def rank(text: str, profiles: list[RagMapProfile], trace_id: str | None = None) -> dict:
     """返回与输入画像顺序对齐的余弦分；BGE 不可用时标注 hash 模式供 Java 降级。"""
     if not text.strip() or not profiles:
@@ -71,7 +81,7 @@ def rank(text: str, profiles: list[RagMapProfile], trace_id: str | None = None) 
 
     trace = _safe_trace_id(trace_id)
     profile_vectors, profile_mode = _profile_vectors(profiles)
-    query_vectors, query_mode = vector_index.embed_texts([text])
+    query_vectors, query_mode = vector_index.embed_texts([_semantic_text(text)])
     if profile_mode != query_mode:
         logger.warning("语义映射编码模式不一致 traceId=%s profileMode=%s queryMode=%s",
                        trace, profile_mode, query_mode)

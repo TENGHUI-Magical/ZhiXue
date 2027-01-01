@@ -40,7 +40,7 @@
             <span class="step-no">1</span>
             <div>
               <strong>上传第一道错题</strong>
-              <p>拍照或粘贴题干，系统会匹配知识点并生成讲解。</p>
+              <p>拍照或粘贴题干，核对知识点和错因后再生成讲解。</p>
             </div>
             <el-button type="primary" @click="router.push('/diagnosis')">去上传</el-button>
           </div>
@@ -48,7 +48,7 @@
             <span class="step-no">2</span>
             <div>
               <strong>生成本周计划</strong>
-              <p>按你的薄弱点安排每天 3 题，完成即可打卡。</p>
+              <p>按学习记录安排每天的练习，做完即可打卡。</p>
             </div>
             <el-button @click="router.push('/plan')">去生成</el-button>
           </div>
@@ -165,7 +165,7 @@
           <p v-else-if="dueError" class="due-empty" role="status">到期复习暂不可用</p>
           <BrandEmpty
             v-else
-            description="还没有到期的复习项。某个知识点连续答对后，系统会在半衰期到时把它排到这里，先复习再练新题。"
+            description="还没有到期的复习项。答对过的知识点间隔一段时间后会在这里提醒你复习，刚练过的会暂时跳过。"
           >
             <el-button @click="router.push('/plan')">查看本周计划</el-button>
           </BrandEmpty>
@@ -351,7 +351,6 @@ type Primary = {
   due?: DueReviewItem;
 };
 const primary = computed<Primary | null>(() => {
-  // 到期复习最优先：遗忘是时间驱动的事实，复习项不能被新题挤掉
   if (dueReviews.value.length) {
     return { label: `先复习（${dueReviews.value.length} 项）`, kind: "due" };
   }
@@ -359,7 +358,7 @@ const primary = computed<Primary | null>(() => {
     return { label: `继续计划（${overdueCount.value} 题）`, kind: "route", to: "/plan" };
   }
   if (weakest.value) {
-    const rec = recommendations.value[0];
+    const rec = recommendations.value.find(item => item.layer === "CONSOLIDATE");
     if (rec) return { label: "开始练习", kind: "practice", rec };
     return {
       label: "查看薄弱知识点",
@@ -403,7 +402,7 @@ const errorTypeLabel = (value?: string | null) => {
     METHOD_MISSING: "方法缺失",
     STEP_OMISSION: "步骤遗漏",
     CALCULATION_ERROR: "计算失误",
-    BOUNDARY_ERROR: "边界条件"
+    BOUNDARY_ERROR: "边界条件", UNCLASSIFIED: "暂不确定"
   };
   return value ? map[value] ?? value : "未标注";
 };
@@ -457,7 +456,7 @@ const loadLatestError = async (seq: number) => {
 };
 
 const loadRecommendations = async (seq: number) => {
-  const params = latestError.value?.logId
+  const params = latestError.value?.logId && (!weakest.value?.kpId || latestError.value.kpId === weakest.value.kpId)
     ? { logId: latestError.value.logId, courseId: DEFAULT_COURSE_ID }
     : weakest.value?.kpId
       ? { kpId: weakest.value.kpId, courseId: DEFAULT_COURSE_ID }
@@ -470,7 +469,8 @@ const loadRecommendations = async (seq: number) => {
   try {
     const data = await getRecommendations(params);
     if (seq !== loadSeq) return;
-    recommendations.value = data;
+    recommendations.value = weakest.value ? [...data].sort((a, b) =>
+      Number(b.layer === "CONSOLIDATE") - Number(a.layer === "CONSOLIDATE")) : data;
     recError.value = "";
   } catch (e) {
     if (seq !== loadSeq) return;
@@ -495,10 +495,10 @@ const loadDueReviews = async (seq: number) => {
 
 /**
  * silent=true：练习/打卡后的后台刷新，不整页切骨架屏（用户刚看完结果，页面不应该“白一下”）。
- * 首屏与手动刷新仍走骨架屏，保留明确的加载反馈。
  */
 const loadAll = async (silent = false) => {
   const seq = ++loadSeq;
+  recommendations.value = [];
   if (!silent) loading.value = true;
   await Promise.all([loadPlans(seq), loadPortrait(seq), loadLatestError(seq), loadDueReviews(seq)]);
   if (seq !== loadSeq) return;

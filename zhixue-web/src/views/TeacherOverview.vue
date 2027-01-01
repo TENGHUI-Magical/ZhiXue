@@ -111,7 +111,7 @@
         <template #header>
           <div class="section-head">
             <span>班级错因分布</span>
-            <span class="section-sub">按练习中的错误作答统计</span>
+            <span class="section-sub">同日同题合并，计入没有对应练习的已确认错题</span>
           </div>
         </template>
         <div v-if="errorRows.length" class="error-bars">
@@ -150,7 +150,7 @@ const ERROR_LABELS: Record<string, string> = {
   METHOD_MISSING: "方法缺失",
   STEP_OMISSION: "步骤遗漏",
   CALCULATION_ERROR: "计算失误",
-  BOUNDARY_ERROR: "边界条件"
+  BOUNDARY_ERROR: "边界条件", UNCLASSIFIED: "暂不确定"
 };
 
 const pct = (value?: number | null) =>

@@ -1,5 +1,7 @@
 package com.zhixue.diagnosis.service;
 
+import com.zhixue.common.api.ErrorCode;
+import com.zhixue.common.exception.BizException;
 import com.zhixue.course.entity.QuestionBank;
 
 import java.text.Normalizer;
@@ -48,15 +50,17 @@ public final class AnswerGrader {
         if (question == null || !isObjective(question.getQuestionType())) {
             return new Grading(SELF, Boolean.TRUE.equals(selfReported));
         }
-        String answer = normalize(question.getAnswerText());
-        if (answer.isEmpty()) {
-            // 题库答案缺失时不能把空答案判成“对”，按错误记录，便于内容线修正
-            return new Grading(AUTO, false);
+        String type = question.getQuestionType().trim();
+        boolean judge = type.startsWith("判断");
+        String answer = judge ? normalize(question.getAnswerText()) : choiceKeys(question.getAnswerText());
+        if (answer.isEmpty() || (judge && !Set.of("T", "F").contains(answer))
+                || ("单选".equals(type) && answer.length() != 1)) {
+            throw new BizException(ErrorCode.BIZ_ERROR, "此题标准答案缺失或格式异常，未计入成绩，请换题练习");
         }
         if ("多选".equals(question.getQuestionType().trim())) {
             return new Grading(AUTO, optionSet(answer).equals(optionSet(myAnswer)));
         }
-        return new Grading(AUTO, answer.equals(normalize(myAnswer)));
+        return new Grading(AUTO, answer.equals(judge ? normalize(myAnswer) : choiceKeys(myAnswer)));
     }
 
     /**
@@ -73,12 +77,19 @@ public final class AnswerGrader {
         if (alias != null) {
             return alias;
         }
-        return text.replaceAll("[^A-Z0-9]", "");
+        return choiceKeys(text);
+    }
+
+    /** 只接受选项键与分隔符。删掉任意汉字会把“不选 A”误判成 A。 */
+    private static String choiceKeys(String value) {
+        if (value == null) return "";
+        String text = Normalizer.normalize(value, Normalizer.Form.NFKC).strip().toUpperCase(Locale.ROOT);
+        return text.matches("[A-Z0-9\\s,、.;()]+") ? text.replaceAll("[^A-Z0-9]", "") : "";
     }
 
     /** 多选：忽略顺序与分隔符，按选项键集合比较；部分选中即错误。 */
     static Set<String> optionSet(String raw) {
-        String cleaned = normalize(raw);
+        String cleaned = choiceKeys(raw);
         Set<String> keys = new LinkedHashSet<>();
         for (int i = 0; i < cleaned.length(); i++) {
             keys.add(String.valueOf(cleaned.charAt(i)));

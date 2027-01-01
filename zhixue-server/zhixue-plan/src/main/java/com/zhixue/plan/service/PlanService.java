@@ -55,13 +55,13 @@ public class PlanService {
 
     /**
      * P1-2：answered=false 不写 practice_record（契约 docs/01:208），没有 (user_id, client_token)
-     * 唯一键可作幂等凭据，故用进程内短窗口缓存识别「同用户同 token 重放」，命中返回首次结果。
+     * 唯一键可作幂等凭据，故用进程内短窗口缓存识别「同用户同计划同题同 token 重放」，命中返回首次结果。
      * 非持久化：多实例/进程重启后缓存丢失，重放会退回 40900（残余风险，见交付摘要）。
      */
     private static final long RECORD_ONLY_IDEMPOTENCY_TTL_MS = TimeUnit.MINUTES.toMillis(10);
     private static final int RECORD_ONLY_IDEMPOTENCY_MAX_SIZE = 4096;
 
-    /** key = userId:clientToken；value = 首次 recordOnly 回执 + 登记时间。有界容量 + 过期淘汰，防泄漏。 */
+    /** key = userId:planId:qId:clientToken；value = 首次 recordOnly 回执 + 登记时间。有界容量 + 过期淘汰，防泄漏。 */
     private final ConcurrentHashMap<String, IdempotencyEntry> recordOnlyIdempotency = new ConcurrentHashMap<>();
 
     private final StudyPlanMapper planMapper;
@@ -223,19 +223,13 @@ public class PlanService {
      * answered=false 仅推进度、不写 practice_record（不计正确率/不入可信闭环）。
      * 同一 clientToken 重放返回成功（duplicate=true）；不同 token 打同一已完成题返回 40900。
      *
-     * <p>B3（残余 P1，本轮保留方法级 {@code @Transactional}）：事务在入口即建立 REPEATABLE READ
-     * 快照，覆盖到 {@code practiceService.recordPlanCompletion()} 内部的
-     * {@code DuplicateKeyException} 幂等回查；并发同 token 双击时，回查在本事务快照内
-     * 看不到并发方已提交的首条 practice_record，会误判 40900/50000 并整单回滚。
-     * 推荐后续按 audit_reports/Java_05_练习错题与复习.md §5.4 收口：去掉本方法
-     * {@code @Transactional}、注入 {@code TransactionTemplate} 只包住写操作，把幂等回查
-     * 移到事务结束之后用新快照执行（跨模块需同步改 PracticeService.recordPlanCompletion
-     * 与 PlanServiceTest 构造器，超出本轮授权范围）。
+     * 事务首条查询锁定计划。相同计划的并发请求在读明细前排队，
+     * 跨计划争用同一标识由练习唯一键拦住，禁止绑定另一份计划的成绩。
      */
     @Transactional(rollbackFor = Exception.class)
     public CheckinResult checkin(Long planId, CheckinRequest request) {
         long userId = StpUtil.getLoginIdAsLong();
-        StudyPlan plan = planMapper.selectById(planId);
+        StudyPlan plan = planMapper.selectForCheckin(planId);
         if (plan == null) {
             throw new BizException(ErrorCode.NOT_FOUND, "计划不存在: " + planId);
         }
@@ -285,9 +279,9 @@ public class PlanService {
     private CheckinResult recordOnlyCheckin(StudyPlan plan, StudyPlanItem item,
                                             CheckinRequest request, long userId) {
         long now = System.currentTimeMillis();
-        // P1-2：key = userId:clientToken；clientToken 由 @NotBlank 保证非空，null 仅可能来自绕过 @Valid 的内部调用
+        // P1-2：key = userId:planId:qId:clientToken；clientToken 由 @NotBlank 保证非空，null 仅可能来自绕过 @Valid 的内部调用
         String cacheKey = request.clientToken() == null ? null
-                : userId + ":" + request.clientToken();
+                : userId + ":" + plan.getPlanId() + ":" + item.getQId() + ":" + request.clientToken();
         int rows = itemMapper.update(null, new LambdaUpdateWrapper<StudyPlanItem>()
                 .eq(StudyPlanItem::getItemId, item.getItemId())
                 .eq(StudyPlanItem::getIsDone, 0)
@@ -378,14 +372,19 @@ public class PlanService {
         PracticeService.PlanCompletion existing =
                 practiceService.findCompletionByToken(userId, request.clientToken());
         if (existing != null && (!Objects.equals(existing.qId(), request.qId())
-                || !"PLAN".equals(existing.source()))) {
+                || !"PLAN".equals(existing.source())
+                || !Integer.valueOf(1).equals(item.getIsDone()) || item.getPracticeId() == null
+                || !item.getPracticeId().equals(existing.practiceId()))) {
             throw new BizException(ErrorCode.DUPLICATE_SUBMIT, "clientToken 已用于其他作答");
         }
         if (item.getIsDone() != null && item.getIsDone() == 1) {
             if (existing != null) {
-                AnswerGrader.Grading grading = grade(item, request);
+                // 回放只取历史题型，题目停用或答案修订不应改变已提交记录。
+                var historical = questionBankService.findByIds(List.of(item.getQId())).get(item.getQId());
+                String mode = historical == null ? null : AnswerGrader.isObjective(historical.getQuestionType())
+                        ? AnswerGrader.AUTO : AnswerGrader.SELF;
                 return buildResult(plan, request.qId(), true, existing.isCorrect(),
-                        existing.practiceId(), true, false, grading.mode());
+                        existing.practiceId(), true, false, mode);
             }
             throw new BizException(ErrorCode.DUPLICATE_SUBMIT, "该题已打卡");
         }
@@ -396,16 +395,13 @@ public class PlanService {
         if (AnswerGrader.SELF.equals(grading.mode()) && request.isCorrect() == null) {
             throw new BizException(ErrorCode.PARAM_ERROR, "主观题必须提交自评结果");
         }
-        PracticeService.PlanCompletion completion = existing;
-        if (completion == null) {
-            // 与自主练习共用错因推断：答错不落 null，客观题不信任客户端错因
-            String errorType = practiceService.resolveErrorType(userId, question,
-                    request.myAnswer(), grading.correct(), request.errorType(), item.getKpId());
-            completion = practiceService.recordPlanCompletion(userId, item.getQId(), item.getKpId(),
-                    request.clientToken(), request.myAnswer(), grading.correct(),
-                    // 计划打卡契约不含 startToken（无服务端计时），客户端自报耗时不可信，一律落 null；
-                    // 打卡成功、幂等、判分与 errorType 推断不受影响，字段保留仅为兼容旧客户端。
-                    null, errorType);
+        String errorType = practiceService.resolveErrorType(userId, question,
+                request.myAnswer(), grading.correct(), request.errorType(), item.getKpId());
+        // 计划打卡没有服务端计时，客户端自报耗时不参与统计。
+        var completion = practiceService.recordPlanCompletion(userId, item.getQId(), item.getKpId(),
+                request.clientToken(), request.myAnswer(), grading.correct(), null, errorType);
+        if (completion.duplicate()) {
+            throw new BizException(ErrorCode.DUPLICATE_SUBMIT, "clientToken 已用于其他作答");
         }
         int rows = itemMapper.update(null, new LambdaUpdateWrapper<StudyPlanItem>()
                 .eq(StudyPlanItem::getItemId, item.getItemId())
@@ -413,25 +409,12 @@ public class PlanService {
                 .set(StudyPlanItem::getIsDone, 1)
                 .set(StudyPlanItem::getPracticeId, completion.practiceId()));
         if (rows == 0) {
-            StudyPlanItem current = itemMapper.selectById(item.getItemId());
-            if (current != null && current.getIsDone() != null
-                    && current.getIsDone() == 1 && existing != null) {
-                return buildResult(plan, request.qId(), true, existing.isCorrect(),
-                        existing.practiceId(), true, false, grading.mode());
-            }
             throw new BizException(ErrorCode.DUPLICATE_SUBMIT, "该题已打卡");
         }
         // 原子重算完成数与状态，避免并发打卡把 done_count 写小
         planMapper.refreshProgress(plan.getPlanId());
         return buildResult(plan, request.qId(), true,
-                existing != null ? existing.isCorrect() : grading.correct(),
-                completion.practiceId(), existing != null, true, grading.mode());
-    }
-
-    /** 客观题取题目 answerText 服务端判分；主观题保留客户端自评。 */
-    private AnswerGrader.Grading grade(StudyPlanItem item, CheckinRequest request) {
-        QuestionBank question = questionBankService.getById(item.getQId());
-        return AnswerGrader.grade(question, request.myAnswer(), request.isCorrect());
+                grading.correct(), completion.practiceId(), false, true, grading.mode());
     }
 
     /** 回执用内存计划对象推导完成数，避免每次都再 SELECT 一次。 */

@@ -174,7 +174,7 @@
           type="warning"
           :closable="false"
           show-icon
-          title="证据不完整：缺少题干/参考答案。只能选择“退回”并注明原因，不能通过。"
+          title="证据不完整：缺少题干、参考答案或讲解正文。只能选择“退回”并注明原因，不能通过。"
         />
         <div class="evidence-row">
           <span>错因：{{ errorTypeLabel(selected.errorType || "") || "—" }}</span>
@@ -319,7 +319,7 @@ const ERROR_LABELS: Record<string, string> = {
   METHOD_MISSING: "方法缺失",
   STEP_OMISSION: "步骤遗漏",
   CALCULATION_ERROR: "计算失误",
-  BOUNDARY_ERROR: "边界条件"
+  BOUNDARY_ERROR: "边界条件", UNCLASSIFIED: "暂不确定"
 };
 
 const errorTypeLabel = (value: string) => ERROR_LABELS[value] ?? (value || "—");
@@ -368,12 +368,9 @@ const waitingText = (seconds?: number) => {
   if (s < 86400) return `${Math.floor(s / 3600)} 小时`;
   return `${Math.floor(s / 86400)} 天`;
 };
-// C3：题干与参考答案齐全才算证据完整；缺任一只能退回（不能通过）；已评阅禁止重复提交
-const hasEvidence = computed(
-  () =>
-    !!(selected.value?.questionText ?? "").trim() &&
-    !!(selected.value?.correctAnswer ?? "").trim()
-);
+const completeEvidence = (row?: ReviewItem | null) =>
+  !!row?.content?.trim() && !!row.questionText?.trim() && !!row.correctAnswer?.trim();
+const hasEvidence = computed(() => completeEvidence(selected.value));
 const isReviewed = computed(() => selected.value?.reviewStatus === "REVIEWED");
 const canSubmit = computed(
   () =>
@@ -440,8 +437,8 @@ const openReview = async (row: ReviewItem) => {
   score.value = null;
   // 先清空上一条评语，再按当前 explainId 回填，避免串数据
   comment.value = "";
-  // 题干与参考答案齐全才能默认通过；缺任一只能退回
-  const complete = !!(row.questionText ?? "").trim() && !!(row.correctAnswer ?? "").trim();
+  // 题干、参考答案和正文齐全才能默认通过；缺任一只能退回
+  const complete = completeEvidence(row);
   result.value = complete ? "PASS" : "RETURN";
   drawerVisible.value = true;
   if (!row.explainId) return;
@@ -583,11 +580,11 @@ const runBatch = async (action: BatchAction) => {
   // 逐条评阅里“证据不全不能通过”，批量同样不能绕过
   if (action === "PASS") {
     const incomplete = rows.filter(
-      (row) => !(row.questionText ?? "").trim() || !(row.correctAnswer ?? "").trim()
+      (row) => !completeEvidence(row)
     );
     if (incomplete.length) {
       ElMessage.warning(
-        `所选 ${rows.length} 条中有 ${incomplete.length} 条缺少题干或参考答案，不能批量通过；请改用「批量退回」，或单条打开评阅说明原因。`
+        `所选 ${rows.length} 条中有 ${incomplete.length} 条缺少题干、参考答案或讲解正文，不能批量通过；请改用「批量退回」，或单条打开评阅说明原因。`
       );
       return;
     }

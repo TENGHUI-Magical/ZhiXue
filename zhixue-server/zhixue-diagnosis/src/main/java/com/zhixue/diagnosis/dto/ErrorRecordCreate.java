@@ -43,9 +43,9 @@ public record ErrorRecordCreate(
         BigDecimal ocrConfidence,
 
         @Schema(allowableValues = {"CONCEPT_CONFUSION", "METHOD_MISSING", "STEP_OMISSION",
-                "CALCULATION_ERROR", "BOUNDARY_ERROR"}, nullable = true)
+                "CALCULATION_ERROR", "BOUNDARY_ERROR", "UNCLASSIFIED"}, nullable = true)
         @Pattern(regexp = "CONCEPT_CONFUSION|METHOD_MISSING|STEP_OMISSION"
-                + "|CALCULATION_ERROR|BOUNDARY_ERROR",
+                + "|CALCULATION_ERROR|BOUNDARY_ERROR|UNCLASSIFIED",
                 message = "errorType 必须是契约枚举之一")
         String errorType,
 

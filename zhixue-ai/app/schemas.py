@@ -56,7 +56,7 @@ class RagExplainRequest(BaseModel):
     wrongCount: int = Field(default=0, ge=0, description="该生该题累计答错次数")
     prereqWeakness: Optional[PrereqWeakness] = Field(default=None, description="最多一个直接先修弱项")
     answerText: Optional[str] = Field(default=None, description="题目标准答案，仅用于输出泄露校验，不进入 Prompt")
-    errorType: Optional[str] = Field(default=None, description="契约五类错因英文 Key")
+    errorType: Optional[str] = Field(default=None, description="错因英文 Key，暂不确定为 UNCLASSIFIED")
     courseId: int = Field(default=1, description="课程 ID")
     logId: Optional[str] = Field(default=None, description="错题记录编号；竖切阶段可为空")
     traceId: Optional[str] = Field(default=None, description="Java 生成的链路追踪 ID（契约 §1.2），优先回显")

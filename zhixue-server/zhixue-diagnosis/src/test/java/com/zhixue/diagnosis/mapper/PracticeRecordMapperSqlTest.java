@@ -58,6 +58,20 @@ class PracticeRecordMapperSqlTest {
     }
 
     @Test
+    void onlyPracticeInsideTheAggregationWindowCanSuppressUploads() {
+        var config = new MybatisConfiguration();
+        config.addMapper(PracticeRecordMapper.class);
+        var args = params("userId", 2L, "userIds", List.of(2L), "since",
+                java.time.LocalDateTime.of(2026, 1, 1, 0, 0));
+        for (String id : List.of("selectDistinctQidsByUser", "selectDistinctQidsByUsers")) {
+            var bound = config.getMappedStatement(PracticeRecordMapper.class.getName() + "." + id)
+                    .getBoundSql(args);
+            assertTrue(bound.getSql().contains("created_at >="), id);
+            assertTrue(bound.getParameterMappings().stream().anyMatch(p -> p.getProperty().equals("since")), id);
+        }
+    }
+
+    @Test
     void everySelectAnnotationParses() {
         XMLLanguageDriver driver = new XMLLanguageDriver();
         MybatisConfiguration configuration = new MybatisConfiguration();

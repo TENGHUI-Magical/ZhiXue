@@ -53,6 +53,24 @@ class AnswerGraderTest {
         assertTrue(AnswerGrader.grade(question("单选", "B"), "Ｂ", null).correct());
     }
 
+    @Test
+    void negativeTextCannotTurnIntoASelectedOption() {
+        assertFalse(AnswerGrader.grade(question("单选", "A"), "不选A", true).correct());
+        assertFalse(AnswerGrader.grade(question("多选", "AB"), "选A，不选B", true).correct());
+        assertFalse(AnswerGrader.grade(question("单选", "T"), "对", true).correct());
+        assertTrue(AnswerGrader.grade(question("多选", "AB"), "Ｂ、A、A", false).correct());
+        assertTrue(AnswerGrader.grade(question("单选", "B"), " b. ", false).correct());
+    }
+
+    @Test
+    void invalidObjectiveKeyMustNotCountAsAStudentMistake() {
+        for (var q : java.util.List.of(question("单选", null), question("多选", "  "),
+                question("判断", "待确认"), question("单选", "AB"))) {
+            org.junit.jupiter.api.Assertions.assertThrows(com.zhixue.common.exception.BizException.class,
+                    () -> AnswerGrader.grade(q, "A", true));
+        }
+    }
+
     private QuestionBank question(String type, String answer) {
         QuestionBank question = new QuestionBank();
         question.setQId("Q_0201");

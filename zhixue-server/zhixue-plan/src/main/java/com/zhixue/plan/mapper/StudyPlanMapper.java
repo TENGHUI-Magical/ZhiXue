@@ -16,6 +16,13 @@ import java.util.List;
  */
 public interface StudyPlanMapper extends BaseMapper<StudyPlan> {
 
+    /** 先锁定单份计划，再读取其明细和作答，串行处理同一计划的并发打卡。 */
+    @Select("""
+            SELECT plan_id, user_id, plan_date, plan_count, done_count, status
+            FROM study_plan WHERE plan_id = #{planId} FOR UPDATE
+            """)
+    StudyPlan selectForCheckin(@Param("planId") Long planId);
+
     /**
      * 打卡后原子重算完成数与状态。
      * <p>

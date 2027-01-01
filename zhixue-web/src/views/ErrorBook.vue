@@ -81,7 +81,7 @@
             </template>
           </el-table-column>
           <el-table-column prop="createdAt" label="录入时间" width="150" show-overflow-tooltip />
-          <el-table-column label="操作" width="90" fixed="right">
+          <el-table-column label="操作" width="155" fixed="right">
             <template #default="{ row }">
               <el-button
                 v-if="row.qId && row.kpId"
@@ -94,6 +94,8 @@
               <span v-else class="pending-link" title="该错题尚未关联题库题目，暂不能直接练习">
                 待关联题目
               </span>
+              <el-button v-if="row.qId && row.kpId && row.status === 'CONFIRMED'" link type="primary"
+                @click="router.push({ path: '/diagnosis', query: { record: row.logId } })">生成讲解</el-button>
               <el-button
                 v-if="!row.qId || !row.kpId"
                 link
@@ -147,6 +149,8 @@
               开始练习
             </el-button>
             <span v-else class="pending-link">待关联题目</span>
+            <el-button v-if="row.qId && row.kpId && row.status === 'CONFIRMED'" link type="primary"
+              @click="router.push({ path: '/diagnosis', query: { record: row.logId } })">生成讲解</el-button>
             <el-button
               v-if="!row.qId || !row.kpId"
               link
@@ -233,6 +237,7 @@ const detailError = ref("");
 const detail = ref<ErrorRecordItem | null>(null);
 
 const ERROR_LABELS: Record<string, string> = {
+  UNCLASSIFIED: "暂不确定",
   CONCEPT_CONFUSION: "概念混淆",
   METHOD_MISSING: "方法缺失",
   STEP_OMISSION: "步骤遗漏",

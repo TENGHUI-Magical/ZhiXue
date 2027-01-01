@@ -42,6 +42,7 @@ declare module 'vue' {
     ElUpload: typeof import('element-plus/es')['ElUpload']
     MetricBar: typeof import('./../components/MetricBar.vue')['default']
     PageState: typeof import('./../components/PageState.vue')['default']
+    PracticeReflection: typeof import('./../components/PracticeReflection.vue')['default']
     QuestionPracticeDrawer: typeof import('./../components/QuestionPracticeDrawer.vue')['default']
     ReviewStatus: typeof import('./../components/ReviewStatus.vue')['default']
     RouterLink: typeof import('vue-router')['RouterLink']

@@ -146,7 +146,7 @@ class RagExplainServiceTest {
     @Test
     void cacheHitReplaysFullContentWithoutCallingUpstream() throws Exception {
         stubRecordAndKp("关系模型的核心概念");
-        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v2"), anyString())).thenReturn("k1");
+        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v10"), anyString())).thenReturn("k1");
         when(explainCacheService.get("k1")).thenReturn(new ExplainCacheService.Cached(
                 "缓存中的完整讲解", "deepseek-chat", "v1",
                 List.of(new ExplainCacheService.Source("KP0201", "P34", "关系模型")),
@@ -176,7 +176,7 @@ class RagExplainServiceTest {
     @Test
     void cacheHitSanitizesPagesOutsideKnowledgePointWhitelist() throws Exception {
         stubRecordAndKp("关系模型的核心概念");
-        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v2"), anyString())).thenReturn("k1");
+        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v10"), anyString())).thenReturn("k1");
         when(explainCacheService.get("k1")).thenReturn(new ExplainCacheService.Cached(
                 "参见教材P999，合法 P34。", "deepseek-chat", "v1",
                 List.of(new ExplainCacheService.Source("KP0201", "P34", "关系模型")),
@@ -200,7 +200,7 @@ class RagExplainServiceTest {
     @Test
     void forceRefreshSkipsCacheRead() throws Exception {
         stubRecordAndKp("关系模型的核心概念");
-        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v2"), anyString())).thenReturn("k1");
+        when(explainCacheService.key(org.mockito.ArgumentMatchers.eq("v10"), anyString())).thenReturn("k1");
 
         String body = BODY.replace("\"questionText\"", "\"forceRefresh\":true,\"questionText\"");
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -303,6 +303,73 @@ class RagExplainServiceTest {
     }
 
     @Test
+    void unlinkedPhotoUsesConfirmedStemWithoutCallingModelOrCache() throws Exception {
+        stubRecordAndKp("筛选数据");
+        StudentErrorRecord record = errorRecordService.getConfirmed("EL_1");
+        record.setQId(null);
+        record.setCorrectedText("分组统计每个班的平均分。答：SECRET");
+        String body = runExplain(mockMvc);
+        assertThat(body).containsSubsequence("event:meta", "event:source", "event:degraded",
+                "缺少标准答案", "event:delta", "整组结果", "event:done", "practiceHint", "整组结果");
+        assertThat(body).doesNotContain("SECRET", "AI 服务不可用");
+        verify(explainCacheService, never()).key(anyString(), anyString());
+        verify(questionBankService, never()).getById(anyString());
+        AiGenerationLog row = captureLog();
+        assertThat(row.getDegradeLevel()).isEqualTo("L3");
+        assertThat(row.getModel()).isEqualTo("local-template");
+        assertThat(row.getContentText()).contains("整组结果").doesNotContain("SECRET");
+    }
+
+    @Test
+    void repeatedQuestionInDifferentRecordsHasSeparateReviewHistory() {
+        var row = new StudentErrorRecord();
+        row.setLogId("FIRST");
+        var kp = new KnowledgePoint();
+        kp.setKpId("KP0201");
+        var ctx = new RagExplainService.ExplanationContext(null, 0, 0, null);
+        var first = service.canonicalContext(2L, row, kp, "UNCLASSIFIED", "题", "答案", ctx);
+        row.setLogId("SECOND");
+        assertThat(service.canonicalContext(2L, row, kp, "UNCLASSIFIED", "题", "答案", ctx))
+                .isNotEqualTo(first);
+    }
+
+    @Test
+    void aReturnedExplanationCannotBeReplayedAsFreshAdvice() throws Exception {
+        stubRecordAndKp("关系模型的核心概念");
+        var returned = new AiGenerationLog();
+        returned.setReviewResult("RETURN");
+        returned.setContentText("已被教师退回");
+        returned.setLogId("EL_1");
+        lenient().when(aiGenerationLogMapper.selectReviewedByUserAndLogIds(2L, List.of("EL_1")))
+                .thenReturn(List.of(returned));
+        when(explainCacheService.key(anyString(), anyString())).thenReturn("ret");
+        when(explainCacheService.get("ret")).thenReturn(new ExplainCacheService.Cached(
+                "已被教师退回", "deepseek-chat", "v4", List.of(), "2026-10-26T12:00:00"));
+        String body = runExplain(mockMvc);
+        assertThat(body).doesNotContain("已被教师退回", "\"cached\":true");
+    }
+
+    @Test
+    void localFallbackUsesTheConfirmedCauseInsteadOfTheClientHint() throws Exception {
+        stubRecordAndKp("条件查询");
+        var row = errorRecordService.getConfirmed("EL_1");
+        row.setCorrectedText("查询成绩不低于 60 的记录");
+        row.setErrorType("BOUNDARY_ERROR");
+        assertThat(runExplain(mockMvc)).contains("等于", "event:done");
+    }
+
+    @Test
+    void blankAnswerUsesBoundaryCheckAndConfirmedErrorType() throws Exception {
+        stubRecordAndKp("条件查询");
+        questionBankService.getById("Q_0201").setAnswerText("  ");
+        StudentErrorRecord record = errorRecordService.getConfirmed("EL_1");
+        record.setCorrectedText("查询金额不低于 200 的记录");
+        record.setErrorType("BOUNDARY_ERROR");
+        assertThat(runExplain(mockMvc)).contains("缺少标准答案", "等于", "event:done");
+        verify(explainCacheService, never()).key(anyString(), anyString());
+    }
+
+    @Test
     void localFallbackAndStructuredOutputUseLearningCard() {
         stubRecordAndKp("关系模型的核心概念");
         KnowledgePoint kp = knowledgePointService.getById("KP0201");
@@ -328,6 +395,34 @@ class RagExplainServiceTest {
         agg.setSeveritySum(severitySum);
         agg.setErrorCount(1);
         return agg;
+    }
+
+    @Test
+    void cacheInputRestoresOnlyBankOptionLabelsAndTextForMatchedStem() throws Exception {
+        stubRecordAndKp("概念材料");
+        QuestionBank question = questionBankService.getById("Q_0201");
+        question.setQuestionText("下列何者正确？");
+        question.setOptionsJson("""
+                [{"key":"A","text":"外模式","analysis":"不可传入的解析"},
+                 {"key":"B","text":"内模式","correct":true}]
+                """);
+        errorRecordService.getConfirmed("EL_1").setCorrectedText("下列何者正确？");
+        when(explainCacheService.key(anyString(), anyString())).thenReturn("matched");
+        when(explainCacheService.get("matched")).thenReturn(new ExplainCacheService.Cached(
+                "缓存内容", "test", RagExplainService.PROMPT_VERSION, List.of(), "2026-10-26T12:00:00"));
+        runExplain(mockMvc);
+        var value = ArgumentCaptor.forClass(String.class);
+        verify(explainCacheService).key(anyString(), value.capture());
+        assertThat(value.getValue()).contains("A. 外模式", "B. 内模式")
+                .doesNotContain("不可传入的解析", "correct\"");
+    }
+
+    @Test
+    void cardUnderstandsBothSeedSeparatorsAndDistinguishesSqlConcatenation() {
+        assertThat(LearningCard.mistakes("把 || 当成加法|漏掉等号|漏判空值|第四项"))
+                .containsExactly("把 || 当成加法", "漏掉等号", "漏判空值");
+        assertThat(LearningCard.selfCheck("UNCLASSIFIED", "SELECT 省略 DISTINCT 的行为"))
+                .contains("重复");
     }
 
     @Test
@@ -396,13 +491,13 @@ class RagExplainServiceTest {
         stubRecordAndKp("关系模型的核心概念");
         String frames = """
                 event: meta
-                data: {"sources":[],"model":"deepseek-chat"}
+                data: {"sources":[{"kpId":"KP0201","name":"同一主来源","ref":"教材P999"}],"model":"deepseek-chat"}
 
                 event: chunk
                 data: {"content":"完整讲解"}
 
                 event: done
-                data: {"degraded":false,"blocked":false,"modelUsed":"deepseek-chat","promptVersion":"v2","tokens":5,"promptTokens":3,"elapsedMs":10}
+                data: {"degraded":false,"blocked":false,"modelUsed":"deepseek-chat","promptVersion":"v4","tokens":5,"promptTokens":3,"elapsedMs":10}
 
 
                 """;
@@ -411,6 +506,7 @@ class RagExplainServiceTest {
             String body = runExplain(mvcFor("http://127.0.0.1:" + server.port()));
 
             assertThat(body).contains("event:done", "完整讲解");
+            assertThat(body).containsOnlyOnce("event:source").doesNotContain("同一主来源", "P999");
             AiGenerationLog log = captureLog();
             assertThat(log.getDegradeLevel()).isNull();
             assertThat(log.getIsDegraded()).isZero();
@@ -591,7 +687,7 @@ class RagExplainServiceTest {
             TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
             shanghaiNow = LocalDateTime.now(ZoneId.of("Asia/Shanghai"));
             saveCache.invoke(service, "k1", kp, new StringBuffer("正文"),
-                    new AtomicReference<>("deepseek-chat"), new AtomicReference<>("v2"),
+                    new AtomicReference<>("deepseek-chat"), new AtomicReference<>(RagExplainService.PROMPT_VERSION),
                     new AtomicBoolean(false), new AtomicBoolean(false));
         } finally {
             TimeZone.setDefault(original);

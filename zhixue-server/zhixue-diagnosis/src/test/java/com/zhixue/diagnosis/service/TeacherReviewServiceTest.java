@@ -327,6 +327,7 @@ class TeacherReviewServiceTest {
         when(logMapper.selectById(10L)).thenReturn(log);
         when(logMapper.selectLinkedCourseIds("EL_10")).thenReturn(List.of());
         when(logMapper.update(isNull(), any())).thenReturn(1);
+        log.setContentText("可供评阅的讲解");
         givenPassEvidence("EL_10");
 
         LocalDateTime shanghaiNow;
@@ -438,6 +439,7 @@ class TeacherReviewServiceTest {
         when(logMapper.update(isNull(), any())).thenReturn(1);
         when(courseService.listActiveCourseIdsByTeacher(anyLong())).thenReturn(List.of(1L));
         lenient().when(logMapper.countForReview(any(), any(), any(), any(), any())).thenReturn(0L);
+        log.setContentText("可供评阅的讲解");
         givenPassEvidence("EL_10");
 
         Locale original = Locale.getDefault();
@@ -507,6 +509,7 @@ class TeacherReviewServiceTest {
         log.setUserId(10L);
         when(logMapper.selectById(10L)).thenReturn(log);
         when(logMapper.update(isNull(), any())).thenReturn(1);
+        log.setContentText("可供评阅的讲解");
         givenPassEvidence("EL_10");
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -575,6 +578,7 @@ class TeacherReviewServiceTest {
         AiGenerationLog log = new AiGenerationLog();
         log.setLogPk(15L);
         log.setLogId("EL_15");
+        log.setContentText("可供评阅的讲解");
         log.setScene("RAG");
         log.setUserId(10L);
         when(logMapper.selectById(15L)).thenReturn(log);
@@ -618,6 +622,28 @@ class TeacherReviewServiceTest {
     }
 
     /** 构造完整证据：错题 → q_id → 题库题干与参考答案非空。 */
+    @Test
+    void failedOrEmptyGenerationsNeverPassEvenWithAnAnswer() {
+        var row = new AiGenerationLog();
+        row.setScene("RAG");
+        row.setLogId("EL_10");
+        row.setUserId(10L);
+        when(logMapper.selectById(10L)).thenReturn(row);
+        givenPassEvidence("EL_10");
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(10L);
+            for (String kind : List.of("empty", "blocked", "L4")) {
+                row.setContentText("empty".equals(kind) ? "  " : "错误提示");
+                row.setIsBlocked("blocked".equals(kind) ? 1 : 0);
+                row.setDegradeLevel("L4".equals(kind) ? kind : null);
+                var failure = assertThrows(BizException.class,
+                        () -> service.submit(10L, new ReviewSubmitRequest(5, "通过")));
+                assertEquals(ErrorCode.PARAM_ERROR, failure.getErrorCode());
+                verify(logMapper, never()).update(any(), any());
+            }
+        }
+    }
+
     private void givenPassEvidence(String logId) {
         StudentErrorRecord error = new StudentErrorRecord();
         error.setLogId(logId);
@@ -668,6 +694,7 @@ class TeacherReviewServiceTest {
         when(logMapper.selectLinkedCourseIds("EL_12")).thenReturn(List.of());
         when(courseService.listActiveCourseIdsByTeacher(anyLong())).thenReturn(List.of(1L));
         when(logMapper.update(isNull(), any())).thenReturn(1);
+        own.setContentText("可供评阅的讲解");
         givenPassEvidence("EL_11");
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
@@ -691,6 +718,7 @@ class TeacherReviewServiceTest {
         when(logMapper.selectById(13L)).thenReturn(own);
         when(logMapper.selectLinkedCourseIds("EL_13")).thenReturn(List.of());
         when(logMapper.update(isNull(), any())).thenReturn(1);
+        own.setContentText("可供评阅的讲解");
         givenPassEvidence("EL_13");
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
