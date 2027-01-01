@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#d7e0ec" />
+    <meta name="theme-color" content="#f6f8fa" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <script>
       // 首屏前同步解析主题，避免深色下闪白（FOUC）。逻辑须与 useTheme.ts 完全一致：
@@ -22,7 +22,7 @@
           document.documentElement.dataset.theme = dark ? 'glass-dark' : 'glass';
           if (dark) document.documentElement.classList.add('dark');
           var meta = document.querySelector('meta[name="theme-color"]');
-          if (meta) meta.setAttribute('content', dark ? '#080d17' : '#d7e0ec');
+          if (meta) meta.setAttribute('content', dark ? '#101720' : '#f6f8fa');
         } catch (e) {}
       })();
     </script>

@@ -154,29 +154,10 @@ onBeforeUnmount(() => {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  color: #fff;
-  /* 浅色主题顶色标 78% white 时白字仅约 3.5:1：深色描边 + 暗晕保证字母在整段渐变上 ≥4.5:1，
-     不改令牌色值 / color-mix 比例；深色主题底色已压深，白字本身达标，下面撤销描边。 */
-  -webkit-text-stroke: 0.6px color-mix(in srgb, var(--app-primary-strong) 70%, black);
-  text-shadow: 0 0 1px color-mix(in srgb, var(--app-primary-strong) 70%, black);
+  background: var(--app-primary-soft);
+  color: var(--app-primary);
   font-size: var(--app-fs-sm);
   font-weight: 600;
-  background: linear-gradient(
-    160deg,
-    color-mix(in srgb, var(--app-primary) 78%, white),
-    var(--app-primary-strong)
-  );
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32);
-}
-/* 深色主题下压深头像底色，保证白色首字母 ≥4.5:1（原 78% white 叠加仅约 1.4:1） */
-html[data-theme="glass-dark"] .avatar {
-  background: linear-gradient(
-    160deg,
-    var(--app-primary-strong),
-    color-mix(in srgb, var(--app-primary-strong) 78%, black)
-  );
-  -webkit-text-stroke: 0;
-  text-shadow: none;
 }
 .user-meta {
   display: flex;
@@ -213,7 +194,7 @@ html[data-theme="glass-dark"] .avatar {
   background: var(--app-surface);
   border: 1px solid var(--app-border);
   border-radius: var(--app-radius-md);
-  box-shadow: var(--app-shadow-lg);
+  box-shadow: var(--app-shadow);
 }
 .user-menu-head {
   display: flex;
