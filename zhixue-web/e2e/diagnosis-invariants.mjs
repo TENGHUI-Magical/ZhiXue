@@ -119,6 +119,7 @@ export async function diagnosisProperties(page, check, open) {
     try {
       await open(page, '/diagnosis')
       await match()
+      await page.locator('.cause-check select').selectOption('METHOD_MISSING')
       const first = page.waitForResponse(r => r.url().endsWith('/api/diagnosis/explain/EXPAUTO'))
       await page.getByRole('button', { name: '生成启发式讲解' }).click()
       await first

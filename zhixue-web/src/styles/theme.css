@@ -13,22 +13,22 @@
 :root,
 html[data-theme="glass"] {
   color-scheme: light;
-  --app-bg: #dbe3ee;
+  --app-bg: #f5f8fc;
   --app-bg-subtle: rgba(248, 250, 253, 0.66);
   --app-surface: #ffffff;
   --app-surface-muted: #eef2f7;
   --app-surface-raised: #ffffff;
   --app-text: #101828;
   --app-text-secondary: #475467;
-  --app-text-muted: #5B6B82;
+  --app-text-muted: #50627a;
   --app-border: rgba(16, 24, 40, 0.1);
   /* 1px 发丝线：0.5px 在 Windows 非 HiDPI 会时隐时现，用更低透明度保持轻盈 */
   --app-hairline: rgba(16, 24, 40, 0.08);
   --app-border-strong: rgba(16, 24, 40, 0.18);
   --app-divider: rgba(16, 24, 40, 0.07);
-  --app-primary: #2563eb;
-  --app-primary-strong: #1d4ed8;
-  --app-primary-soft: rgba(37, 99, 235, 0.1);
+  --app-primary: #155bb6;
+  --app-primary-strong: #165fc4;
+  --app-primary-soft: rgba(31, 116, 222, 0.09);
   --app-success: #15803d;
   --app-warning: #b04f08;
   --app-danger: #b42318;
@@ -83,8 +83,8 @@ html[data-theme="glass-dark"] {
   --app-hairline: rgba(148, 163, 184, 0.14);
   --app-border-strong: rgba(148, 163, 184, 0.3);
   --app-divider: rgba(255, 255, 255, 0.08);
-  --app-primary: #4d8dff;
-  --app-primary-strong: #2f6fe4;
+  --app-primary: #87baff;
+  --app-primary-strong: #1e5ec1;
   --app-primary-soft: rgba(77, 141, 255, 0.16);
   --app-success: #3ddc84;
   --app-warning: #f5b544;
@@ -313,7 +313,72 @@ a {
   line-height: 1.55;
 }
 
-/* 结论带：今日/计划/教师页共用；一屏一主语 */
+/* 课程页面共用的标题、摘要与数据排版。玻璃效果仅由外层容器提供。 */
+.report-page {
+  --report-surface: linear-gradient(110deg, color-mix(in srgb, var(--app-primary) 5%, var(--app-surface-raised)), var(--app-surface-raised) 68%);
+}
+.report-page .page-head {
+  align-items: center;
+  margin-bottom: var(--app-space-4);
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.report-page .page-head h2 {
+  font-size: clamp(22px, 2vw, 28px);
+  letter-spacing: -.02em;
+}
+.report-page .head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.report-page .head-actions .el-button + .el-button { margin-left: 0; }
+.page .course-summary {
+  border-radius: var(--app-radius-2xl);
+  border-color: var(--app-hairline);
+  background: var(--report-surface);
+  box-shadow: var(--app-shadow-sm);
+}
+.course-summary > .el-card__body { padding: var(--app-space-6); }
+.course-summary .brief-eyebrow {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--app-text-muted);
+  font-weight: 600;
+}
+.course-summary .brief-eyebrow::before {
+  content: "";
+  width: 16px;
+  height: 2px;
+  background: currentColor;
+}
+.brief-stats {
+  display: flex;
+  gap: var(--app-space-6);
+}
+.brief-stats span {
+  display: block;
+  color: var(--app-text-muted);
+  font-size: var(--app-fs-xs);
+  white-space: nowrap;
+}
+.brief-stats strong {
+  display: block;
+  margin-top: 4px;
+  font-size: var(--app-fs-xl);
+  font-weight: 600;
+  color: var(--app-text);
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 768px) {
+  .report-page .page-head { align-items: stretch; flex-direction: column; }
+  .course-summary > .el-card__body { padding: var(--app-space-4); }
+  .report-page .head-actions { width: 100%; }
+}
+
+/* 今日、学习计划和教师页面的摘要 */
 .brief-main {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

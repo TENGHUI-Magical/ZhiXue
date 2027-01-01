@@ -196,7 +196,7 @@ export const parseSseFrame = (frame: string, onFrame: (event: string, payload: R
     // 坏帧只丢弃当前帧，不能中断整条流
     return;
   }
-  onFrame(event, payload);
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) onFrame(event, payload);
 };
 
 export const getExplain = (explainId: string) =>

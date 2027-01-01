@@ -386,3 +386,25 @@ test("核对混在表名词干或编号中的字形，不能因为高分放过�
   assert.equal(hints("Tool145",.97)[0]?.target,"Tool145");
   assert.equal(hints("Tool145",.999,"FROM Other")[0]?.target,"Tool145");
 });
+
+test("高分下的数字断词和同形列冲突需回看，合法区间、常量和分句不受影响", () => {
+  const check = text => reviewItems(text, text.split("\n").map(text=>({text,score:.999})));
+  for (const text of ["WHERE box 1 > 90", "SELECT rack_O, rack 0 FROM Boxes",
+    "SELECT rack_O, rack_0\nFROM Boxes\nWHERE rack_0 = 16\nAND rack_0 > 42",
+    "SELECT lane_1, lane_I\nFROM Bin\nWHERE lane_I <= 19"]) {
+    assert.ok(check(text).length, text);
+  }
+  for (const text of ["SELECT rack_O, rack_0 FROM Boxes WHERE rack_0 = 12 OR rack_0 > 22",
+    "WHERE box_1 > 90", "SELECT rack_O, rack_0 FROM Boxes WHERE rack_0 > 12 AND rack_0 < 22",
+    "SELECT rack_O, rack_0 FROM Boxes WHERE rack_O = 16 AND rack_0 > 42",
+    "SELECT DISTINCT 1 FROM Boxes", "WHERE tag = 'box 1 > 90'"]) assert.deepEqual(check(text), [], text);
+});
+
+test("形近投影下的矛盾区间和断行后缀要复核，合法区间不提示", () => {
+  const sql = "SELECT size_1, size_l FROM Packs WHERE size_1 < 5 ";
+  assert.match(ocrReviewHints(sql+"AND size_1 > 10").join(), /形近字段/);
+  assert.deepEqual(ocrReviewHints(sql+"AND size_1 > 2"), []);
+  assert.deepEqual(ocrReviewHints(sql+"OR size_1 > 10"), []);
+  assert.match(ocrReviewHints("SELECT item_O, item\n0\nFROM Bags WHERE item_0 > 5").join(), /字段下划线/);
+  assert.deepEqual(ocrReviewHints("SELECT item_O, item\n0\nFROM Bags WHERE price > 5"), []);
+});

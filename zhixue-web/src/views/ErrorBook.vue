@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>我的错题本</h2>
-        <p class="sub">按知识点与状态筛选错题；建议先独立作答，再查看解析。</p>
+        <p class="sub">先重做，再对照讲解和老师的评语。</p>
       </div>
       <el-button type="primary" @click="router.push('/diagnosis')">录入错题</el-button>
     </div>
@@ -199,6 +199,7 @@
 </template>
 
 <script setup lang="ts">
+import { ERROR_LABELS } from "../utils/errorLabels";
 import { onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
@@ -235,15 +236,6 @@ const detailVisible = ref(false);
 const detailLoading = ref(false);
 const detailError = ref("");
 const detail = ref<ErrorRecordItem | null>(null);
-
-const ERROR_LABELS: Record<string, string> = {
-  UNCLASSIFIED: "暂不确定",
-  CONCEPT_CONFUSION: "概念混淆",
-  METHOD_MISSING: "方法缺失",
-  STEP_OMISSION: "步骤遗漏",
-  CALCULATION_ERROR: "计算失误",
-  BOUNDARY_ERROR: "边界条件"
-};
 
 const errorTypeLabel = (value: string) => ERROR_LABELS[value] ?? value;
 const statusLabel = (value?: string) =>
@@ -547,10 +539,18 @@ watch(
   }
 }
 @media (max-width: 768px) {
-  .filters {
-    flex-direction: column;
-    align-items: stretch;
+  .page-head, .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    align-items: center;
   }
+  .page-head { grid-template-columns: 1fr auto; }
+  .page-head h2 { font-family: "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .filters .filter { min-width: 0; }
+  .filters .el-button { margin: 0; }
+  .mobile-foot :deep(.el-button) { min-height: 44px; margin: 0; }
+  .mobile-kp, .mobile-text { min-width: 0; }
   .filters :deep(.el-button) {
     width: 100%;
   }

@@ -16,6 +16,7 @@ function checkSimilarFields(lines: string[], source: OcrSource | undefined,
   note: (row: number, label: string, value: string, target: string) => void) {
   const fields = new Map<string, { name: string; row: number }>();
   const duplicates = new Set<string>();
+  let previous: { word: string; op: string; value: number } | undefined;
   const score = (i: number) => {
     const item = source?.length === lines.length ? source[i] : undefined;
     return item?.text === lines[i] && typeof item.score === "number" && item.score >= 0 && item.score <= 1 ? item.score : 0;
@@ -29,6 +30,7 @@ function checkSimilarFields(lines: string[], source: OcrSource | undefined,
     for (const [n, raw] of clean.split(";").entries()) {
       const start = /^\s*SELECT\b/i.test(raw);
       if (n || start) {
+        previous = undefined;
         fields.clear();
         duplicates.clear();
         inSelect = start;
@@ -76,8 +78,15 @@ function checkSimilarFields(lines: string[], source: OcrSource | undefined,
       for (const [, name] of code.matchAll(/\b(?:WHERE|AND|OR)\s+(\w+_\|)\s*(?=[=<>!])/gi)) {
         note(i + 1, "字段末尾竖笔", name, name);
       }
-      for (const [, word] of code.matchAll(/\b(?:WHERE|AND|OR)\s+([a-z_]\w{3,62})\s*(?=[=<>!])/gi)) {
+      for (const [, clause, word, op, n] of code.matchAll(/\b(WHERE|AND|OR)\s+([a-z_]\w{3,62})\s*([<>!]=?|=)(?:\s*(\d{1,12})(?![\w.+*/-]))?/gi)) {
         const prior = fields.get(shapeKey(word));
+        const clash = previous?.word === word && /^AND$/i.test(clause) && (previous.op === "=" ||
+          (previous.op === "<" && op === ">" && previous.value <= Number(n)) ||
+          (previous.op === ">" && op === "<" && previous.value >= Number(n)));
+        if (prior?.name === "" && (word.endsWith("_I") || clash)) {
+          note(i + 1, "形近字段", word, word);
+        }
+        previous = { word, op, value: Number(n) };
         if (!prior?.name) continue;
         if (prior.name === word) {
           // 小写 o 没有数字笔画参照时容易在两个位置一起误读，仅提示行分偏低的一处。
@@ -103,13 +112,14 @@ function checkSimilarFields(lines: string[], source: OcrSource | undefined,
 }
 
 export function ocrReviewHints(text: string, source?: OcrSource): ReviewHint[] {
-  const lines = text.normalize("NFKC").split(/\r?\n/);
+  const normalized = text.normalize("NFKC");
+  const lines = normalized.split(/\r?\n/);
   const hints = new Map<string, ReviewHint[]>();
   const bounds = new Set(Array.from(
-    lines.join("\n").matchAll(/(?:不低于|不高于|至少|至多)\s*(\d+)(?![\d.])/g), m => m[1]
+    normalized.matchAll(/(?:不低于|不高于|至少|至多)\s*(\d+)(?![\d.])/g), m => m[1]
   ));
   const columns = new Map<string, string>();
-  for (const [token] of lines.join("\n").matchAll(/\b[a-z][a-z0-9]{2,30}_\w{1,32}\b/gi)) {
+  for (const [token] of normalized.matchAll(/\b[a-z][a-z0-9]{2,30}_\w{1,32}\b/gi)) {
     if (!columns.has(token.toLowerCase())) columns.set(token.toLowerCase(), token);
   }
   const numbers = new Map<string, Map<string, number>>();
@@ -198,7 +208,7 @@ export function ocrReviewHints(text: string, source?: OcrSource): ReviewHint[] {
       if (/^\s*SELECT\b/i.test(code)) {
         let list = code.split(/\s+FROM\b/i, 1)[0].replace(/^\s*SELECT\s+/i, "");
         const next = lines[index + 1]?.trim();
-        if (!/\bFROM\b/i.test(code) && pos === 0 && !sql.includes(";") && /^[a-z]\w*$/i.test(next ?? "")) {
+        if (!/\bFROM\b/i.test(code) && pos === 0 && !sql.includes(";") && /^(?:[a-z]\w*|[01])$/i.test(next ?? "")) {
           const suffix = lines[index + 2]?.trim();
           if (/,\s*$/.test(list) && /^[a-z]\w{1,30}$/i.test(next ?? "")
               && /^[a-z]\w{0,30}$/i.test(suffix ?? "") && /^\s*FROM\b/i.test(lines[index + 3] ?? "")) {
@@ -212,7 +222,7 @@ export function ocrReviewHints(text: string, source?: OcrSource): ReviewHint[] {
             const initial = /^o/i.test(name) ? "0" : "1";
             ambiguousInitials.set(initial + name.slice(1).toLowerCase(), name);
           }
-          const m = field.trim().match(/^([a-z][a-z0-9]{1,30})[._]?\s+([a-z]\w{0,30})$/i);
+          const m = name.match(/^([a-z][a-z0-9]{1,30})[._]?\s+([a-z]\w{0,30}|[01])$/i);
           if (m && !/^(?:DISTINCT|ALL)$/i.test(m[1])) {
             projection.set((m[1] + "_" + m[2]).toLowerCase(), { row, target: m[0].split("\n")[0] });
           }
@@ -256,12 +266,12 @@ export function ocrReviewHints(text: string, source?: OcrSource): ReviewHint[] {
         const from = code.match(/\w\s+(FR[O0][a-z0-9]{1,2})\s+\w+\s*[.。]?\s*$/i);
         if (from && !/\bFROM\b/i.test(code)) note(row, "SQL 关键字", from[1]);
         const list = code.split(/\s+FROM\b/i, 1)[0];
-        const gap = list.match(/(?:\bSELECT\s+|,\s*)((?!(?:DISTINCT|ALL|AS)\b)[a-z]\w{2,}\s+(?:id|no|code|key|_[a-z]\w*))(?=\s*(?:,|$))/i);
+        const gap = list.match(/(?:\bSELECT\s+|,\s*)((?!(?:DISTINCT|ALL|AS)\b)[a-z]\w{2,}\s+(?:id|no|code|key|[01]|_[a-z0-9]\w*))(?=\s*(?:,|$))/i);
         if (gap) note(row, "字段间隔或别名", gap[1]);
       }
     }
     // 条件左侧的断词可能是漏识别的下划线。
-    const broken = sql.match(/\b(?:WHERE|AND|OR|HAVING)\s+((?!NOT\b|BINARY\b|EXISTS\b)[A-Za-z_]\w*\s+(?!AND\b|OR\b|IS\b)[A-Za-z_]\w*)\s*(?=[=<>!])/i);
+    const broken = sql.match(/\b(?:WHERE|AND|OR|HAVING)\s+((?!NOT\b|BINARY\b|EXISTS\b)[A-Za-z_]\w*\s+(?!AND\b|OR\b|IS\b)(?:[A-Za-z_]\w*|[01]))\s*(?=[=<>!])/i);
     if (broken) note(row, "字段间隔", broken[1]);
     const tail = sql.match(/\b(?:WHERE|AND|OR|HAVING)\s+([A-Za-z_]\w*(?:\s+[A-Za-z_]\w*)?)\s*$/i);
     if (tail && !/\b(?:NOT|IS|IN|LIKE|BETWEEN|EXISTS|BINARY|AND|OR)\b/i.test(tail[1])) {

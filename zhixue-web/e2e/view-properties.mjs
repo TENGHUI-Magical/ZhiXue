@@ -83,9 +83,9 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
       await open(page, '/error-book')
       await page.getByText('待关联题目', { exact: true }).first().waitFor({ state: 'attached' })
       await page.getByRole('button', { name: '去诊断' }).first().click()
-      await page.getByPlaceholder('粘贴或手动输入题干').waitFor()
+      await page.locator('#question-stem').waitFor()
       check('未关联题目按修订原文进入诊断 ' + stem.length,
-        await page.getByPlaceholder('粘贴或手动输入题干').inputValue() === stem.slice(0, 3000)
+        await page.locator('#question-stem').inputValue() === stem.slice(0, 3000)
         && new URL(page.url()).searchParams.get('kpId') === 'KP0006' && !page.url().includes(encodeURIComponent(stem)))
     }
 

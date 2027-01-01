@@ -14,7 +14,7 @@ export function reflectionExample(question: string) {
     return "每步一行，如 X0={A}、由 A→B 得 X1={A,B}、最终闭包={A,B,C}";
   }
   if (/SELECT|WHERE|SQL|筛选|查询/i.test(question)) {
-    return "可写出筛选过程，如 WHERE score>=60 AND age<30";
+    return "如 WHERE score>=60 AND age<30";
   }
   return "每步一行，如 n=3*8，再写 n+5=29";
 }
@@ -30,15 +30,30 @@ interface Evidence {
 type Hint = { type: string | null; reason: string };
 
 // 按实际书写顺序核对，等式只接受能确定为整数的两个操作数。取整、歧义和自然语言描述留给学生。
-function workLines(text: string) {
-  return text.normalize("NFKC").split(/[\n;。]|,(?!\d{3}\b)|(?:然后|接着|再算|最后算|→)/)
-    .map(s => s.trim().replace(/^(?:第[一二三四五六七八九十\d]+步|步骤\d+|先算|计算|再算|最后算|先|再)\s*[:、]?\s*/, ""))
-    .filter(Boolean);
+function workLines(text: string, closure = false) {
+  // 依赖中的箭头和集合中的逗号属于表达式，不能拆成单独的步骤。
+  const split = closure ? /[\n;。]/ : /[\n;。]|,(?!\d{3}\b)|然后|接着|再算|最后算|→/;
+  const lines: string[] = [], numbers: number[] = [];
+  let previous = 0;
+  for (const part of text.normalize("NFKC").split(split)) {
+    const raw = part.trim();
+    const prefix = /^(?:第\s*([一二三四五六七八九十]|\d{1,4})\s*步|步骤\s*(\d{1,4}))\s*[:、]?\s*/.exec(raw);
+    const line = raw.slice(prefix?.[0].length ?? 0).replace(/^(?:先算|计算|先|再)\s*[:、]?\s*/, "");
+    if (!line) continue;
+    const label = prefix?.[1] ?? prefix?.[2];
+    const step = label ? Number(label) || "〇一二三四五六七八九十".indexOf(label) : previous + 1;
+    // 编号跳跃仍沿用原号。逆序或重复时，无法确定先后。
+    if (step <= previous) return null;
+    numbers.push(step);
+    previous = step;
+    lines.push(line);
+  }
+  return { lines, numbers };
 }
 
 // 每层限一个二元运算，最多一层括号。只传递能精确复算的整数，拒绝隐含优先级和取整。
 const atom = String.raw`(?:-?\d{1,6}|[a-z_]\w*)`;
-const operator = String.raw`[+\-*/×÷]`;
+const operator = String.raw`[+\-*/]`;
 const term = atom + "|\\(\\s*" + atom + "\\s*" + operator + "\\s*" + atom + "\\s*\\)";
 const binary = new RegExp("^(" + term + ")\\s*(" + operator + ")\\s*(" + term + ")$", "i");
 
@@ -58,32 +73,36 @@ function evaluate(expr: string, known: Map<string, number>): number | undefined 
   if (Number.isSafeInteger(value)) return value;
 }
 
-function arithmetic(work: string[]): Hint | null {
-  const calculations = new Map<string, { step: number; result: number; expected: number }>();
+function arithmetic(work: string[], numbers: number[]) {
+  const errors = new Map<string, { index: number; reason: string }>();
   const known = new Map<string, number>();
   for (const [i, line] of work.entries()) {
     const assignment = /^([a-z_]\w*)\s*=\s*(.*)$/i.exec(line);
     const rhs = assignment ? assignment[2] : line;
-    const equality = /^([^=]+?)\s*=\s*(-?\d{1,12})$/.exec(rhs);
-    if (!assignment && !equality) continue;
-    const expr = (equality ? equality[1] : rhs).replace(/×/g, "*").replace(/÷/g, "/");
+    const parts = rhs.replace(/×/g, "*").replace(/÷/g, "/").split("=").map(s => s.trim());
+    const expr = parts[0];
+    if (!assignment && parts.length < 2) continue;
     const expected = evaluate(expr, known);
-    const result = equality ? Number(equality[2]) : undefined;
+    // 逐个核对“变量表达式 = 代入式 = 结果”，不把中途写错的数传给下一行。
+    const values = parts.slice(1).map(part => /^-?\d{1,12}$/.test(part) ? Number(part) : evaluate(part, known));
     // 代入值计入键，避免两次不同赋值下的同一算式互相覆盖。
     const key = (assignment?.[1] ?? "") + ":" + expr.replace(/[a-z_]\w*/gi, name =>
       String(known.get(name) ?? name)).replace(/\s/g, "");
-    if (assignment) {
-      known.delete(assignment[1]);
-      if (expected != null && (result == null || result === expected)) known.set(assignment[1], expected);
+    if (assignment) known.delete(assignment[1]);
+    if (expected == null) continue;
+    const mismatch = values.findIndex(v => v !== expected);
+    if (mismatch >= 0 && values[mismatch] == null) continue;
+    if (mismatch < 0) {
+      if (assignment) known.set(assignment[1], expected);
+      if (values.length) errors.delete(key);
+      continue;
     }
-    if (expected != null && result != null && /[+*/]|.-/.test(expr)) {
-      calculations.set(key, { step: i + 1, result, expected });
-    }
+    if (!/[+*/]|.-/.test(expr) || errors.has(key)) continue;
+    const where = mismatch < values.length - 1 ? "代入后得到 " + parts[mismatch + 1] : "写的是 " + values[mismatch];
+    errors.set(key, { index: i, reason: "第 " + numbers[i] + " 步" + where +
+      "，应得 " + expected + "。请检查后续代入。" });
   }
-  const first = [...calculations.values()].filter(r => r.result !== r.expected).sort((a,b) => a.step - b.step)[0];
-  if (!first) return null;
-  return { type: "CALCULATION_ERROR", reason: "第 " + first.step + " 步写的是 " + first.result +
-    "，按这一步的算式应得 " + first.expected + "。请先核对这里，再检查后续代入。" };
+  return errors.values().next().value;
 }
 
 const inclusiveLimit = (word: string) => word.startsWith("不") || word === "至少" || word === "至多";
@@ -116,7 +135,7 @@ function combinedBoundary(stem: string, limits: RegExpMatchArray[], work: string
     if (!hint && m[2].endsWith("=") !== inclusive) {
       hint = { type: "BOUNDARY_ERROR", reason: "第 " + (i + 1) + " 个条件写的是 " + clause +
         "。题目要求“" + limit.word + limit.value + "”，" + (inclusive ? "应包含" : "应排除") +
-        "等于 " + limit.value + " 的情况。请核对这个字段的等号。" };
+        "等于 " + limit.value + "。请核对等号。" };
     }
   }
   return hint;
@@ -142,7 +161,7 @@ function boundary(question: string, work: string[]): Hint | null {
   if (closed && limits.length === 0) {
     const m = /^(\d+)(<=?)([a-z_]\w*)(<=?)(\d+)$/i.exec(expression);
     if (m && m[1] === closed[1] && m[5] === closed[2] && sameField(m[3]) && (m[2] === "<" || m[4] === "<")) {
-      return { type: "BOUNDARY_ERROR", reason: "题目给的是闭区间。请把左右端点分别代回 " + expression + "，检查是否漏了等号。" };
+      return { type: "BOUNDARY_ERROR", reason: "闭区间包含两端。代入 " + expression + "，检查是否漏了等号。" };
     }
   } else if (!closed && limits.length === 1) {
     const [,word,n] = limits[0];
@@ -151,14 +170,14 @@ function boundary(question: string, work: string[]): Hint | null {
     const direction = lowerLimit(word) ? ">" : "<";
     if (m && sameField(m[1]) && m[3] === n && m[2][0] === direction && m[2].endsWith("=") !== inclusive) {
       return { type:"BOUNDARY_ERROR", reason:"“" + word + n + "”" + (inclusive ? "包含" : "不包含") +
-        "等于 " + n + " 的情况。请把这个值代入 " + expression + " 核对。" };
+        "等于 " + n + "。代入 " + expression + " 核对。" };
     }
   }
   return null;
 }
 
 // 只处理学生写下的一条简单查询或分开的子句，保留原行号，避免把 SELECT 列表的逗号算作步骤。
-function groupedFilter(question: string, steps: string, work: string[]): Hint | null {
+function groupedFilter(question: string, steps: string, work: string[], numbers: number[], before: number): Hint | null {
   if (!/按.+统计|分组|每组|group\s+by/i.test(question) || /错误|不正确|反例|哪.*不能/.test(question)) return null;
   const sql = steps.normalize("NFKC").trim().replace(/;$/, "").trimEnd();
   if (/[;"'?\x60#]|--|\/\*|否定|不能|不用|错误|不应|例如|举例|反例|排除|\b(?:HAVING|UNION|WITH|OVER)\b/i.test(sql)) return null;
@@ -172,11 +191,12 @@ function groupedFilter(question: string, steps: string, work: string[]): Hint | 
     location = "第 " + sql.slice(0, sql.search(/\bWHERE\b/i)).split("\n").length + " 行";
   } else {
     const index = work.findIndex(line => where.test(line));
-    if (work.length !== 2 || index < 0 || !grouping.test(work[1 - index])) return null;
-    location = "第 " + (index + 1) + " 步";
+    if (index < 0 || index >= before || !work.some(line => grouping.test(line))
+        || work.some(line => !where.test(line) && !grouping.test(line) && !/^[\d\s=+*/().-]+$/.test(line))) return null;
+    location = "第 " + numbers[index] + " 步";
   }
   return { type: "CONCEPT_CONFUSION", reason: location +
-    " 用 WHERE 筛选聚合结果。WHERE 在分组前筛选原始行，分组后的统计值应放在 HAVING 中判断。请核对要筛选的是行还是组。" };
+    " 用 WHERE 筛选了聚合结果。WHERE 筛选分组前的行，HAVING 筛选分组后的统计值。" };
 }
 
 // 只解释单个属性集闭包。学生可能一次合并多条依赖，不能按固定的推导顺序扣错。
@@ -193,8 +213,9 @@ function closureTrace(question: string, steps: string): Hint | null {
     if (!rule) return null;
     rules.push({ from: rule[1], to: rule[2] });
   }
-  const lines = steps.normalize("NFKC").split(/[\n;。]/).map(s => s.replace(/\s/g, "")).filter(Boolean);
-  if (lines.length < 2) return null;
+  const trace = workLines(steps, true);
+  if (!trace || trace.lines.length < 2) return null;
+  const lines = trace.lines.map(line => line.replace(/\s/g, ""));
   const states: { attrs: Set<string>; rule?: { from: string; to: string } }[] = [];
   const canonical = (s: string) => [...new Set(s)].sort().join("");
   const final = lines[lines.length - 1].includes("最终闭包=");
@@ -225,24 +246,24 @@ function closureTrace(question: string, steps: string): Hint | null {
   for (let i = 1; i < states.length; i++) {
     const { attrs: state, rule } = states[i];
     const previous = states[i - 1].attrs;
-    const prefix = "第 " + (i + 1) + " 步";
+    const prefix = "第 " + trace.numbers[i] + " 步";
     if (rule) {
       const use = prefix + " 使用 " + rule.from + "→" + rule.to;
       const needed = [...rule.from].filter(c => !previous.has(c));
       // 左部在本行补齐时，可能合并了其他有效推导，不能断定先后。
-      if (needed.length && needed.every(c => state.has(c) && reachable.has(c))) return null;
-      if (needed.length) return { type: "CONCEPT_CONFUSION", reason: use + " 时，上一步的集合还缺少 " +
-        needed.join("、") + "。请先确认左部属性是否齐全。" };
+      const absent = needed.filter(c => !state.has(c) || !reachable.has(c));
+      if (absent.length) return { type: "CONCEPT_CONFUSION", reason: use + " 时，上一步的集合还缺少 " +
+        absent.join("、") + "。请核对依赖左部。" };
       const omitted = [...rule.to].filter(c => !state.has(c));
       if (omitted.length) return { type: "STEP_OMISSION", reason: use + " 后可能漏写了 " +
         omitted.join("、") + "。请逐个核对右部属性。" };
     }
     const dropped = [...previous].find(c => !state.has(c));
     if (dropped) return { type: "STEP_OMISSION", reason: prefix + " 少了上一步已有的 " + dropped +
-      "。扩展闭包时要保留原集合，请核对是否漏写。" };
+      "。扩展闭包须保留已有属性。" };
     const extra = [...state].find(c => !reachable.has(c));
     if (extra) return { type: "CONCEPT_CONFUSION", reason: prefix + " 加入了 " + extra +
-      "，从初始属性按题中依赖无法推出它。请核对依赖方向和左部条件。" };
+      "，初始集合无法推出它。请核对依赖方向。" };
     if (final && i === states.length - 1) {
       const rule = rules.find(({ from, to }) => !missing(from, state) && missing(to, state));
       if (rule) return { type: "STEP_OMISSION", reason: prefix + " 仍能应用 " + rule.from + "→" + rule.to +
@@ -259,14 +280,28 @@ function choices(text: string) {
 
 /** 只在过程能支持判断时给出具体提示，不能替学生选定错因。 */
 export function reflect({ steps, answer, standard, type, question = "" }: Evidence): Hint {
-  const work = workLines(steps);
-  const corrected = /改为|改成|更正|划掉|已纠正|已经改/.test(steps);
+  const trace = workLines(steps);
+  const corrected = /改为|改成|更正|划掉|已纠正|已经改|反例|错误示例/.test(steps);
   if (!corrected) {
-    const evidence = closureTrace(question, steps) ?? arithmetic(work)
-      ?? boundary(question, work) ?? groupedFilter(question, steps, work);
-    if (evidence) return evidence;
+    const closure = closureTrace(question, steps);
+    if (closure) return closure;
+  }
+  if (!corrected && trace) {
+    const { lines: work, numbers } = trace;
+    const calculation = arithmetic(work, numbers);
+    const bound = boundary(question, work);
+    const index = work.findIndex(line => /[<>]/.test(line));
+    if (bound && index >= 0 && (!calculation || index < calculation.index)) {
+      if (work.length > 1 && !bound.reason.includes("个条件")) {
+        return { type: bound.type, reason: "第 " + numbers[index] + " 步，" + bound.reason };
+      }
+      return bound;
+    }
+    const grouping = groupedFilter(question, steps, work, numbers, calculation?.index ?? Infinity);
+    if (grouping) return grouping;
+    if (calculation) return { type: "CALCULATION_ERROR", reason: calculation.reason };
     if (/(?:^|[，。；\n])\s*(?:我)?(?:不知道如何|不知道怎么|不会)(?:计算|写|求|做|判断|使用)/.test(steps)) {
-      return { type: "METHOD_MISSING", reason: "你提到不知道怎么做。试着写下已知条件，再选第一步要用的运算。" };
+      return { type: "METHOD_MISSING", reason: "先列出已知条件，再选择第一步运算。" };
     }
   }
   if (type === "多选") {
@@ -277,10 +312,10 @@ export function reflect({ steps, answer, standard, type, question = "" }: Eviden
       const admission = /(?:^|[，。；\n])\s*(?:我)?(?:提交时|最后|勾选时|答题时)?(?:漏选|漏勾|忘选|忘记勾选)了?\s*([A-H])(?:项|$|[，。；\n])/i.exec(steps.trim());
       const confirmed = admission && !corrected && missing.includes(admission[1].toUpperCase());
       return { type: confirmed ? "STEP_OMISSION" : null, reason: "少选了 " + missing.join("、") +
-        (confirmed ? "。你也提到了提交时漏选，请核对后再确认。" : "。是提交时漏勾，还是对选项有疑问？可以在上方写下当时的判断。") };
+        (confirmed ? "。请核对你提到的漏选项。" : "。是漏勾了，还是对选项有疑问？") };
     }
   }
-  return { type: null, reason: "对照答案，找出第一处不同。还没想清楚可以先跳过。" };
+  return { type: null, reason: "对照答案找第一处差异。拿不准可跳过。" };
 }
 
 export function sameReflection(row: ErrorRecordItem, wanted: {

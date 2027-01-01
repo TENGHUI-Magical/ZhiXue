@@ -1,14 +1,14 @@
 <template>
-  <div class="page">
+  <div class="page report-page">
     <div class="page-head">
       <div>
         <h2>学情画像</h2>
         <p class="sub">
-          基于实时聚合的练习与已确认错题数据<span v-if="portrait?.statDate">（截至 {{ portrait.statDate }}）</span>。
+          根据练习和已确认错题，找出需要复习的知识点。
         </p>
       </div>
       <div class="head-actions">
-        <span class="sample-chip">样本量 {{ portrait?.totalPractice ?? 0 }}</span>
+        <span class="sample-chip">已练习 {{ portrait?.totalPractice ?? 0 }} 次</span>
         <el-button :loading="loading" @click="load()">刷新</el-button>
         <el-button @click="router.push('/diagnosis')">进入诊断</el-button>
       </div>
@@ -86,7 +86,7 @@
             />
           </div>
           <div class="hero-stats">
-            <span>错误记录 {{ portrait?.totalError ?? 0 }} 条</span>
+            <span>已确认错误 {{ portrait?.totalError ?? 0 }} 条</span>
             <span>薄弱知识点 {{ weakest.length }} 项</span>
             <span>截至 {{ portrait?.statDate || "—" }}</span>
           </div>
@@ -202,6 +202,7 @@
 </template>
 
 <script setup lang="ts">
+import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { Info } from "@lucide/vue";
@@ -217,14 +218,6 @@ const loading = ref(false);
 const error = ref("");
 const portrait = ref<Portrait | null>(null);
 const dimensionDefs = ref<DimensionDef[]>([]);
-
-const ERROR_LABELS: Record<string, string> = {
-  CONCEPT_CONFUSION: "概念混淆",
-  METHOD_MISSING: "方法缺失",
-  STEP_OMISSION: "步骤遗漏",
-  CALCULATION_ERROR: "计算失误",
-  BOUNDARY_ERROR: "边界条件", UNCLASSIFIED: "暂不确定"
-};
 
 const weakest = computed(() =>
   (portrait.value?.weakestKps ?? [])
@@ -344,32 +337,6 @@ useStudyDataRefresh(() => void load(true));
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
-.page-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
-}
-.page-head h2 {
-  margin: 6px 0 3px;
-  font-size: var(--app-fs-xl);
-  letter-spacing: -0.01em;
-}
-.sub {
-  margin: 0;
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-}
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
 .sample-chip {
   height: 28px;
   padding: 0 10px;
@@ -400,13 +367,9 @@ useStudyDataRefresh(() => void load(true));
   background: var(--app-surface);
   box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
 }
-/* B 层：全屏唯一主结论卡；光感由渐变与顶部高光表达，不使用嵌套模糊 */
 .page .dash > .hero-card {
-  border-color: color-mix(in srgb, var(--app-primary) 18%, var(--app-hairline));
-  background:
-    radial-gradient(120% 92% at 100% 0%, color-mix(in srgb, var(--app-primary) 12%, transparent), transparent 58%),
-    linear-gradient(160deg, color-mix(in srgb, var(--app-primary) 5%, var(--app-surface)), var(--app-surface) 62%);
-  box-shadow: var(--app-shadow-md), inset 0 1px 0 var(--app-card-hi);
+  background: var(--report-surface);
+  border-radius: var(--app-radius-2xl);
 }
 .hero-card :deep(.el-card__body) {
   display: flex;

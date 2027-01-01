@@ -1,9 +1,9 @@
 <template>
-  <div class="page">
+  <div class="page report-page">
     <div class="page-head">
       <div>
         <h2>班级学情</h2>
-        <p class="sub">查看本课程学生的学习记录：练习量、正确率、做题时长、进度与薄弱知识点。</p>
+        <p class="sub">按练习量、掌握度或活跃时间查看学生记录。</p>
       </div>
       <div class="head-actions">
         <el-select v-model="sort" size="small" class="sort-select" aria-label="学生列表排序" @change="load">
@@ -16,10 +16,10 @@
       </div>
     </div>
 
-    <el-card class="class-brief" shadow="never">
+    <el-card class="class-brief course-summary" shadow="never">
       <div class="brief-main">
         <div class="brief-copy">
-          <div class="brief-eyebrow">本页结论</div>
+          <div class="brief-eyebrow">跟进建议</div>
           <h3 class="brief-title">{{ classTitle }}</h3>
           <p class="brief-sub">{{ classSub }}</p>
           <el-button v-if="attentionStudent" link type="primary" @click="openDetail(attentionStudent)">
@@ -392,22 +392,6 @@ onMounted(load);
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
-.page-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .sort-select {
   width: 128px;
 }
@@ -415,35 +399,8 @@ onMounted(load);
 .class-brief {
   margin-bottom: 16px;
 }
-.page .class-brief {
-  border-radius: var(--app-radius-2xl);
-  border-color: var(--app-hairline);
-  background: var(--app-surface-raised);
-  box-shadow: var(--app-shadow-md);
-}
-.class-brief :deep(.el-card__body) {
-  padding: var(--app-space-6);
-}
 .class-brief .brief-sub {
   margin-bottom: var(--app-space-2);
-}
-.brief-stats {
-  display: flex;
-  gap: var(--app-space-6);
-}
-.brief-stats span {
-  display: block;
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-  white-space: nowrap;
-}
-.brief-stats strong {
-  display: block;
-  margin-top: 4px;
-  font-size: var(--app-fs-xl);
-  font-weight: 600;
-  color: var(--app-text);
-  font-variant-numeric: tabular-nums;
 }
 .table-card {
   border-radius: var(--app-radius-md);
