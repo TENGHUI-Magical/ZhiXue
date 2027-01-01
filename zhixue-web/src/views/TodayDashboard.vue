@@ -176,7 +176,7 @@ import { todayAdvice } from "../utils/todayAdvice";
 import { remaining, weekProgress } from "../utils/studySummary";
 import { addDays, formatDate, mondayOf, pct } from "../utils/format";
 import { ERROR_LABELS } from "../utils/errorLabels";
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import RecommendationList from "../components/RecommendationList.vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
@@ -317,18 +317,16 @@ const loadDueReviews = cardLoader(dueReviews, [], dueError, "到期复习加载�
   return (await getDueReviews(DEFAULT_COURSE_ID)) ?? [];
 });
 
-/**
- * silent=true：练习/打卡后的后台刷新，不整页切骨架屏（用户刚看完结果，页面不应该“白一下”）。
- */
+// 练习或打卡后静默刷新，保留刚显示的结果。
 const loadAll = async (silent = false) => {
   const seq = ++loadSeq;
   recommendations.value = [];
   if (!silent) loading.value = true;
-  await Promise.all([loadPlans(seq), loadPortrait(seq), loadLatestError(seq), loadDueReviews(seq)]);
-  if (seq !== loadSeq) return;
-  await loadRecommendations(seq);
-  if (seq !== loadSeq) return;
-  loading.value = false;
+  // 只在同轮画像、最近错题均返回后选一个推荐入口。慢计划和复习不阻塞推荐。
+  const sources = Promise.all([loadPortrait(seq), loadLatestError(seq)]);
+  await Promise.all([loadPlans(seq), loadDueReviews(seq),
+    sources.then(() => seq === loadSeq ? loadRecommendations(seq) : undefined)]);
+  if (seq === loadSeq) loading.value = false;
 };
 
 const handlePrimary = () => {
@@ -344,6 +342,7 @@ const openDuePractice = (due: DueReviewItem) => {
 };
 
 onMounted(loadAll);
+onBeforeUnmount(() => { ++loadSeq; });
 
 /** 练习/打卡完成后今日建议要重算（待完成数、到期复习、推荐都会变） */
 useStudyDataRefresh(() => void loadAll(true));

@@ -2,6 +2,7 @@
 import re
 from functools import cache
 
+from app.services.ocr_projection import restore_separator, review_projection
 from app.services.ocr_pixels import crop_bounds, runs as column_runs
 
 
@@ -353,64 +354,44 @@ def round_vote(sample, letter, zeros):
     return "O" if a < b else "0"
 
 
-def _restore_separator(gray, row, selected=None):
-    """检测框可能裁掉基线下的横画。仅核对已在投影列中出现过的字段。"""
+def _separate_suffixes(texts, fields, get_ink):
+    """重复列和两条条件必须分别出现数字 1 和小写 l 的字形，不能按顺序猜测。"""
     import numpy as np
 
-    box, text, score = row
-    m = re.fullmatch(r"(?:WHERE|AND|OR)\s+([a-zA-Z]\w{0,58}) +([01Ol])\s*(?:[<>]=?|<>|!=|=)\s*\d{1,12}",
-                     text, re.ASCII)
-    if selected is None:
-        m = re.fullmatch(r"SELECT\s+([a-zA-Z]\w{0,58}) +([0O])(?:\s*,\s*[a-zA-Z]\w{0,62})?", text, re.ASCII)
-    if not m or not .90 <= score <= 1 or (selected is not None and m[1] + "_" + m[2] not in selected):
-        return text
-    region = crop_bounds(gray, box)
-    if region is None:
-        return text
-    left, top, right, bottom = region
-    h = bottom - top
-    patch = gray[top:bottom+h//5, left:right]
-    dark, paper = np.percentile(patch[:h], [7, 85])
-    if paper - dark < 70:
-        return text
-    ink = patch < (dark+paper)/2
-    # 横画须位于正文下方，两侧紧邻正文笔画，并且只出现一次。
-    baseline = np.flatnonzero(ink[:h].sum(axis=1) > .09 * (right-left))
-    if not len(baseline):
-        return text
-    y = baseline[-1] + 1
-    # 下方扩展区域可能已经进入下一行，遇到成片正文即停止。
-    following = np.flatnonzero(ink[h:].sum(axis=1) > .09 * (right-left))
-    if len(following):
-        ink = ink[:h + following[0]]
-    cols = np.flatnonzero(ink[y:].any(axis=0))
-    marks = [r for r in column_runs(cols) if .26*h <= len(r) <= .85*h]
-    if len(marks) != 1:
-        return text
-    r = marks[0]
-    x, end = r[0], r[-1]+1
-    mark = ink[y:, x:end]
-    body = ink[h//4:y]
-    # 用字段长度约束横画的位置，排除常量、比较符和下一行的笔画。
-    before = len("".join(text[:m.end(1)].split()))
-    total = len("".join(text.split())) + 1
-    span = np.flatnonzero(body.any(axis=0))
-    if len(span) < 2:
-        return text
-    location = ((x + end) / 2 - span[0]) / (span[-1] - span[0])
-    if abs(location - (before + .5) / total) > .12:
-        return text
-    if (mark.sum(axis=1).max() < .8*len(r) or mark.any(axis=1).sum() > .12*h
-            or body[:, x+2:end-2].any() or not body[:, max(0, x-h//3):x].any()
-            or not body[:, end:end+h//3].any()):
-        return text
-    return text[:m.end(1)] + "_" + text[m.start(2):]
+    letters, digits = [], []
+    for i, start, field in fields:
+        aligned = get_ink(i)
+        if not aligned:
+            return texts
+        pos = start + len(field) - 1
+        mask = aligned[len("".join(texts[i][:pos].split()))]
+        vector = features(mask)
+        if vector is None:
+            return texts
+        score, label = _letter_score(vector), suffix_class(mask)
+        if score >= .90 and label != "1":
+            letters.append((i, pos, vector[:48]))
+        elif score <= .10 and label == "1":
+            digits.append((i, pos, vector[:48]))
+        else:
+            return texts
+    for group in (letters, digits):
+        if len(group) != 2 or sum(i == 0 for i, _, _ in group) != 1:
+            return texts
+        if np.abs(group[0][2] - group[1][2]).mean() > .08:
+            return texts
+    for i, pos, _ in letters:
+        texts[i] = texts[i][:pos] + "l" + texts[i][pos+1:]
+    return texts
 
 
 def review_identifiers(rows, gray):
     """在整行复读完成后逐字比对。不按列名投票，不改数字常量、运算符及别名。"""
     texts = [row[1] for row in rows]
-    if gray is None or not 3 <= len(rows) <= 6:
+    if gray is None or len(rows) < 3:
+        return texts
+    review_projection(rows, texts, gray)
+    if len(rows) > 6:
         return texts
     col = r"[a-zA-Z_]\w{0,62}"
     projection = re.compile(rf"SELECT\s+({col}(?:\s*,\s*{col}){{0,10}})", re.ASCII)
@@ -420,12 +401,12 @@ def review_identifiers(rows, gray):
         return texts
     original = texts.copy()
     if not select:
-        texts[0] = _restore_separator(gray, rows[0])
+        texts[0] = restore_separator(gray, rows[0])
         select = projection.fullmatch(texts[0])
         if not select:
             return original
     selected = {field.strip() for field in select[1].split(",")}
-    texts[2:] = [_restore_separator(gray, row, selected) for row in rows[2:]]
+    texts[2:] = [restore_separator(gray, row, selected) for row in rows[2:]]
     if texts[0] != original[0] and not any(
             texts[i] != original[i] and texts[i].split()[1] == select[1].split(",")[0].strip()
             for i in range(2, len(rows))):
@@ -440,6 +421,15 @@ def review_identifiers(rows, gray):
         fields.append((i, condition.start(1), condition[1]))
         anchors.extend((i, condition.start(2)+j) for j, c in enumerate(condition[2]) if c == "0")
     fields.extend((0, m.start(), m[0]) for m in re.finditer(col, texts[0], re.ASCII) if m.start() >= select.start(1))
+    # 对齐时使用已确认的下划线。重复列和表名核验共用同一行的像素。
+    @cache
+    def aligned(i):
+        box, _, score = rows[i]
+        return _aligned_ink(gray, (box, texts[i], score))
+
+    if (len(rows) == 4 and len(fields) == 4 and fields[0][2].endswith("_1")
+            and len({field for _, _, field in fields}) == 1):
+        _separate_suffixes(texts, fields, aligned)
     edits = [(i, start+len(name)-1) for i, start, name in fields if name.endswith(("_O", "_0"))]
     name = re.fullmatch(r"[a-zA-Z]{2,26}([0O])\d{1,5}", source[1])
     if name:
@@ -451,7 +441,7 @@ def review_identifiers(rows, gray):
                     n != first and n[:-1].lower() == first[:-1].lower() for _, _, n in fields))
     if not (edits and anchors) and not vertical:
         return texts
-    ink = [_aligned_ink(gray, (row[0], text, row[2])) or [] for row, text in zip(rows, texts, strict=True)]
+    ink = [aligned(i) or [] for i in range(len(rows))]
     if not ink[1]:
         return texts
 

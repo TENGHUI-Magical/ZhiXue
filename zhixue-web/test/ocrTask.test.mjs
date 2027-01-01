@@ -6,6 +6,12 @@ function fixture(t, read, upload = async file => ({ taskId: file.name })) {
   const timers = new Map();
   const previous = globalThis.window;
   globalThis.window = {
+    setTimeout(fn, ms) {
+      assert.equal(ms,1500)
+      timers.set(fn, () => { timers.delete(fn); return fn() })
+      return fn
+    },
+    clearTimeout(id) { timers.delete(id) },
     setInterval(fn, ms) { assert.equal(ms, 2000); timers.set(fn, fn); return fn; },
     clearInterval(id) { timers.delete(id); }
   };

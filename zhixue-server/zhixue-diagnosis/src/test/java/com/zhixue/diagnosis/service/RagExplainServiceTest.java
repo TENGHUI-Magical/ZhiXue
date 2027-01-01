@@ -111,7 +111,6 @@ class RagExplainServiceTest {
                 .thenReturn(new ExplainRateLimiter.Decision(true, 0L));
         lenient().when(portraitService.userKpAggregates(anyLong())).thenReturn(Map.of());
         lenient().when(knowledgePointService.prerequisites(anyString())).thenReturn(List.of());
-        lenient().when(practiceRecordMapper.selectCount(any())).thenReturn(0L);
     }
 
     @Test
@@ -248,8 +247,8 @@ class RagExplainServiceTest {
         PracticeRecord latest = new PracticeRecord();
         latest.setMyAnswer("学生最近作答");
         when(practiceRecordMapper.selectOne(any())).thenReturn(latest);
-        when(practiceRecordMapper.countByUserAndQid(2L, "Q_0201")).thenReturn(4);
-        when(practiceRecordMapper.selectCount(any())).thenReturn(3L);
+        when(practiceRecordMapper.questionCounts(2L, "Q_0201"))
+                .thenReturn(new PracticeRecordMapper.QuestionCounts(4, 3));
 
         RagExplainService.ExplanationContext context = service.buildExplanationContext(2L, record, kp);
 
@@ -257,6 +256,27 @@ class RagExplainServiceTest {
         assertThat(context.attemptCount()).isEqualTo(4);
         assertThat(context.wrongCount()).isEqualTo(3);
         assertThat(context.prereqWeakness()).isNull();
+        verify(practiceRecordMapper).questionCounts(2L, "Q_0201");
+        verify(practiceRecordMapper, never()).selectCount(any());
+        verify(practiceRecordMapper, never()).countByUserAndQid(anyLong(), anyString());
+    }
+
+    @Test
+    void contextDistinguishesMissingHistoryFromAnUnansweredAttempt() {
+        stubRecordAndKp("关系模型的核心概念");
+        var record = errorRecordService.getConfirmed("EL_1");
+        var kp = knowledgePointService.getById("KP0201");
+        var empty = service.buildExplanationContext(2L, record, kp);
+        assertThat(empty).isEqualTo(new RagExplainService.ExplanationContext(null, 0, 0, null));
+        verify(practiceRecordMapper, never()).questionCounts(anyLong(), anyString());
+
+        var unanswered = new PracticeRecord();
+        unanswered.setPracticeId(7L);
+        when(practiceRecordMapper.selectOne(any())).thenReturn(unanswered);
+        when(practiceRecordMapper.questionCounts(2L, "Q_0201"))
+                .thenReturn(new PracticeRecordMapper.QuestionCounts(1, 0));
+        assertThat(service.buildExplanationContext(2L, record, kp))
+                .isEqualTo(new RagExplainService.ExplanationContext(null, 1, 0, null));
     }
 
     @Test

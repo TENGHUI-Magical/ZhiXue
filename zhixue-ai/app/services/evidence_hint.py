@@ -174,7 +174,10 @@ def evidence(req: RagExplainRequest) -> str:
     numbers = set(re.findall(reference, task))
     answer = (req.answerText or "").strip().lower()
     parts = re.split(r"(?<=[。！？])", req.conceptText[:600])
-    choices = []
+    best_score, best = 0, ""
+    upper_task = task.upper()
+    operation = re.search(r"\b(INSERT|UPDATE|DELETE)\b", task, re.I | re.ASCII)
+    logic = re.search(r"\b(?:AND|OR)\s+(?:TRUE|FALSE)\b", task, re.I | re.ASCII)
     mysql = bool(re.search(r"MySQL", task, re.I))
     grading = "游标" in task and bool(re.search(r"分数段|成绩分段|学分绩点", task))
     access = bool(re.search(r"授权|权限|GRANT", task, re.I))
@@ -190,14 +193,12 @@ def evidence(req: RagExplainRequest) -> str:
             continue
         if (len(answer) >= 2 and answer in part.lower()) or contains_solution(req, part) or _DISPUTED.search(part):
             continue
-        if (re.search(r"\b(?:AND|OR)\s+(?:TRUE|FALSE)\b", task, re.I | re.ASCII)
-                and re.search(r"(?:NULL|UNKNOWN)\s+(?:AND|OR)\s+(?:FALSE|TRUE)", part, re.I)):
+        if logic and re.search(r"(?:NULL|UNKNOWN)\s+(?:AND|OR)\s+(?:FALSE|TRUE)", part, re.I):
             continue
         if "主码加下划线" in part:
             part = part.split("；主码加下划线")[0].rstrip("。") + "。"
             if "主码加下划线" in part:
                 continue
-        operation = re.search(r"\b(INSERT|UPDATE|DELETE)\b", task, re.I | re.ASCII)
         if mysql and re.search(r"CREATE\s+OR\s+REPLACE\s+(?:PROCEDURE|FUNCTION)|PERFORM|重命名或重新编译", part, re.I):
             continue
         if grading and re.search(r"关闭|CLOSE|释放", part, re.I):
@@ -212,27 +213,28 @@ def evidence(req: RagExplainRequest) -> str:
             continue
         if "分解为" in part and not requested:
             continue
-        if "CREATE VIEW" in part.upper() and "CHECK OPTION" not in task.upper():
+        if "CREATE VIEW" in part.upper() and "CHECK OPTION" not in upper_task:
             part = part.split("；", 1)[0].rstrip("。") + "。"
         # 不截取缺少最小性前提的判码结论，避免把某种过程化实现说成唯一选择。
         if re.search(r"必须.{0,5}游标", part) or (
                 re.search(r"则.{1,12}为候选码", part) and not re.search(r"最小|真子集|完全函数依赖", part)):
             continue
         # 建表只取对应的定义语句，避免把后面的图示记法或别的 DDL 当成语法。
-        if "CREATE TABLE" in task.upper():
+        if "CREATE TABLE" in upper_task:
             if "CREATE TABLE" not in part.upper():
                 continue
             part = part.split("；", 1)[0].rstrip("。") + "。"
-        common = _terms(part) & query
         if requested:
             return part
         if group_filter and not numbers and re.search(r"WHERE.{0,30}元组.{0,25}HAVING.{0,20}组", part, re.I):
             return part
-        if common:
-            choices.append((len(common), part))
-    if choices:
-        return max(choices, key=lambda t: t[0])[1]
-    return ""
+        score = len(_terms(part) & query)
+        if score > best_score:
+            best_score, best = score, part
+            # 同分保留首句。指定编号和分组条件可能优先命中后文，必须继续核对。
+            if score == len(query) and not numbers and not group_filter:
+                break
+    return best
 
 
 # 教材定位由服务端提供。问题中禁止夹带页码、武断归因及已知错误的 SQL 前提。

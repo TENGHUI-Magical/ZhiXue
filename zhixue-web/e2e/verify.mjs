@@ -1224,17 +1224,19 @@ try {
   check('计划：定位今天移动焦点，不自动打开或提交练习',
     await page.locator('.day-card[aria-current="date"]:focus').count() === 1 &&
     !await page.locator('.practice-drawer.open').isVisible() && checkins.length === 0)
-  await page.getByRole('button', { name: '上一周' }).click(); await sleep(500)
+  await page.getByRole('button', { name: '上一周' }).click()
   await checkNext('计划：非本周使用“该周”文案', async () => (await page.locator('.brief-eyebrow').innerText()).includes('该周'))
   check('计划：历史周不显示今天的入口和标记',
     await page.getByRole('button', { name: '定位今天' }).count() === 0 &&
     await page.locator('.day-card[aria-current="date"]').count() === 0)
-  await page.getByRole('button', { name: '本周' }).click(); await sleep(500)
+  await page.getByRole('button', { name: '本周' }).click()
+  await page.locator('.brief-eyebrow').filter({ hasText: '本周进度' }).waitFor()
   await page.getByRole('button', { name: '去打卡' }).first().click()
   await checkNext('计划：打卡先打开练习抽屉', async () => await page.locator('.practice-drawer.open').isVisible())
   const practiceBox = await page.locator('.practice-drawer.open').boundingBox()
   check('抽屉：铺满视口', !!practiceBox && practiceBox.height > 800, JSON.stringify(practiceBox))
-  await page.keyboard.press('Escape'); await sleep(500)
+  await page.keyboard.press('Escape')
+  await page.locator('.practice-drawer.open').waitFor({ state: 'hidden' })
 
   await page.locator('.day-card').nth(3).getByRole('button', { name: '去打卡' }).first().click()
   await page.locator('.practice-drawer .el-radio').first().click()
@@ -1993,6 +1995,30 @@ try {
       && (await page.locator('.ocr-follow-up').innerText()).includes('请核对'), activeText)
   await page.unroute(taskRoute)
 
+  // 已发出的任务可能晚于学生输入返回。保留手输题干，不能自动触发旧图的匹配。
+  await open(page, '/diagnosis')
+  const editedStem = '手动输入的题干，价格大于 80'
+  let releaseResult
+  const held = new Promise(resolve => { releaseResult = resolve })
+  await page.route(taskRoute, async route => {
+    await held
+    await route.fulfill({ json: { code: 0, data: {
+      taskId: 'OCR1', status: 'SUCCESS', confidence: 0.96, fields: { stem: ocrStem }
+    } } })
+  })
+  const pending = page.waitForRequest(taskRoute)
+  await uploadMock('manual.png')
+  await pending
+  await page.locator('#question-stem').fill(editedStem)
+  const returned = page.waitForResponse(taskRoute)
+  releaseResult()
+  await (await returned).finished()
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  check('OCR：手动录入后迟到的原图结果不能回填',
+    await page.locator('#question-stem').inputValue() === editedStem &&
+    await page.getByRole('button', { name: '匹配知识点', exact: true }).isEnabled())
+  await page.unroute(taskRoute)
+
   // 防并发：OCR 查询慢于轮询间隔（2000ms）时，下一 tick 必须跳过，不能叠加出并发请求
   ocrTaskDelayMs = 3500
   ocrTaskMaxConcurrent = 0
@@ -2230,7 +2256,8 @@ try {
   check('评阅：默认退回', await tpage.locator('.el-radio-button').nth(1).evaluate(el => el.className.includes('is-active')))
   const reviewBox = await tpage.locator('.review-drawer').boundingBox()
   check('评阅：抽屉铺满视口', !!reviewBox && reviewBox.height > 800, JSON.stringify(reviewBox))
-  await tpage.keyboard.press('Escape'); await sleep(500)
+  await tpage.keyboard.press('Escape')
+  await tpage.locator('.review-drawer').waitFor({ state: 'hidden' })
 
   await tpage.locator('.el-table__row').first().getByRole('button', { name: '评阅' }).click()
   await checkNext('评阅：待评阅可填写评语', async () => {
@@ -2252,22 +2279,24 @@ try {
     check('评阅取消确认不提交且保留评语 ' + (i + 1), reviewWrites === 0 &&
       await form.locator('textarea').inputValue() === '模拟评语' + i)
   }
-  await tpage.keyboard.press('Escape'); await sleep(300)
+  await tpage.keyboard.press('Escape')
+  await form.waitFor({ state: 'hidden' })
   await tpage.locator('.status-select').click()
   await tpage.locator('.el-select-dropdown__item:visible').filter({ hasText: '已评阅' }).click()
-  await sleep(300)
   await tpage.locator('.el-table__row').filter({ hasText: '王同学' }).getByRole('button', { name: '评阅' }).click()
   await checkNext('评阅：已通过显示教师评语', async () => {
     const textarea = tpage.locator('.review-drawer textarea')
     return await textarea.inputValue() === '讲解准确，可继续练习' && !await textarea.isEditable()
   })
-  await tpage.keyboard.press('Escape'); await sleep(300)
+  await tpage.keyboard.press('Escape')
+  await form.waitFor({ state: 'hidden' })
   await tpage.locator('.el-table__row').filter({ hasText: '赵同学' }).getByRole('button', { name: '评阅' }).click()
   await checkNext('评阅：已退回显示教师意见', async () => {
     const textarea = tpage.locator('.review-drawer textarea')
     return await textarea.inputValue() === '请补充连接条件的书写' && !await textarea.isEditable()
   })
-  await tpage.keyboard.press('Escape'); await sleep(300)
+  await tpage.keyboard.press('Escape')
+  await form.waitFor({ state: 'hidden' })
 
   // 导出超限闭环（阻断1）：超限 → 提示"设置起止日期缩小范围" → 老师照做 → 成功导出
   await tpage.getByRole('button', { name: '导出留痕' }).click()

@@ -349,13 +349,13 @@ public class RagExplainService {
                     .orderByDesc(PracticeRecord::getCreatedAt)
                     .orderByDesc(PracticeRecord::getPracticeId)
                     .last("LIMIT 1"));
-            myAnswer = latest == null ? null : latest.getMyAnswer();
-            attemptCount = practiceRecordMapper.countByUserAndQid(userId, qId);
-            Long wrong = practiceRecordMapper.selectCount(new LambdaQueryWrapper<PracticeRecord>()
-                    .eq(PracticeRecord::getUserId, userId)
-                    .eq(PracticeRecord::getQId, qId)
-                    .eq(PracticeRecord::getIsCorrect, 0));
-            wrongCount = Math.toIntExact(wrong);
+            // 仅在该题有记录时统计。未填写答案的练习也计入作答次数。
+            if (latest != null) {
+                myAnswer = latest.getMyAnswer();
+                var counts = practiceRecordMapper.questionCounts(userId, qId);
+                attemptCount = counts.attempts();
+                wrongCount = counts.wrong();
+            }
         }
         return new ExplanationContext(myAnswer, attemptCount, wrongCount,
                 weakestPrereq(userId, kp.getKpId()));

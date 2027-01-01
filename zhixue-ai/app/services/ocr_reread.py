@@ -9,6 +9,7 @@ from typing import Any
 
 from app.services import ocr_regions as regions
 from app.services.ocr_candidates import DIGITS, PAIR, PROTECTED, PageHints, Retry, pair_retry
+from app.services.ocr_chinese import review_terms
 from app.services.ocr_layout import overwritten_box
 from app.services.ocr_stems import paired_fields
 
@@ -207,7 +208,8 @@ _EMBEDDED_ZERO = re.compile(r"FROM\s+([a-z]+)0([a-z]+_\d{1,6})", re.I | re.ASCII
 _GLUED_PAIR = re.compile(r"WHERE([a-z_]\w*)\s*=\s*\d+\s+OR\s+\1\s*=\s*\d+", re.ASCII)
 
 
-def _read_line(items, i, texts, hints: PageHints, gray, read: Reader, deadline: float) -> str | None:
+def _read_line(items, i, texts, hints: PageHints, gray, read: Reader,
+               deadline: float, pending_chinese: list[int]) -> str | None:
     """按优先级只选一条规则。None 表示未入选，返回原文也计入复读预算。"""
     box, _, score = items[i]
     text = texts[i]
@@ -283,6 +285,9 @@ def _read_line(items, i, texts, hints: PageHints, gray, read: Reader, deadline: 
     if (interval := _RANGE.search(text)) and not interval[3].isdigit():
         return _range_read(text, interval, crop)
     plan = hints.plan(text, float(score))
+    # 字段与汉字分别取证。只有未选中 SQL 规则或核验“字段的类型”的行可参与中文复读。
+    if plan is None or plan.kind == "typed":
+        pending_chinese.append(i)
     return plan.verify(text, crop) if plan else None
 
 
@@ -290,6 +295,7 @@ def refine_texts(items: Sequence, read: Reader, gray=None) -> list[str]:
     """仅改有多次像素识别支持的目标，分歧、超时或失败时保留原文。"""
     texts = [str(item[1]).strip() for item in items]
     hints = PageHints(texts)
+    pending_chinese: list[int] = []
     deadline = time.monotonic() + _BUDGET_SECONDS
     attempts = 0
     try:
@@ -304,7 +310,7 @@ def refine_texts(items: Sequence, read: Reader, gray=None) -> list[str]:
         if attempts >= _MAX_ROWS or time.monotonic() >= deadline:
             break
         try:
-            value = _read_line(items, i, texts, hints, gray, read, deadline)
+            value = _read_line(items, i, texts, hints, gray, read, deadline, pending_chinese)
             if value is None:
                 continue
             texts[i] = value
@@ -312,4 +318,5 @@ def refine_texts(items: Sequence, read: Reader, gray=None) -> list[str]:
             # 不记录题干、图片或识别引擎的原始错误详情。
             logger.warning("OCR 局部复读失败，保留已确认内容 type=%s", type(exc).__name__)
         attempts += 1
+    review_terms(items, texts, pending_chinese, read, _MAX_ROWS - attempts, deadline)
     return texts

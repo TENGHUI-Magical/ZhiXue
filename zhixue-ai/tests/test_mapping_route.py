@@ -17,7 +17,7 @@ from app.services import mapping_service
 
 def setup_function():
     mapping_service._PROFILE_CACHE_KEY = None
-    mapping_service._PROFILE_CACHE_VECTORS = []
+    mapping_service._PROFILE_CACHE_VECTORS = ()
     mapping_service._PROFILE_CACHE_MODE = "unavailable"
 
 
@@ -155,6 +155,35 @@ def test_mapping_rank_caches_profiles_and_returns_bge_cosines(monkeypatch):
         {"kpId": "KP0202", "score": 1.0},
     ]
     assert calls.count(expected_docs) == 1
+
+
+def test_warm_rank_checks_only_query_and_final_scores(monkeypatch):
+    """画像验证应只发生在缓存写入时，每道新题仍校验自身向量。"""
+    profiles = [RagMapProfile(kpId=f"K{i}", name=f"知识点{i}") for i in range(8)]
+    vector = [0.125] * 64
+    calls = []
+
+    def encode(texts):
+        rows = list(texts)
+        calls.append(len(rows))
+        return [vector.copy() for _ in rows], "bge"
+
+    monkeypatch.setattr(mapping_service.vector_index, "embed_texts", encode)
+    expected = mapping_service.rank("第一次", profiles)
+    checked = []
+    import math
+    monkeypatch.setattr(mapping_service, "math", SimpleNamespace(
+        fsum=math.fsum, isfinite=lambda x: checked.append(x) is None and math.isfinite(x)))
+    assert mapping_service.rank("另一题", profiles) == expected
+    assert calls == [8, 1, 1]
+    assert len(checked) == len(vector) + len(profiles)
+    for attr in ("name", "conceptText", "misconception"):
+        setattr(profiles[0], attr, "变化")
+        mapping_service.rank("另一题", profiles)
+        assert calls[-2:] == [8, 1]
+    reversed_scores = mapping_service.rank("另一题", profiles[::-1])["scores"]
+    assert [r["kpId"] for r in reversed_scores] == [p.kpId for p in profiles[::-1]]
+    assert calls.count(8) == 5
 
 
 def test_mapping_rank_marks_mixed_embedding_modes_unavailable(monkeypatch):

@@ -37,6 +37,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PracticeRecordMapperSqlTest {
 
     @Test
+    void explanationCountsUseOneStudentAndOneQuestionInOneStatement() {
+        var config = new MybatisConfiguration();
+        config.addMapper(PracticeRecordMapper.class);
+        var sql = config.getMappedStatement(PracticeRecordMapper.class.getName() + ".questionCounts")
+                .getBoundSql(params("userId", 91L, "qId", "Q_1"));
+        var text = sql.getSql().replaceAll("\\s+", " ");
+        assertTrue(text.contains("COUNT(*) AS attempts"), text);
+        assertTrue(text.contains("COUNT(CASE WHEN is_correct = 0 THEN 1 END) AS wrong"), text);
+        assertTrue(text.contains("WHERE user_id = ? AND q_id = ?"), text);
+        assertTrue(sql.getParameterMappings().stream().map(p -> p.getProperty()).toList()
+                .equals(List.of("userId", "qId")));
+    }
+
+    @Test
     void propertyNonScriptQueriesBindBothOwnersAndKeepValidComparisonOperators() {
         var config = new MybatisConfiguration();
         config.addMapper(PracticeRecordMapper.class);

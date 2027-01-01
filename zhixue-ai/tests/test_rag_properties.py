@@ -206,7 +206,9 @@ def test_local_template_does_not_build_a_remote_prompt(monkeypatch):
 
 
 def test_guard_reuses_page_range_across_sentence_limit_and_tail(monkeypatch):
-    parse = rag._pages
+    from app.services import rag_guard
+
+    parse = rag_guard._pages
     calls = []
 
     def counted(value):
@@ -221,6 +223,6 @@ def test_guard_reuses_page_range_across_sentence_limit_and_tail(monkeypatch):
     async def collect():
         return [part async for part in rag._guard_pages(source(), "P20-22", "A")]
 
-    monkeypatch.setattr(rag, "_pages", counted)
+    monkeypatch.setattr(rag_guard, "_pages", counted)
     assert asyncio.run(collect()) == ["教材P20。", "段" * (rag.MAX_GUARD_BUFFER + 1), "教材相关章节"]
     assert calls == ["P20-22"]

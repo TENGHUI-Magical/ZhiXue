@@ -47,6 +47,25 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
     })
     check('班级画像接口返回可用的班级指标', classes.every(row => row.studentCount === 2 && row.weakestKpTop.length > 0))
 
+    // 扣住画像，确认图谱不必等画像返回。超时也释放，避免阻塞后续检查。
+    const graphPage = await student.newPage()
+    let releasePortrait
+    const portraitGate = new Promise(resolve => { releasePortrait = resolve })
+    await graphPage.route('**/api/portraits/me', async route => {
+      await portraitGate
+      await json(route, portrait)
+    })
+    const graphStarted = graphPage.waitForRequest('**/api/courses/1/knowledge-graph', { timeout: 12000 })
+      .then(() => true, () => false).finally(releasePortrait)
+    try {
+      await open(graphPage, '/knowledge-graph')
+      check('图谱：画像返回前就启动图谱请求', await graphStarted)
+    } finally {
+      releasePortrait()
+    }
+    await graphPage.locator('.graph-node').first().waitFor()
+    await graphPage.close()
+
     // 改变主键顺序与教材章号，仍须按章号显示。
     let chapters = []
     await page.route('**/api/courses/1/chapters', route => json(route, chapters))
@@ -93,6 +112,32 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
       check('未关联题目按修订原文进入诊断 ' + stem.length,
         await page.locator('#question-stem').inputValue() === stem.slice(0, 3000)
         && new URL(page.url()).searchParams.get('kpId') === 'KP0006' && !page.url().includes(encodeURIComponent(stem)))
+    }
+
+    // 计划和复习故意等待推荐请求，确保推荐只依赖最近错题和画像。
+    const overlap = await student.newPage()
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const requests = []
+    let timedOut = false
+    await overlap.route('**/api/plans?*', async route => { await gate; await json(route, plans) })
+    await overlap.route('**/api/plans/due-reviews*', async route => { await gate; await json(route, []) })
+    await overlap.route('**/api/recommendations*', async route => {
+      requests.push(new URL(route.request().url()).searchParams)
+      release()
+      await json(route, [])
+    })
+    const deadline = setTimeout(() => { timedOut = true; release() }, 8000)
+    try {
+      await open(overlap, '/today')
+      await overlap.locator('.hero-title').first().waitFor()
+      check('今日推荐不等待计划或复习，错题与薄弱点不一致时只请求薄弱点',
+        !timedOut && requests.length === 1 && requests[0].get('kpId') === portrait.weakestKps[0].kpId
+          && !requests[0].has('logId'))
+    } finally {
+      clearTimeout(deadline)
+      release()
+      await overlap.close()
     }
 
     const statuses = await student.newPage()

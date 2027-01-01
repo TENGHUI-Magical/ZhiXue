@@ -11,8 +11,9 @@
     python tools/ocr_batch.py --pdf 教材.pdf --pages 1,3,5-8 --out <输出目录> --dpi 220
 
 断点续跑：
-    每页结果单独落盘在 <out>/pages/page_0001.json；再次执行会跳过已成功的页，
-    失败页会重试。需要全部重跑时加 --force。
+    校验原文、DPI、模型、图片和单页结果，全部命中时无需启动推理引擎。
+    重算用同一份输入快照。旧页和有变化的汇总备份到 <out>/.previous。
+    失败页不参与汇总，下次重试。需要全部重跑时加 --force。
 
 产出：
     <out>/images/page_0001.png   渲染图（便于人工对照）
@@ -26,6 +27,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import shutil
@@ -33,7 +35,10 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from importlib import metadata
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 PAGE_PATTERN = re.compile(r"^\d+$")
 
@@ -84,11 +89,20 @@ def read_json(path: Path) -> dict | None:
         return None
 
 
-def write_json(path: Path, payload: object) -> None:
-    """先写临时文件再替换，避免中断留下半截 JSON 破坏断点续跑。"""
+def _write_text(path: Path, text: str, previous: Path | None = None) -> None:
+    """先保留可能经过人工校对的汇总，再用完整文件替换。"""
+    if previous is not None and path.is_file():
+        if path.read_bytes() == text.encode("utf-8"):
+            return
+        previous.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, previous / path.name)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8", newline="\n")
     tmp.replace(path)
+
+
+def write_json(path: Path, payload: object, previous: Path | None = None) -> None:
+    _write_text(path, json.dumps(payload, ensure_ascii=False, indent=2), previous)
 
 
 def render_page(pdf: Path, page: int, png_path: Path, dpi: int, pdftoppm: str) -> None:
@@ -132,18 +146,52 @@ def recognize_page(engine, png_path: Path) -> dict:
     }
 
 
-def write_aggregates(out_dir: Path, pages: list[int]) -> tuple[Path, Path]:
-    records = []
-    for page in pages:
-        _, json_path = page_paths(out_dir, page)
-        payload = read_json(json_path)
-        if payload:
-            records.append(payload)
-    write_json(out_dir / "ocr.json", {"pages": records})
+def _digest(path: Path) -> str:
+    with path.open("rb") as file:
+        return hashlib.file_digest(file, "sha256").hexdigest()
+
+
+def _engine_signature() -> dict:
+    """读取实际安装包的默认配置和权重，不导入推理运行时。"""
+    dist = metadata.distribution("rapidocr-onnxruntime")
+    root = Path(str(dist.locate_file("rapidocr_onnxruntime")))
+    models = sorted((root / "models").glob("*.onnx"))
+    if not models:
+        raise RuntimeError("没有找到 RapidOCR 默认权重，无法判断旧识别结果是否有效")
+    return {"version": dist.version, "config": _digest(root / "config.yaml"),
+            "models": {model.name: _digest(model) for model in models}}
+
+
+def _reuse(stamp: Path, source: dict, image: Path, result: Path) -> dict | None:
+    record = read_json(stamp)
+    if not isinstance(record, dict) or record.get("input") != source:
+        return None
+    if not image.is_file() or not result.is_file():
+        return None
+    if record.get("json") != _digest(result) or record.get("png") != _digest(image):
+        return None
+    payload = read_json(result)
+    if (not isinstance(payload, dict) or payload.get("page") != source["page"]
+            or not isinstance(payload.get("text"), str) or not isinstance(payload.get("lines"), list)):
+        return None
+    return payload
+
+
+def _start_engine():
+    try:
+        from rapidocr_onnxruntime import RapidOCR
+    except ImportError as exc:
+        raise SystemExit("未安装 RapidOCR：pip install -r requirements-ocr.txt") from exc
+    return RapidOCR()
+
+
+def write_aggregates(out_dir: Path, records: list[dict], previous: Path) -> tuple[Path, Path]:
+    # 只汇总本轮校验过的页。重跑失败时，旧 JSON 即使还在磁盘上也不能混入。
+    write_json(out_dir / "ocr.json", {"pages": records}, previous)
     sections = []
     for record in records:
         sections.append(f"## 第 {record['page']} 页\n\n{record['text']}\n")
-    (out_dir / "ocr.md").write_text("\n".join(sections), encoding="utf-8")
+    _write_text(out_dir / "ocr.md", "\n".join(sections), previous)
     return out_dir / "ocr.json", out_dir / "ocr.md"
 
 
@@ -188,37 +236,68 @@ def _run(args: argparse.Namespace, pdf: Path, out_dir: Path) -> int:
     (out_dir / "images").mkdir(exist_ok=True)
     (out_dir / "pages").mkdir(exist_ok=True)
 
-    pdftoppm = find_pdftoppm()
     try:
-        from rapidocr_onnxruntime import RapidOCR
-    except ImportError as exc:
+        engine_id = _engine_signature()
+    except metadata.PackageNotFoundError as exc:
         raise SystemExit("未安装 RapidOCR：pip install -r requirements-ocr.txt") from exc
-    engine = RapidOCR()
+    # 改动渲染或评分语义时递增 format，旧单页文件保持原格式。
+    source = {"pdf": pdf.name, "content": _digest(pdf), "dpi": args.dpi,
+              "format": 1, "engine": engine_id}
+    with TemporaryDirectory(dir=out_dir) as tmp:
+        return _process_pages(args, pdf, out_dir, source, Path(tmp))
 
+
+def _process_pages(args: argparse.Namespace, pdf: Path, out_dir: Path, source: dict, tmp: Path) -> int:
+    snapshot = tmp / "input.pdf"
+    cache = out_dir / ".ocr-cache"
+    cache.mkdir(exist_ok=True)
+    previous = out_dir / ".previous" / uuid4().hex
+    engine = None
+    pdftoppm = ""
+    records = []
     failures = []
     started = time.time()
     for page in args.pages:
         png_path, json_path = page_paths(out_dir, page)
-        if not args.force:
-            cached = read_json(json_path)
-            if cached and cached.get("page") == page:
+        stamp = cache / json_path.name
+        identity = dict(source, page=page)
+        try:
+            cached = None if args.force else _reuse(stamp, identity, png_path, json_path)
+            if cached is not None:
+                records.append(cached)
                 print(f"[skip] 第 {page} 页已有结果（断点续跑）")
                 continue
-        try:
+            # 先失效再尝试，强制刷新失败后下次不能直接跳过。
+            write_json(stamp, {})
+            if engine is None:
+                # 只在确实有缺页时复制。后续页不能因用户替换同名文件而读到另一份内容。
+                shutil.copyfile(pdf, snapshot)
+                if _digest(snapshot) != source["content"]:
+                    raise SystemExit("生成快照时原始 PDF 发生变化，请使用稳定的输入重新运行")
+                pdftoppm = find_pdftoppm()
+                engine = _start_engine()
             print(f"[ocr ] 第 {page} 页渲染与识别...")
-            render_page(pdf, page, png_path, args.dpi, pdftoppm)
-            payload = recognize_page(engine, png_path)
+            fresh = tmp / png_path.name
+            render_page(snapshot, page, fresh, args.dpi, pdftoppm)
+            payload = recognize_page(engine, fresh)
+            for path in (png_path, json_path):
+                if path.is_file():
+                    previous.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(path, previous / path.name)
+            fresh.replace(png_path)
             payload.update({"page": page, "image": str(png_path.relative_to(out_dir)),
                             "pdf": pdf.name, "dpi": args.dpi})
             write_json(json_path, payload)
+            write_json(stamp, {"input": identity, "png": _digest(png_path), "json": _digest(json_path)})
+            records.append(payload)
             print(f"[ok  ] 第 {page} 页 conf={payload['confidence']} chars={len(payload['text'])}")
         except Exception as exc:
             reason = f"{type(exc).__name__}: {exc}"
             failures.append({"page": page, "reason": reason[:300]})
             print(f"[fail] 第 {page} 页 {reason}")
 
-    write_json(out_dir / "failures.json", failures)
-    json_path, md_path = write_aggregates(out_dir, args.pages)
+    write_json(out_dir / "failures.json", failures, previous)
+    json_path, md_path = write_aggregates(out_dir, records, previous)
     elapsed = round(time.time() - started, 1)
     print(f"完成：成功 {len(args.pages) - len(failures)}/{len(args.pages)} 页，用时 {elapsed}s")
     print(f"汇总 JSON: {json_path}")
@@ -230,4 +309,5 @@ def _run(args: argparse.Namespace, pdf: Path, out_dir: Path) -> int:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     sys.exit(main())

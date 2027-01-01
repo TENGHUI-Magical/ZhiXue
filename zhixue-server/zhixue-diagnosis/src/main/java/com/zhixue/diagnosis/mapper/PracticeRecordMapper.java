@@ -73,6 +73,16 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
             """)
     int countByUserAndQid(@Param("userId") long userId, @Param("qId") String qId);
 
+    record QuestionCounts(int attempts, int wrong) {}
+
+    /** 同一份数据同时计算两项讲解依据。未判分的作答只计入总次数。 */
+    @Select("""
+            SELECT COUNT(*) AS attempts, COUNT(CASE WHEN is_correct = 0 THEN 1 END) AS wrong
+            FROM practice_record
+            WHERE user_id = #{userId} AND q_id = #{qId}
+            """)
+    QuestionCounts questionCounts(@Param("userId") long userId, @Param("qId") String qId);
+
     /** 该生该知识点最近一次练习时间（错因推断的“距上次练习天数”）。 */
     @Select("""
             SELECT MAX(created_at) FROM practice_record

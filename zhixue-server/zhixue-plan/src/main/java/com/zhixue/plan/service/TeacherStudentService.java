@@ -97,13 +97,7 @@ public class TeacherStudentService {
         StpUtil.checkRole("TEACHER");
         validatePage(page, size);
         String sortKey = normalizeSort(sort);
-        List<TeacherStudentViews.StudentItem> items = aggregateAll(courseId, sortKey);
-        long total = items.size();
-        long offset = (long) (page - 1) * size;
-        int fromIndex = (int) Math.min(items.size(), offset);
-        int toIndex = (int) Math.min(items.size(), offset + size);
-        return new TeacherStudentViews.Page(page, size, total,
-                new ArrayList<>(items.subList(fromIndex, toIndex)));
+        return rankedPage(courseId, sortKey, page, size);
     }
 
     /**
@@ -113,7 +107,7 @@ public class TeacherStudentService {
     public byte[] exportCsv(long courseId, String sort) {
         StpUtil.checkRole("TEACHER");
         String sortKey = normalizeSort(sort);
-        List<TeacherStudentViews.StudentItem> items = aggregateAll(courseId, sortKey);
+        var items = rankedPage(courseId, sortKey, 1, Integer.MAX_VALUE).records();
         List<List<String>> rows = new ArrayList<>(items.size());
         for (TeacherStudentViews.StudentItem item : items) {
             rows.add(List.of(
@@ -144,40 +138,66 @@ public class TeacherStudentService {
         return sortKey;
     }
 
-    /** 全量聚合（列表分页与 CSV 导出共用，保证两边口径一致）。 */
-    private List<TeacherStudentViews.StudentItem> aggregateAll(long courseId, String sortKey) {
+    /** 全班排名后分页。仅按掌握度排序时，排名本身才需要全班的知识点明细。 */
+    private TeacherStudentViews.Page rankedPage(long courseId, String sortKey, int page, int size) {
         ensureOwnership(courseId);
         List<String> qIds = questionBankService.listQidsByCourse(courseId);
         if (qIds.isEmpty()) {
-            return List.of();
+            return new TeacherStudentViews.Page(page, size, 0, List.of());
         }
         LocalDateTime now = LocalDateTime.now(ZONE);
-        List<UserPracticeAgg> aggregates = learningRecords.aggregateByUser(qIds, null,
-                aggregateSince(now));
-        if (aggregates.isEmpty()) {
+        var aggregates = learningRecords.aggregateByUser(qIds, null, aggregateSince(now)).stream()
+                .filter(row -> row.getUserId() != null).collect(Collectors.toCollection(ArrayList::new));
+        int total = aggregates.size();
+        long offset = (long) (page - 1) * size;
+        if (offset >= total) {
+            return new TeacherStudentViews.Page(page, size, total, List.of());
+        }
+        int from = (int) offset;
+        int to = (int) Math.min(total, offset + size);
+        boolean sortByMastery = "masteryAsc".equals(sortKey);
+        if (!sortByMastery) {
+            // 与返回值一致，时间按秒比较，次数缺失按零处理，并列时按学号排序。
+            Comparator<UserPracticeAgg> order = "practiceDesc".equals(sortKey)
+                    ? Comparator.comparingInt((UserPracticeAgg row) ->
+                            Objects.requireNonNullElse(row.getPracticeCount(), 0)).reversed()
+                    : Comparator.comparing(row -> row.getLastActiveAt() == null ? null
+                            : row.getLastActiveAt().withNano(0), Comparator.nullsLast(Comparator.reverseOrder()));
+            aggregates.sort(order.thenComparing(UserPracticeAgg::getUserId));
+        }
+        var scope = sortByMastery ? aggregates : aggregates.subList(from, to);
+        Set<Long> userIds = scope.stream().map(UserPracticeAgg::getUserId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        var kpByUser = masteryAggregationService
+                .courseMastery(qIds, courseKpIds(courseId), userIds, now, aggregateSince(now)).byUser();
+        var rows = new ArrayList<TeacherStudentViews.StudentItem>(scope.size());
+        for (var row : scope) {
+            rows.add(buildItem(row.getUserId(), row, kpByUser.getOrDefault(row.getUserId(), List.of()),
+                    null, new int[2]));
+        }
+        if (sortByMastery) {
+            rows.sort(Comparator.comparing(TeacherStudentViews.StudentItem::avgMastery,
+                    Comparator.nullsLast(Double::compareTo)).thenComparing(TeacherStudentViews.StudentItem::userId));
+        }
+        return new TeacherStudentViews.Page(page, size, total,
+                withDisplayDetails(sortByMastery ? rows.subList(from, to) : rows));
+    }
+
+    /** 姓名和周计划不参与排名。列表只补齐本页，导出补齐所有已授权的学生。 */
+    private List<TeacherStudentViews.StudentItem> withDisplayDetails(List<TeacherStudentViews.StudentItem> items) {
+        if (items.isEmpty()) {
             return List.of();
         }
-        Set<Long> userIds = aggregates.stream().map(UserPracticeAgg::getUserId)
-                .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
-        // 与学生端画像/班级画像同一聚合入口：practice_record + CONFIRMED 上传错题、同日同题去重
-        Map<Long, List<MasteryAggregationService.KpMastery>> kpByUser = masteryAggregationService
-                .courseMastery(qIds, courseKpIds(courseId), userIds, now, aggregateSince(now))
-                .byUser();
-        Map<Long, int[]> planProgress = loadPlanProgress(userIds);
-        Map<Long, String> names = userQueryService.findDisplayNames(userIds);
-
-        List<TeacherStudentViews.StudentItem> items = new ArrayList<>(aggregates.size());
-        for (UserPracticeAgg aggregate : aggregates) {
-            Long userId = aggregate.getUserId();
-            if (userId == null) {
-                continue;
-            }
-            items.add(buildItem(userId, aggregate, kpByUser.getOrDefault(userId, List.of()),
-                    NameMasker.mask(names.get(userId)), planProgress.getOrDefault(userId, new int[2])));
-        }
-        // SQL 分组没有并列顺序。分页与导出统一用唯一编号收尾，避免同分学生重复跨页。
-        items.sort(comparator(sortKey).thenComparing(TeacherStudentViews.StudentItem::userId));
-        return items;
+        Set<Long> ids = items.stream().map(TeacherStudentViews.StudentItem::userId)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        Map<Long, int[]> plans = loadPlanProgress(ids);
+        Map<Long, String> names = userQueryService.findDisplayNames(ids);
+        return items.stream().map(item -> {
+            int[] plan = plans.get(item.userId());
+            return new TeacherStudentViews.StudentItem(item.userId(), NameMasker.mask(names.get(item.userId())),
+                    item.practiceCount(), item.correctRate(), item.avgCostSeconds(), item.avgMastery(),
+                    item.errorCount(), plan == null ? 0 : plan[1], plan == null ? 0 : plan[0], item.lastActiveAt());
+        }).toList();
     }
 
     private static String str(int value) {
@@ -366,19 +386,6 @@ public class TeacherStudentService {
         result.sort(Comparator.comparingDouble(TeacherStudentViews.KpMastery::mastery)
                 .thenComparing(TeacherStudentViews.KpMastery::kpId));
         return result;
-    }
-
-    private Comparator<TeacherStudentViews.StudentItem> comparator(String sort) {
-        return switch (sort) {
-            case "masteryAsc" -> Comparator.comparing(
-                    TeacherStudentViews.StudentItem::avgMastery,
-                    Comparator.nullsLast(Double::compareTo));
-            case "practiceDesc" -> Comparator.comparingInt(
-                    TeacherStudentViews.StudentItem::practiceCount).reversed();
-            default -> Comparator.comparing(
-                    TeacherStudentViews.StudentItem::lastActiveAt,
-                    Comparator.nullsLast(Comparator.reverseOrder()));
-        };
     }
 
     /** 姓名脱敏：单一事实源在 {@link NameMasker}（教师端列表与导出共用），此处保留委托供既有调用。 */

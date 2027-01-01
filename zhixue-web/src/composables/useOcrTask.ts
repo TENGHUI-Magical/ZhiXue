@@ -1,3 +1,4 @@
+import { startOcrPolling } from "../utils/ocrPolling.ts";
 import { ref } from "vue";
 import type { OcrTask } from "../api/diagnosis";
 
@@ -13,12 +14,11 @@ export function useOcrTask(
   const parsing = ref(false);
   const ocrError = ref("");
   const originalPhoto = ref("");
-  let timer: number | null = null;
+  let stopPolling = () => {};
   let generation = 0;
 
   function finish(error = "") {
-    if (timer !== null) window.clearInterval(timer);
-    timer = null;
+    stopPolling();
     parsing.value = false;
     ocrError.value = error;
   }
@@ -36,12 +36,8 @@ export function useOcrTask(
   }
 
   function poll(taskId: string, seq: number, replacement?: File) {
-    let attempts = 0;
-    let busy = false;
-    timer = window.setInterval(async () => {
-      if (seq !== generation || busy) return;
-      if (++attempts > 30) return finish("识别超时，请手动录入题干");
-      busy = true;
+    stopPolling = startOcrPolling(async () => {
+      if (seq !== generation) return;
       try {
         const task = await query(taskId);
         if (seq !== generation) return;
@@ -58,10 +54,8 @@ export function useOcrTask(
         }
       } catch {
         if (seq === generation) finish("识别状态查询失败，请手动录入题干");
-      } finally {
-        busy = false;
       }
-    }, 2000);
+    }, () => finish("识别超时，请手动录入题干"));
   }
 
   async function upload(file: File) {

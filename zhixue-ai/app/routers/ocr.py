@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import threading
 import time
 from typing import Any
 
@@ -28,9 +29,10 @@ except ImportError:  # 纯 Python 环境（CI / 最小化部署）
 from app.config import settings
 from app.deps import require_internal
 from app.schemas import OcrLine, OcrRecognizeOut
+from app.services.ocr_chinese import CHINESE_CROPS
 from app.services.ocr_layout import reading_order, restore_blanks, restore_sql, visible_answers
 from app.services.ocr_models import model_options
-from app.services.ocr_photo import prepare_photo
+from app.services.ocr_photo import orient_lines, prepare_photo
 from app.services.ocr_quality import aggregate_confidence
 from app.services.ocr_reread import recover_rows, refine_texts
 from app.services.ocr_stems import review_identifiers
@@ -39,6 +41,7 @@ router = APIRouter()
 logger = logging.getLogger(__name__)
 
 _engine: Any = None
+_engine_lock = threading.Lock()
 
 # ---- P1-1：上传类型白名单 / magic bytes / 像素上限 / 并发上限 ----
 _ALLOWED_CONTENT_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -76,27 +79,35 @@ def _valid_magic(data: bytes) -> bool:
 
 def _get_engine() -> Any:
     global _engine
-    if _engine is None:
-        from rapidocr_onnxruntime import RapidOCR
-
-        threads = settings.ocr_intra_op_threads
-        options = model_options(settings.ocr_model_dir)
-        if options:
-            try:
-                _engine = RapidOCR(
-                    **options, intra_op_num_threads=threads, inter_op_num_threads=1,
-                    # 暂存弱行供方向复读，recover_rows 执行原有的 0.5 输出过滤。
-                    text_score=0.0, det_limit_type="max",
-                    det_limit_side_len=settings.ocr_det_max_side,
-                    det_box_thresh=settings.ocr_det_box_thresh,
-                    det_unclip_ratio=settings.ocr_det_unclip_ratio,
-                )
-                logger.info("OCR 已加载本地 PP-OCRv6 检测及识别模型")
-            except Exception as exc:
-                logger.warning("OCR L2 初始化失败 type=%s，使用内置模型", type(exc).__name__)
+    if _engine is not None:
+        return _engine
+    # 只串行化首次加载，失败后可重试。推理本身沿用请求并发上限。
+    with _engine_lock:
         if _engine is None:
-            _engine = RapidOCR(intra_op_num_threads=threads, inter_op_num_threads=1)
-    return _engine
+            _engine = _load_engine()
+        return _engine
+
+
+def _load_engine() -> Any:
+    from rapidocr_onnxruntime import RapidOCR
+
+    threads = settings.ocr_intra_op_threads
+    options = model_options(settings.ocr_model_dir)
+    if options:
+        try:
+            engine = RapidOCR(
+                **options, intra_op_num_threads=threads, inter_op_num_threads=1,
+                # 暂存弱行供方向复读，recover_rows 执行原有的 0.5 输出过滤。
+                text_score=0.0, det_limit_type="max",
+                det_limit_side_len=settings.ocr_det_max_side,
+                det_box_thresh=settings.ocr_det_box_thresh,
+                det_unclip_ratio=settings.ocr_det_unclip_ratio,
+            )
+            logger.info("OCR 已加载本地 PP-OCRv6 检测及识别模型")
+            return engine
+        except Exception as exc:
+            logger.warning("OCR L2 初始化失败 type=%s，使用内置模型", type(exc).__name__)
+    return RapidOCR(intra_op_num_threads=threads, inter_op_num_threads=1)
 
 
 def _read_crop(image: Any, engine: Any, box: Any, variant: str) -> tuple[str, float]:
@@ -107,7 +118,14 @@ def _read_crop(image: Any, engine: Any, box: Any, variant: str) -> tuple[str, fl
         import cv2 as cv
 
         patch = engine.get_crop_img_list(_np.asarray(image), [_np.asarray(box, dtype=_np.float32)])[0]
-        if variant == "upright_contrast":
+        if variant in CHINESE_CROPS:
+            # 对贴着检测框的笔画补上下边，不取相邻行内容。
+            width, margin = CHINESE_CROPS[variant]
+            patch = cv.resize(patch, None, fx=width, fy=1)
+            if margin:
+                pad = max(1, round(patch.shape[0] * margin))
+                patch = cv.copyMakeBorder(patch, pad, pad, 0, 0, cv.BORDER_REPLICATE)
+        elif variant == "upright_contrast":
             patch = _np.array(_ImageOps.autocontrast(_Image.fromarray(patch).convert("L"), cutoff=1).convert("RGB"))
         elif variant != "upright":
             width = {"upright_wide": 1.5, "upright_wider": 1.8}.get(variant, 1.1)
@@ -166,6 +184,15 @@ def _recognize(data: bytes) -> OcrRecognizeOut:
     except Exception as exc:
         logger.warning("OCR 照片校正不可用，保留原图 type=%s", type(exc).__name__)
     result, _ = engine(pixels)
+    if result:
+        try:
+            oriented, ordered = orient_lines(pixels, result, engine)
+            if oriented is not pixels:
+                image = _Image.fromarray(oriented)
+                result = ordered
+        except Exception as exc:
+            logger.warning("OCR 行方向复核不可用，保留原图 type=%s", type(exc).__name__)
+
     def read(box, variant):
         return _read_crop(image, engine, box, variant)
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import re
 import threading
 import time
 import uuid
@@ -17,6 +16,9 @@ from app.config import settings
 from app.services import evidence_hint
 from app.schemas import RagExplainRequest
 from app.services.compliance import compliance_check, compliance_detail
+from app.services.rag_guard import (
+    MAX_GUARD_BUFFER, _guard_pages, _SENTENCE_END_RE, is_answer_leak, sanitize_page_citations,
+)
 from app.services.rag_prompt import (
     PROMPT_HARD_LIMIT_TOKENS as PROMPT_HARD_LIMIT_TOKENS,
     PROMPT_TARGET_TOKENS as PROMPT_TARGET_TOKENS,
@@ -159,135 +161,11 @@ async def _buffered(stream: AsyncIterator[str], size: int = 12) -> AsyncIterator
     buf = ""
     async for delta in stream:
         buf += delta
-        if len(buf) >= size or delta.endswith(("。", "！", "？", "\n")):
+        if len(buf) >= size or _SENTENCE_END_RE.search(delta):
             yield buf
             buf = ""
     if buf:
         yield buf
-
-
-_PAGE_RE = re.compile(
-    r"(?<![A-Za-z0-9_])P\s*(\d+)(?:\s*[—–至到~-]\s*P?\s*(\d+))?"
-    r"|第\s*(\d+)(?:\s*[—–至到~-]\s*(\d+))?\s*页",
-    re.IGNORECASE,
-)
-_SENTENCE_END_RE = re.compile(r"[。！？!?；;\n]")
-_OPTION_LEAK_RE = re.compile(
-    r"(?:正确答案|正确选项|答案|应选|选)\s*(?:是|为|选|：|:)?\s*"
-    r"([A-H](?:\s*[,，、和及与+]*\s*[A-H]){0,7})(?:\s*项)?(?![A-Za-z])",
-    re.IGNORECASE,
-)
-_OPTION_ANSWER_RE = re.compile(r"^\s*([A-H](?:[\s,，、]*[A-H]){0,7})(?:\s*项)?\s*$", re.IGNORECASE)
-_NEGATION_BEFORE_RE = re.compile(r"(?:不能|不应|不|别|排除)\s*$")
-
-
-def _page_bounds(match: re.Match) -> tuple[int, int]:
-    start = int((match.group(1) or match.group(3))[:6])
-    end = int((match.group(2) or match.group(4) or str(start))[:6])
-    return min(start, end), max(start, end)
-
-
-def _pages(text: str) -> set[int]:
-    allowed: set[int] = set()
-    for match in _PAGE_RE.finditer(text or ""):
-        start, end = _page_bounds(match)
-        if 0 < start <= end <= 9999:
-            allowed.update(range(start, end + 1))
-    return allowed
-
-
-def sanitize_page_citations(text: str, textbook_page: str | None) -> str:
-    """只保留知识点白名单内的页码；越界引用替换为不带页码的章节提示。"""
-    return _sanitize(text, _pages(textbook_page or ""))
-
-
-def _sanitize(text: str, allowed: set[int]) -> str:
-    def replace(match: re.Match) -> str:
-        prefix = match.string[:match.start()]
-        if (match.group(1) and not match.group(2) and
-                re.search(r"(?:表|零件|工程|项目|供应商|编号|代码|进程|事务|属性|关系|字段|FROM|JOIN)\s*$", prefix, re.I)):
-            return match.group(0)
-        start, end = _page_bounds(match)
-        if end - start < len(allowed) and all(p in allowed for p in range(start, end + 1)):
-            return match.group(0)
-        return "相关章节" if prefix.endswith(("教材", "》")) else "教材相关章节"
-
-    return _PAGE_RE.sub(replace, text or "")
-
-
-def _normalized_answer(text: str) -> str:
-    return "".join(ch.lower() for ch in (text or "") if ch.isalnum())
-
-
-def is_answer_leak(sentence: str, answer_text: str | None) -> bool:
-    """识别答案原文、归一化原文及选项泄露句式；解释性/否定引用不误判。
-
-    短答案（归一化后不足 4 字，如填空/判断题的「语义」「正确」）只认显式泄露句式，
-    不做子串匹配：否则正常讲解里出现该词就会被整句删除，甚至把 L1 正文全部过滤掉。
-    """
-    answer = (answer_text or "").strip()
-    if not answer or not sentence:
-        return False
-    option = _OPTION_ANSWER_RE.match(answer)
-    if option:
-        expected = set(re.findall("[A-H]", option.group(1).upper()))
-        plain = sentence.replace("**", "").replace("__", "").replace(chr(96), "")
-        for match in _OPTION_LEAK_RE.finditer(plain):
-            if set(re.findall("[A-H]", match.group(1).upper())) != expected:
-                continue
-            if _NEGATION_BEFORE_RE.search(plain[:match.start()]):
-                continue
-            return True
-        return False
-    normalized = _normalized_answer(answer)
-    if len(normalized) >= 4:
-        if answer.lower() in sentence.lower():
-            return True
-        return normalized in _normalized_answer(sentence)
-    # 短答案：仅「答案是/正确答案是/应填/应为 + 答案原文」才算泄露
-    short_leak = re.compile(
-        r"(?:正确答案|正确选项|答案|应填|应写|应为|应选)\s*(?:是|为|：|:)?\s*" + re.escape(answer),
-        re.IGNORECASE,
-    )
-    return bool(short_leak.search(sentence))
-
-
-# P1-4：_guard_pages 只在句末标点切句，无标点长流会让 buf 无界增长；
-# 超此上限时强制 flush 当前 buf（内容不丢，只是提前切块），把内存钉在上界内。
-MAX_GUARD_BUFFER = 4096
-
-
-async def _guard_pages(stream: AsyncIterator[str], textbook_page: str | None,
-                       answer_text: str | None = None, trace_id: str | None = None
-                       ) -> AsyncIterator[str]:
-    """一条流只解析一次页码范围，句子、超长残段和结尾共用同一校验。"""
-    allowed = _pages(textbook_page or "")
-
-    def checked(sentence: str, *, overflow=False) -> str | None:
-        clean = _sanitize(sentence, allowed)
-        if not is_answer_leak(clean, answer_text):
-            return clean
-        if overflow:
-            logger.warning("检测到答案泄露句(缓冲超限强制切) traceId=%s，已删除该块", trace_id or "-")
-        else:
-            logger.warning("检测到答案泄露句 traceId=%s，已删除该句", trace_id or "-")
-        return None
-
-    buf = ""
-    async for delta in stream:
-        buf += delta
-        start = 0
-        for boundary in _SENTENCE_END_RE.finditer(buf):
-            if (clean := checked(buf[start:boundary.end()])) is not None:
-                yield clean
-            start = boundary.end()
-        buf = buf[start:]
-        if len(buf) > MAX_GUARD_BUFFER:
-            if (clean := checked(buf, overflow=True)) is not None:
-                yield clean
-            buf = ""
-    if buf and (clean := checked(buf)) is not None:
-        yield clean
 
 
 async def _explanation(stream: AsyncIterator[str], req: RagExplainRequest, trace_id: str) -> AsyncIterator[str]:
@@ -417,7 +295,6 @@ async def stream_explain(req: RagExplainRequest) -> AsyncIterator[str]:
     yield _sse("degraded", {"level": LEVEL_L3, "reason": "L1/L2 均不可用，使用本地模板"})
     for chunk in _template_chunks(req):
         yield _sse("chunk", {"content": sanitize_page_citations(chunk, req.textbookPage)})
-        await asyncio.sleep(0.02)
     yield _sse("done", {"degraded": True, "blocked": False, "modelUsed": MODEL_LOCAL_TEMPLATE,
                         "promptVersion": PROMPT_VERSION,
                         "elapsedMs": int((time.time() - start) * 1000)})
