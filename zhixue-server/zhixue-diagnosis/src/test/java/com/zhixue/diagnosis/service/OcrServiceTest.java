@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.core.conditions.Wrapper;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.zhixue.common.exception.BizException;
 import com.zhixue.diagnosis.config.AiClientProperties;
+import com.zhixue.diagnosis.config.AiWebClientConfig;
 import com.zhixue.diagnosis.entity.OcrTask;
 import com.zhixue.diagnosis.mapper.OcrTaskMapper;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
@@ -59,8 +60,8 @@ class OcrServiceTest {
 
     @BeforeEach
     void setUp() {
-        service = new OcrService(ocrTaskMapper,
-                new AiClientProperties("http://127.0.0.1:1", 1, ""), new ObjectMapper());
+        var properties = new AiClientProperties("http://127.0.0.1:1", 1, "");
+        service = new OcrService(ocrTaskMapper, new AiWebClientConfig(properties).aiWebClient(), new ObjectMapper());
         // @Value 在纯单测下不注入，maxImageBytes 会保持 0；显式设为 5MB 才能测到后续校验分支
         org.springframework.test.util.ReflectionTestUtils.setField(service, "maxImageBytes", 5_242_880L);
     }

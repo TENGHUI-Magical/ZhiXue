@@ -3,11 +3,11 @@ package com.zhixue.diagnosis.service;
 import com.sun.net.httpserver.HttpServer;
 import com.zhixue.course.dto.KpMatchProfile;
 import com.zhixue.diagnosis.config.AiClientProperties;
+import com.zhixue.diagnosis.config.AiWebClientConfig;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
-import org.springframework.web.reactive.function.client.WebClient;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -136,12 +136,8 @@ class AiMappingRankClientTest {
 
     private AiMappingRankClient client() {
         String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
-        WebClient webClient = WebClient.builder()
-                .baseUrl(baseUrl)
-                .defaultHeader("X-Internal-Token", "test-internal-token")
-                .build();
-        return new AiMappingRankClient(webClient,
-                new AiClientProperties(baseUrl, 1, "test-internal-token"));
+        var properties = new AiClientProperties(baseUrl, 1, "test-internal-token");
+        return new AiMappingRankClient(new AiWebClientConfig(properties).aiWebClient(), properties);
     }
 
     private List<KpMatchProfile> profiles() {

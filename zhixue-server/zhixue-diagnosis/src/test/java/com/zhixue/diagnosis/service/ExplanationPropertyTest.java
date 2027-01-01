@@ -2,6 +2,7 @@ package com.zhixue.diagnosis.service;
 
 import com.zhixue.course.entity.KnowledgePoint;
 import com.zhixue.diagnosis.config.AiClientProperties;
+import com.zhixue.diagnosis.config.AiWebClientConfig;
 import com.zhixue.diagnosis.dto.ExplainRequest;
 import com.zhixue.diagnosis.entity.StudentErrorRecord;
 import org.junit.jupiter.api.AfterEach;
@@ -19,8 +20,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class ExplanationPropertyTest {
     private final ObjectMapper json = new ObjectMapper();
     private final ExplainCacheService cache = new ExplainCacheService(null, json);
+    private final AiClientProperties ai = new AiClientProperties("http://127.0.0.1:1", 1, "");
     private final RagExplainService service = new RagExplainService(null, null, null,
-            new AiClientProperties("http://127.0.0.1:1", 1, ""), json, null, cache, null, null, 30);
+            ai, new AiWebClientConfig(ai).aiWebClient(), json, null, cache, null, null, 30);
 
     @AfterEach
     void close() {

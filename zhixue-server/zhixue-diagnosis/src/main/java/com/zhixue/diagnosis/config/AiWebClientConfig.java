@@ -10,12 +10,8 @@ import reactor.netty.http.client.HttpClient;
 import java.time.Duration;
 
 /**
- * AI 服务 WebClient 统一配置（P0 修复）。
- *
- * 解决三处裸建 WebClient 的问题：
- * 1. 连接超时 2s / 响应超时 10s / 连接池 64 / pendingAcquire 2s
- * 2. 统一携带 X-Internal-Token 请求头（内部服务鉴权）
- * 3. 可被 Spring 注入复用，避免每次 new
+ * OCR、语义映射、流式讲解和健康检查共用连接设置与内部鉴权头。
+ * 各自的任务截止时间、流中断处理和健康探测超时仍由调用方控制。
  */
 @Configuration
 public class AiWebClientConfig {

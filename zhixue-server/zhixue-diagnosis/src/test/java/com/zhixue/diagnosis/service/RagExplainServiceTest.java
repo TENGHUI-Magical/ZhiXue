@@ -6,6 +6,7 @@ import com.zhixue.course.entity.QuestionBank;
 import com.zhixue.course.service.KnowledgePointService;
 import com.zhixue.course.service.QuestionBankService;
 import com.zhixue.diagnosis.config.AiClientProperties;
+import com.zhixue.diagnosis.config.AiWebClientConfig;
 import com.zhixue.diagnosis.controller.DiagnosisController;
 import com.zhixue.diagnosis.dto.ExplainRequest;
 import com.zhixue.diagnosis.dto.UserKpAgg;
@@ -104,7 +105,8 @@ class RagExplainServiceTest {
     void setUp() {
         AiClientProperties properties = new AiClientProperties("http://127.0.0.1:1", 1, "");
         service = new RagExplainService(knowledgePointService, errorRecordService, questionBankService,
-                properties, new ObjectMapper(), aiGenerationLogMapper, explainCacheService,
+                properties, new AiWebClientConfig(properties).aiWebClient(), new ObjectMapper(),
+                aiGenerationLogMapper, explainCacheService,
                 practiceRecordMapper, portraitService, 30.0);
         DiagnosisController controller = new DiagnosisController(
                 mock(KpMappingService.class), service, mock(RecommendationService.class),
@@ -644,7 +646,8 @@ class RagExplainServiceTest {
     private MockMvc mvcFor(String baseUrl, int timeoutSeconds) {
         AiClientProperties properties = new AiClientProperties(baseUrl, timeoutSeconds, "");
         RagExplainService upstreamService = new RagExplainService(knowledgePointService, errorRecordService,
-                questionBankService, properties, new ObjectMapper(), aiGenerationLogMapper,
+                questionBankService, properties, new AiWebClientConfig(properties).aiWebClient(), new ObjectMapper(),
+                aiGenerationLogMapper,
                 explainCacheService, practiceRecordMapper, portraitService, 30.0);
         DiagnosisController controller = new DiagnosisController(
                 mock(KpMappingService.class), upstreamService, mock(RecommendationService.class),

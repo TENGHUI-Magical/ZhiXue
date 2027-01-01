@@ -4,7 +4,6 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.zhixue.common.api.ErrorCode;
 import com.zhixue.common.exception.BizException;
-import com.zhixue.diagnosis.config.AiClientProperties;
 import com.zhixue.diagnosis.dto.OcrRecognizeResponse;
 import com.zhixue.diagnosis.dto.OcrTaskView;
 import com.zhixue.diagnosis.entity.OcrTask;
@@ -81,7 +80,6 @@ public class OcrService {
     private long ocrTimeoutSeconds;
 
     private final OcrTaskMapper ocrTaskMapper;
-    private final AiClientProperties aiClientProperties;
     private final ObjectMapper objectMapper;
     private final WebClient webClient;
 
@@ -98,24 +96,11 @@ public class OcrService {
     @Value("${zhixue.ocr.image-retention-days:30}")
     private int imageRetentionDays;
 
-    public OcrService(OcrTaskMapper ocrTaskMapper, AiClientProperties aiClientProperties,
+    public OcrService(OcrTaskMapper ocrTaskMapper, WebClient aiWebClient,
                       ObjectMapper objectMapper) {
         this.ocrTaskMapper = ocrTaskMapper;
-        this.aiClientProperties = aiClientProperties;
         this.objectMapper = objectMapper;
-        this.webClient = buildAiWebClient(aiClientProperties);
-    }
-
-    /** 构建带超时与内部鉴权头的 WebClient（P0 修复：连接 2s / 响应 10s）。 */
-    private static WebClient buildAiWebClient(AiClientProperties props) {
-        var httpClient = reactor.netty.http.client.HttpClient.create()
-                .option(io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS, 2000)
-                .responseTimeout(java.time.Duration.ofSeconds(10));
-        return WebClient.builder()
-                .baseUrl(props.baseUrl())
-                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(httpClient))
-                .defaultHeader("X-Internal-Token", props.internalToken() == null ? "" : props.internalToken())
-                .build();
+        this.webClient = aiWebClient;
     }
 
     /**
