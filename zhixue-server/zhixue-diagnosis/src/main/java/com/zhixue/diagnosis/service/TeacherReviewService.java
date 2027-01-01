@@ -102,35 +102,37 @@ public class TeacherReviewService {
         if (size < 1 || size > 50) {
             throw new BizException(ErrorCode.PARAM_ERROR, "size 必须在 1—50 之间");
         }
-        String st = status == null || status.isBlank() ? "PENDING"
-                : status.trim().toUpperCase(Locale.ROOT);
-        if (!Set.of("PENDING", "REVIEWED", "ALL").contains(st)) {
-            throw new BizException(ErrorCode.PARAM_ERROR, "status 仅允许 PENDING/REVIEWED/ALL");
-        }
-        // null=全部；true=已评阅；false=待评阅
-        Boolean reviewed = switch (st) {
-            case "REVIEWED" -> Boolean.TRUE;
-            case "ALL" -> null;
-            default -> Boolean.FALSE;
-        };
-        LocalDateTime fromTime = from == null ? null : from.atStartOfDay();
-        LocalDateTime toTime = to == null ? null : to.atTime(23, 59, 59);
-        String kp = kpId == null || kpId.isBlank() ? null : kpId.trim();
+        ReviewFilter filter = ReviewFilter.parse(status, kpId, from, to);
         List<Long> courseIds = scopedCourseIds();
-        long total = logMapper.countForReview(reviewed, kp, fromTime, toTime, courseIds);
+        long total = logMapper.countForReview(filter.reviewed(), filter.kpId(), filter.from(), filter.to(), courseIds);
         // 页码从 1 起；page 由前端传入，超大页码时 (page - 1) * size 在 int 上会溢出成负数，
         // 直接拼进 SQL OFFSET 会报错/越界。用 long 计算并把越过总数的页直接返回空页。
         long offset = (long) (page - 1) * size;
         List<AiGenerationLog> rows = total == 0 || offset >= total || offset > Integer.MAX_VALUE
                 ? List.of()
-                : logMapper.selectForReview(reviewed, kp, fromTime, toTime, courseIds,
-                size, (int) offset);
+                : logMapper.selectForReview(filter.reviewed(), filter.kpId(), filter.from(), filter.to(),
+                        courseIds, size, (int) offset);
         // P1-1（Java_07）：教师端批量读操作访问审计，只记 teacherId / 条数 / traceId，
         // 不记姓名、讲解正文、参考答案、学生笔记（B8 元数据优先日志）。
         String traceId = MDC.get("traceId");
         log.info("evt=REVIEW_QUEUE_READ teacherId={} count={} traceId={}",
                 StpUtil.getLoginIdAsLong(), rows.size(), traceId == null ? "-" : traceId);
         return new ReviewPageView(page, size, total, toViews(rows));
+    }
+
+    /** 队列与导出的筛选口径相同。教师可见课程只从登录身份获取。 */
+    record ReviewFilter(Boolean reviewed, String kpId, LocalDateTime from, LocalDateTime to) {
+        static ReviewFilter parse(String status, String kpId, LocalDate from, LocalDate to) {
+            String value = status == null || status.isBlank() ? "PENDING" : status.trim().toUpperCase(Locale.ROOT);
+            Boolean reviewed = switch (value) {
+                case "PENDING" -> Boolean.FALSE;
+                case "REVIEWED" -> Boolean.TRUE;
+                case "ALL" -> null;
+                default -> throw new BizException(ErrorCode.PARAM_ERROR, "status 仅允许 PENDING/REVIEWED/ALL");
+            };
+            return new ReviewFilter(reviewed, kpId == null || kpId.isBlank() ? null : kpId.trim(),
+                    from == null ? null : from.atStartOfDay(), to == null ? null : to.atTime(23, 59, 59));
+        }
     }
 
     /** 兼容旧调用：默认待评阅、无筛选。 */
@@ -181,40 +183,21 @@ public class TeacherReviewService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public StreamingResponseBody exportCsv(String status, String kpId, LocalDate from, LocalDate to) {
         StpUtil.checkRole("TEACHER");
-        String st = status == null || status.isBlank() ? "PENDING"
-                : status.trim().toUpperCase(Locale.ROOT);
-        if (!Set.of("PENDING", "REVIEWED", "ALL").contains(st)) {
-            throw new BizException(ErrorCode.PARAM_ERROR, "status 仅允许 PENDING/REVIEWED/ALL");
-        }
-        Boolean reviewed = switch (st) {
-            case "REVIEWED" -> Boolean.TRUE;
-            case "ALL" -> null;
-            default -> Boolean.FALSE;
-        };
-        LocalDateTime fromTime = from == null ? null : from.atStartOfDay();
-        LocalDateTime toTime = to == null ? null : to.atTime(23, 59, 59);
-        String kp = kpId == null || kpId.isBlank() ? null : kpId.trim();
+        ReviewFilter filter = ReviewFilter.parse(status, kpId, from, to);
         List<Long> courseIds = scopedCourseIds();
         // 先 COUNT 再取数：超限直接拒绝（不截断），避免全量进内存后才失败
-        long total = logMapper.countForReview(reviewed, kp, fromTime, toTime, courseIds);
+        long total = logMapper.countForReview(filter.reviewed(), filter.kpId(), filter.from(), filter.to(), courseIds);
         if (total > MAX_EXPORT_ROWS) {
             throw new BizException(ErrorCode.PARAM_ERROR,
                     "导出数据过大（" + total + " 行，上限 " + MAX_EXPORT_ROWS
                             + "），请设置导出的起止日期缩小筛选范围后重试");
         }
         // 投影查询不含 content_text（见 Mapper 注释）：COUNT 与取数在同一个 REPEATABLE_READ 快照内。
-        List<AiGenerationLog> rows = logMapper.selectForReviewExport(reviewed, kp, fromTime, toTime,
-                courseIds);
+        List<AiGenerationLog> rows = logMapper.selectForReviewExport(
+                filter.reviewed(), filter.kpId(), filter.from(), filter.to(), courseIds);
         Map<String, StudentErrorRecord> errorById = loadErrors(rows);
-        Set<String> qIds = errorById.values().stream()
-                .map(StudentErrorRecord::getQId)
-                .filter(Objects::nonNull).filter(id -> !id.isBlank())
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<String, QuestionBank> questionById = qIds.isEmpty() ? Map.of()
-                : questionBankService.findByIds(qIds);
-        Set<Long> userIds = rows.stream().map(AiGenerationLog::getUserId)
-                .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<Long, String> userNameById = userQueryService.findDisplayNames(userIds);
+        Map<String, QuestionBank> questionById = loadQuestions(errorById);
+        Map<Long, String> userNameById = loadNames(rows);
 
         // 响应在事务结束后才写出：只保留投影行与关联映射（无正文、无 View/行列表/byte[] 副本），
         // 逐行转义写 OutputStream，50,000 行的内存占用不再随正文长度线性膨胀。
@@ -356,6 +339,19 @@ public class TeacherReviewService {
         return errorById;
     }
 
+    private Map<String, QuestionBank> loadQuestions(Map<String, StudentErrorRecord> errors) {
+        Set<String> ids = errors.values().stream().map(StudentErrorRecord::getQId)
+                .filter(Objects::nonNull).filter(id -> !id.isBlank())
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        return ids.isEmpty() ? Map.of() : questionBankService.findByIds(ids);
+    }
+
+    private Map<Long, String> loadNames(List<AiGenerationLog> rows) {
+        Set<Long> ids = rows.stream().map(AiGenerationLog::getUserId)
+                .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
+        return userQueryService.findDisplayNames(ids);
+    }
+
     private List<ReviewItemView> toViews(List<AiGenerationLog> rows) {
         if (rows.isEmpty()) {
             return List.of();
@@ -373,16 +369,8 @@ public class TeacherReviewService {
         Map<String, KnowledgePoint> kpById = knowledgePointService.findByIds(kpIds);
 
         // C3：批量取题干/选项/参考答案/解析
-        Set<String> qIds = errorById.values().stream()
-                .map(StudentErrorRecord::getQId)
-                .filter(Objects::nonNull).filter(id -> !id.isBlank())
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<String, QuestionBank> questionById = qIds.isEmpty() ? Map.of()
-                : questionBankService.findByIds(qIds);
-
-        Set<Long> userIds = rows.stream().map(AiGenerationLog::getUserId)
-                .filter(Objects::nonNull).collect(Collectors.toCollection(LinkedHashSet::new));
-        Map<Long, String> userNameById = userQueryService.findDisplayNames(userIds);
+        Map<String, QuestionBank> questionById = loadQuestions(errorById);
+        Map<Long, String> userNameById = loadNames(rows);
 
         LocalDateTime now = LocalDateTime.now(ZONE);
         List<ReviewItemView> result = new ArrayList<>(rows.size());

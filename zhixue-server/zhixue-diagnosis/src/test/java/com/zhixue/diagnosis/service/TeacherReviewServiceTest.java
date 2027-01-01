@@ -204,6 +204,21 @@ class TeacherReviewServiceTest {
         verify(logMapper).selectForReviewExport(any(), any(), any(), any(), eq(List.of(1L)));
     }
 
+    @Test
+    void reviewFilterPreservesInclusiveDatesAndRejectsUnknownStatuses() {
+        var day = LocalDate.of(2024, 2, 29);
+        var filter = TeacherReviewService.ReviewFilter.parse(" reviewed ", " KP1 ", day, day);
+        assertEquals(Boolean.TRUE, filter.reviewed());
+        assertEquals("KP1", filter.kpId());
+        assertEquals(day.atStartOfDay(), filter.from());
+        assertEquals(day.atTime(23, 59, 59), filter.to());
+        var empty = TeacherReviewService.ReviewFilter.parse(" ", " ", null, null);
+        assertEquals(Boolean.FALSE, empty.reviewed());
+        assertTrue(empty.kpId() == null && empty.from() == null && empty.to() == null);
+        assertTrue(TeacherReviewService.ReviewFilter.parse("All", null, null, null).reviewed() == null);
+        assertThrows(BizException.class, () -> TeacherReviewService.ReviewFilter.parse("OTHER", null, null, null));
+    }
+
     /** 课程范围（队列与导出同口径）：无课程教师传哨兵 -1；有课程教师传自己的课程集。 */
     @Test
     void reviewQueriesAreScopedToTeachersManagedCourses() {
