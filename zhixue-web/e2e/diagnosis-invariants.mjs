@@ -77,6 +77,7 @@ async function checkStream(page, check) {
 }
 
 export async function diagnosisProperties(page, check, open) {
+  await checkInputRaces(page, check, open)
   await open(page, '/diagnosis')
   await checkStream(page, check)
   const match = async () => {
@@ -134,5 +135,83 @@ export async function diagnosisProperties(page, check, open) {
     } finally {
       await page.unroute(reviewPath, respond)
     }
+  }
+}
+
+/** 手动输入优先于旧识别和旧匹配。失败的替换图片不能解除原题的核对要求。 */
+async function checkInputRaces(page, check, open) {
+  const field = page.locator('#question-stem')
+  const button = page.getByRole('button', { name: '匹配知识点' })
+  const upload = (name = 'input.png', mimeType = 'image/png') =>
+    page.locator('.ocr-upload input[type="file"]').setInputFiles({ name, mimeType, buffer: Buffer.from('mock-image') })
+  const task = '**/api/error/tasks/OCR1'
+  const map = '**/api/diagnosis/map'
+  const settle = async response => {
+    await (await response).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  }
+  const result = { code: 0, data: { status: 'SUCCESS', confidence: 0.52, fields: { stem: '旧图片上的题干' } } }
+  await open(page, '/diagnosis')
+  let release
+  const delayed = new Promise(resolve => { release = resolve })
+  const hold = async route => { await delayed; await route.fulfill({ json: result }) }
+  await page.route(task, hold)
+  try {
+    const start = page.waitForRequest(task)
+    await upload()
+    await start
+    await field.fill('刚刚手动输入的题干')
+    const done = page.waitForResponse(task)
+    release()
+    await settle(done)
+    check('手动输入后迟到的识别不覆盖题干', await field.inputValue() === '刚刚手动输入的题干' && await button.isEnabled())
+  } finally {
+    release()
+    await page.unroute(task, hold)
+  }
+
+  await open(page, '/diagnosis')
+  const respond = route => route.fulfill({ json: result })
+  await page.route(task, respond)
+  try {
+    await upload()
+    await page.locator('.ack-btn').waitFor()
+    const photo = await page.locator('.photo img').getAttribute('src')
+    await upload('other.gif', 'image/gif')
+    await page.locator('.ocr-alert').filter({ hasText: '仅支持 JPG/PNG 图片' }).waitFor({ timeout: 8000 })
+    check('换图失败仍需核对原题并保留对应原图', await field.inputValue() === result.data.fields.stem &&
+      await button.isDisabled() && await page.locator('.ack-btn').isVisible() &&
+      await page.locator('.photo img').getAttribute('src') === photo)
+  } finally {
+    await page.unroute(task, respond)
+  }
+
+  await open(page, '/diagnosis')
+  const pending = []
+  const delayMatch = route => new Promise(resolve => {
+    pending.push(async json => {
+      await route.fulfill({ json })
+      resolve()
+    })
+  })
+  await page.route(map, delayMatch)
+  try {
+    for (const stem of ['第一版条件', '第二版条件']) {
+      await field.fill(stem)
+      const sent = page.waitForRequest(map)
+      await button.click()
+      await sent
+      await page.locator('.match-card .el-skeleton').waitFor()
+    }
+    const failed = page.waitForResponse(map)
+    await pending[0]({ code: 40000, message: '第一版匹配失败' })
+    await settle(failed)
+    check('旧匹配失败不干扰新题的错误和加载状态',
+      !await page.locator('.error-bar').isVisible() && await page.locator('.match-card .el-skeleton').isVisible())
+    await pending[1]({ code: 0, data: { decision: 'AUTO', candidates: [{ kpId: 'KP0001', name: '新候选', score: 0.9 }] } })
+    await page.locator('.match-item').filter({ hasText: '新候选' }).waitFor()
+    check('仅应用新题的候选与提示', !await page.locator('.error-bar').isVisible())
+  } finally {
+    await page.unroute(map, delayMatch)
   }
 }

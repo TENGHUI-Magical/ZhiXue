@@ -58,7 +58,7 @@ export function useDiagnosisInput(
   } as const;
   const decision = computed(() => mapResult.value && decisions[mapResult.value.decision]);
 
-  const { parsing, ocrError, originalPhoto, upload, resetUpload, uploadSeq } =
+  const { parsing, ocrError, originalPhoto, upload, resetUpload, cancelUpload } =
     useOcrTask(uploadOcrImage, getOcrTask, acceptOcr);
   const showOriginal = ref(false);
   const ocrFollowUp = ref("");
@@ -71,7 +71,9 @@ export function useDiagnosisInput(
     reviewHints.value = [];
   };
 
+  let matchSeq = 0;
   function resetInput() {
+    matchSeq++;
     resetUpload();
     resetReview();
   }
@@ -89,25 +91,30 @@ export function useDiagnosisInput(
     selectedKpId.value = "";
   }
 
-  function handleUpload({ file }: UploadRequestOptions) {
+  function beginEdit() {
+    matchSeq++;
     onEdit();
     matching.value = false;
-    resetReview();
+  }
+
+  function handleUpload({ file }: UploadRequestOptions) {
+    beginEdit();
+    if (!answerKeyDetected.value && !needsReview.value) ocrFollowUp.value = "";
     return upload(file);
   }
 
-  async function acceptOcr(task: OcrTask, seq: number) {
-    const text = task.fields?.stem || task.fields?.rawText || "";
+  async function acceptOcr(task: OcrTask, text: string) {
+    // 空结果不能把上一题的低置信或答案页标记冲掉。
+    if (!text) ocrFollowUp.value = "未识别到题干，请手动输入后匹配知识点";
+    if (!text && questionText.value) return;
+    if (text) resetReview();
     const lines = task.fields?.lines;
     const weak = Array.isArray(lines)
       ? lines.findIndex(line => typeof line?.score === "number" && line.score < LOW_CONFIDENCE_THRESHOLD)
       : -1;
     lowConfidence.value = (task.confidence ?? 0) < LOW_CONFIDENCE_THRESHOLD || weak >= 0;
     answerKeyDetected.value = isAnswerKeyText(text);
-    if (!text) {
-      ocrFollowUp.value = "未识别到题干，请手动输入后匹配知识点";
-      return;
-    }
+    if (!text) return;
     // 新图即使需要先核对，也不能沿用上一题的候选或讲解。
     resetDiagnosis();
     questionText.value = text;
@@ -125,14 +132,14 @@ export function useDiagnosisInput(
       ocrFollowUp.value = "识别完成。请先核对题干，再点击匹配知识点";
       return;
     }
-    await matchOcr(text, seq);
+    await matchOcr(text);
   }
 
   /** 自动流程止于核对关联题目。选择错因后仍需本人点击生成。 */
-  async function matchOcr(text: string, seq: number) {
-    const current = () => seq === uploadSeq() && questionText.value === text;
+  async function matchOcr(text: string) {
     ocrFollowUp.value = "识别完成，正在自动匹配知识点…";
-    await analyze();
+    const seq = await analyze();
+    const current = () => seq === matchSeq && questionText.value === text;
     if (!current()) return;
     const chosen = selectedKpId.value;
     if (errorMsg.value) {
@@ -205,12 +212,12 @@ export function useDiagnosisInput(
     resetDiagnosis();
     showOriginal.value = false;
     ocrFollowUp.value = "";
-    const seq = uploadSeq();
+    const seq = ++matchSeq;
     const text = questionText.value;
     matching.value = true;
     try {
       const data = await mapKnowledgePoint(text);
-      if (seq !== uploadSeq() || text !== questionText.value) return;
+      if (seq !== matchSeq || text !== questionText.value) return;
       mapResult.value = data;
       // 重新匹配只认本次结果。已确认记录和练习题由各自的载入逻辑还原。
       if (data.decision === "AUTO" && data.candidates.length) {
@@ -220,17 +227,18 @@ export function useDiagnosisInput(
         ElMessage.warning("未匹配到可靠知识点，请手动选择或改写题干");
       }
     } catch (error) {
-      if (seq !== uploadSeq()) return;
+      if (seq !== matchSeq) return;
       errorMsg.value = error instanceof Error ? error.message : "知识点映射失败";
     } finally {
-      if (seq === uploadSeq()) matching.value = false;
+      if (seq === matchSeq) matching.value = false;
     }
+    return seq;
   };
 
   /** 用户在题干框手动输入 / 粘贴：视为完成人工核对，解除低置信禁止 */
   const onManualInput = () => {
-    onEdit();
-    matching.value = false;
+    beginEdit();
+    cancelUpload();
     if (mapResult.value || selectedKpId.value || explainText.value) resetDiagnosis();
     // 只消除已处理的疑点。改一处不应让其他行的数字、引号等提醒随之消失。
     if (needsReview.value) reviewHints.value = ocrReviewHints(questionText.value);
@@ -272,7 +280,7 @@ export function useDiagnosisInput(
     }
   });
 
-  onBeforeUnmount(resetUpload);
+  onBeforeUnmount(resetInput);
 
   return {
     questionText, matching, selectedKpId, linkedQId, linkedQuestions, linkedLoading,

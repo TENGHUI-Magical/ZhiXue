@@ -66,3 +66,26 @@ test("迟到的上传、超限或格式错误都不启动轮询，当前失败�
   assert.equal(o.timers.size, 0);
   o.resetUpload();
 });
+
+test("失败与空结果保留上一张原图，收到非空题干才替换，手改可停止轮询", async t => {
+  const o = fixture(t, async id => ({
+    taskId: id, status: id === "失败" ? "FAILED" : "SUCCESS",
+    fields: { stem: id === "空" ? "" : "本次识别题干" }
+  }));
+  await o.upload(photo("原题"));
+  await o.tick();
+  const first = o.originalPhoto.value;
+  for (const id of ["失败", "空"]) {
+    await o.upload(photo(id));
+    await o.tick();
+    assert.equal(o.originalPhoto.value, first);
+  }
+  await o.upload(photo("重拍"));
+  await o.tick();
+  assert.notEqual(o.originalPhoto.value, first);
+  await o.upload(photo("等待查询"));
+  o.cancelUpload();
+  assert.equal(o.timers.size, 0);
+  assert.equal(o.parsing.value, false);
+  o.resetUpload();
+});

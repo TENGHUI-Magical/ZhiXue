@@ -8,7 +8,7 @@ const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 export function useOcrTask(
   send: (file: File) => Promise<{ taskId: string }>,
   query: (id: string) => Promise<OcrTask>,
-  accept: (task: OcrTask, seq: number) => Promise<void>
+  accept: (task: OcrTask, text: string) => Promise<void>
 ) {
   const parsing = ref(false);
   const ocrError = ref("");
@@ -23,14 +23,19 @@ export function useOcrTask(
     ocrError.value = error;
   }
 
-  function resetUpload() {
+  function cancelUpload() {
     generation++;
-    finish();
+    if (parsing.value) finish();
+  }
+
+  function resetUpload() {
+    cancelUpload();
+    ocrError.value = "";
     if (originalPhoto.value) URL.revokeObjectURL(originalPhoto.value);
     originalPhoto.value = "";
   }
 
-  function poll(taskId: string, seq: number) {
+  function poll(taskId: string, seq: number, replacement?: File) {
     let attempts = 0;
     let busy = false;
     timer = window.setInterval(async () => {
@@ -42,8 +47,14 @@ export function useOcrTask(
         if (seq !== generation) return;
         if (task.status === "FAILED") finish(task.errorMessage || "OCR 识别失败，请手动录入题干");
         if (task.status === "SUCCESS") {
+          // 新图返回有效题干时才替换原图，失败或空结果仍可核对原题。
+          const text = task.fields?.stem || task.fields?.rawText || "";
+          if (replacement && text) {
+            URL.revokeObjectURL(originalPhoto.value);
+            originalPhoto.value = URL.createObjectURL(replacement);
+          }
           finish();
-          await accept(task, seq);
+          await accept(task, text);
         }
       } catch {
         if (seq === generation) finish("识别状态查询失败，请手动录入题干");
@@ -54,19 +65,21 @@ export function useOcrTask(
   }
 
   async function upload(file: File) {
-    resetUpload();
+    cancelUpload();
+    ocrError.value = "";
     const seq = generation;
     if (file.size > MAX_UPLOAD_BYTES) return finish("图片超过 5MB 上限，请压缩后重试");
     if (file.type && file.type !== "image/jpeg" && file.type !== "image/png") return finish("仅支持 JPG/PNG 图片");
-    originalPhoto.value = URL.createObjectURL(file);
+    const replacement = originalPhoto.value ? file : undefined;
+    if (!replacement) originalPhoto.value = URL.createObjectURL(file);
     parsing.value = true;
     try {
       const data = await send(file);
-      if (seq === generation) poll(data.taskId, seq);
+      if (seq === generation) poll(data.taskId, seq, replacement);
     } catch {
       if (seq === generation) finish("上传失败，请手动录入题干");
     }
   }
 
-  return { parsing, ocrError, originalPhoto, upload, resetUpload, uploadSeq: () => generation };
+  return { parsing, ocrError, originalPhoto, upload, resetUpload, cancelUpload };
 }
