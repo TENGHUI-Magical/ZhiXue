@@ -7,6 +7,7 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
     status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data })
   })
   try {
+    await checkListLayouts({ student, teacher, open, check })
     const page = await student.newPage()
     const dashboard = await teacher.newPage()
     for (const [p, paths, home] of [[page, ['/teacher', '/teacher/reviews', '/teacher/class'], '/today'],
@@ -144,5 +145,24 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
   } finally {
     await student.close()
     await teacher.close()
+  }
+}
+
+/** 同一列表在断点两侧只能呈现一次，表格不能挤到手机卡片上方。 */
+async function checkListLayouts({ student, teacher, open, check }) {
+  for (const [ctx, route] of [[student, '/error-book'], [teacher, '/teacher/class'], [teacher, '/teacher/reviews']]) {
+    const page = await ctx.newPage()
+    try {
+      await open(page, route)
+      for (const width of [1025, 1024, 390, 1366]) {
+        await page.setViewportSize({ width, height: 844 })
+        const table = await page.locator('.table-card.desktop-only').isVisible()
+        const cards = await page.locator('.mobile-list.mobile-only').isVisible()
+        check('表格与卡片互斥 ' + route + ' ' + width, table === (width > 1024) && cards === !table,
+          JSON.stringify({ table, cards }))
+      }
+    } finally {
+      await page.close()
+    }
   }
 }

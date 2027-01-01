@@ -532,6 +532,7 @@ a {
 }
 
 /* 错题本、班级学情和评阅队列共用相同断点，抽屉中的明细表也要同步切换。 */
+.table-card.desktop-only,
 .desktop-only {
   display: block;
 }
@@ -563,6 +564,7 @@ a {
   background: var(--app-border-strong);
 }
 @media (max-width: 1024px) {
+  .table-card.desktop-only,
   .desktop-only {
     display: none;
   }
