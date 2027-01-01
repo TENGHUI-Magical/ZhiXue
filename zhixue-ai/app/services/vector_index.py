@@ -1,16 +1,6 @@
-"""轻量 RAG 向量索引：numpy 优先，缺 numpy/模型时退回纯 Python 字符 n-gram。
+"""RAG 索引。写入时同步构建向量与词法缓存，查询在锁外读取同一版数据。
 
-设计口径（docs/05 §4）：
-- 切片 300—500 字、重叠 50，chunkId = kpId#序号；
-- 混合分 = w * cosine + (1-w) * BM25_归一；关键词通道从字符 bigram Jaccard
-  升级为 BM25（词频饱和 + 文档长度归一），用查询自评分把 BM25 压回 0—1；
-- w 按模式取值：bge 语义向量为主（0.7）；hash 词法模式下向量是随机投影近似，
-  取 0.15、以 BM25 为主。60 题检索评测（tools/eval_retrieval.py，真实种子数据）：
-  recall@5 70.0%→88.3%，top-5 含 gold 58.3%→78.3%，过阈但 gold 不在 32.7%→11.3%；
-- topK 默认 5，阈值 0.35；hash 模式按比例换算，下限 0.10（评测扫描的最优点）；
-- 不引入 Chroma/Milvus；200 条量级直接矩阵点积。numpy 可用时单次 GEMV 算余弦；
-  BM25 优先走预计算的 CSR 稀疏矩阵（scipy 可选），无 scipy 回退倒排候选 + Python
-  打分，无 numpy 回退逐文档循环——三条路径数学等价（排序/分数一致）。
+BGE 以语义相似度为主，词法回退以归一化 BM25 为主。阈值和混合权重见配置及 docs/05。
 """
 from __future__ import annotations
 
@@ -18,17 +8,19 @@ import hashlib
 import io
 import json
 import logging
-import math
 import os
-import re
 import threading
-import unicodedata
 import uuid
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Iterable
 
 from app.config import settings
+from app.services.retrieval_lexical import (
+    Chunk, KeywordScores, _bigram_counts as _bigram_counts, _clean, _hash_vector,
+    build_sparse, char_bigram_jaccard as char_bigram_jaccard, chunk_text, corpus_stats,
+)
 from app.services.retrieval_query import retrieval_query
 
 logger = logging.getLogger(__name__)
@@ -38,33 +30,23 @@ try:  # CI 的 requirements-dev 不装 numpy，必须允许无 numpy 运行
 except Exception:  # pragma: no cover - 环境分支
     _np = None
 
-_SPARSE_MODULE = None  # 惰性探测 scipy.sparse：None=未探测，False=不可用
 
-
+@cache
 def _sparse_module():
-    """懒加载 scipy.sparse（缺失时返回 None，BM25 回退逐候选 Python 打分）。
+    """首次建索引时才探测 scipy，缺失时沿用倒排候选路径。"""
+    try:
+        from scipy import sparse
+        return sparse
+    except Exception:  # pragma: no cover - 环境分支
+        return None
 
-    不在模块顶层 import：scipy 首次导入约数百毫秒，只有建索引时才需要。
-    """
-    global _SPARSE_MODULE
-    if _SPARSE_MODULE is None:
-        try:
-            from scipy import sparse as module
-        except Exception:  # pragma: no cover - 环境分支
-            _SPARSE_MODULE = False
-        else:
-            _SPARSE_MODULE = module
-    return _SPARSE_MODULE or None
 
-# 无 bge 时关键词通道分数量纲与余弦不同；用比例+下限换算，而不是把调用方阈值直接压成 0.05。
-# 下限 0.10 来自 60 题阈值扫描：该点 gold 命中 85.0%，过阈但 gold 不在仅 3.8%。
+# 词法分数与语义分数量纲不同，按比例换算并保留下限。
 _HASH_THRESHOLD_RATIO = 0.25
 _HASH_THRESHOLD_FLOOR = 0.10
 
 # hash 模式下余弦是随机投影近似，噪声大于 BM25；60 题评测中 0.15 取得 recall@5 最高
 _HASH_VECTOR_WEIGHT = 0.15
-_BM25_K1 = 1.2
-_BM25_B = 0.75
 
 # 索引切片条数上限（P1-4）：防止 /embed 反复灌入撑爆内存与磁盘
 MAX_INDEX_CHUNKS = 5000
@@ -80,17 +62,6 @@ _INDEX_LOAD_ERROR: str | None = None
 
 
 @dataclass(frozen=True)
-class Chunk:
-    chunk_id: str
-    kp_id: str
-    kp_name: str
-    course_id: int | None
-    chapter_id: int | None
-    ref: str
-    content: str
-
-
-@dataclass(frozen=True)
 class Hit:
     chunk: Chunk
     score: float
@@ -98,183 +69,19 @@ class Hit:
     keyword_score: float
 
 
-def _clean(text: str) -> str:
-    return re.sub(r"\s+", " ", (text or "")).strip()
-
-
-# SQL 字面量中的分号和 != 里的感叹号都不表示句末。双写引号属于同一字面量。
-_TEXT_TOKEN = re.compile(
-    r"""'(?:''|[^'])*'|"(?:""|[^"])*"|[A-Za-z_][A-Za-z_0-9]*|\d+(?:\.\d+)?|!=|<>|>=|<=|."""
-)
-
-
-def _sentence_parts(text: str, size: int):
-    """短句整体交给后续拼接。长句优先沿词边界分开，超长单词才硬切。"""
-    start = 0
-    for token in _TEXT_TOKEN.finditer(text):
-        if token.end() - start > size and token.start() > start:
-            yield text[start:token.start()]
-            start = token.start()
-        while token.end() - start > size:
-            yield text[start:start + size]
-            start += size
-        if token.group() in "。！？!?；;":
-            yield text[start:token.end()]
-            start = token.end()
-    if start < len(text):
-        yield text[start:]
-
-
-def chunk_text(text: str, kp_id: str, size: int | None = None,
-               overlap: int | None = None) -> list[Chunk]:
-    """按段落/句子切分，目标 size 字、重叠 overlap 字；不足一段则保留一段。
-
-    overlap 必须小于 size；配置写反时收敛到 size/10，避免步长退化为 1 造成切片爆炸。
-    """
-    size = int(size or settings.rag_chunk_size)
-    overlap = int(overlap if overlap is not None else settings.rag_chunk_overlap)
-    if size <= 0:
-        # 配置写 0/负数时若继续用 settings 原值仍会 <=0，切片步长退化为 0 → 死循环
-        size = max(1, settings.rag_chunk_size)
-    if overlap < 0:
-        overlap = 0
-    if overlap >= size:
-        logger.warning("chunk overlap=%s 不小于 size=%s，已收敛为 size/10", overlap, size)
-        overlap = max(0, size // 10)
-    clean = _clean(text)
-    if not clean:
-        return []
-    if len(clean) <= size:
-        return [Chunk(f"{kp_id}#1", kp_id, "", None, None, "", clean)]
-
-    # 保留句间空格，去掉重叠后可以逐字还原规范化文本。
-    chunks: list[str] = []
-    buf = ""
-    for piece in _sentence_parts(clean, size):
-        if len(buf) + len(piece) <= size:
-            buf += piece
-        else:
-            if buf:
-                chunks.append(buf)
-            buf = piece
-    if buf:
-        chunks.append(buf)
-
-    # 简单重叠：把上一段尾部拼到下一段头部；不截断当前段，否则每段尾部会丢字
-    if overlap > 0 and len(chunks) > 1:
-        overlapped = [chunks[0]]
-        for prev, cur in zip(chunks, chunks[1:]):
-            overlapped.append(prev[-overlap:] + cur)
-        chunks = overlapped
-    return [Chunk(f"{kp_id}#{i + 1}", kp_id, "", None, None, "", content)
-            for i, content in enumerate(chunks)]
-
-
-def _bigrams(text: str) -> set[str]:
-    clean = _clean(text)
-    if len(clean) < 2:
-        return {clean} if clean else set()
-    return {clean[i:i + 2] for i in range(len(clean) - 1)}
-
-
-def char_bigram_jaccard(a: str, b: str) -> float:
-    """中文无需分词的字符 bigram Jaccard，返回 0—1。"""
-    left, right = _bigrams(a), _bigrams(b)
-    if not left or not right:
-        return 0.0
-    return len(left & right) / len(left | right)
-
-
-_SQL_IDENTIFIER = re.compile(r"\b[a-z]\w{0,62}_\w{1,63}\b", re.ASCII)
-_SQL_CONDITION = re.compile(
-    r"\b[a-z_]\w{0,63}\s*(?:>=|<=|!=|<>|[<>=])\s*-?\d+(?:\.\d+)?(?![\w.])", re.ASCII,
-)
-
-
-def _bigram_counts(text: str) -> dict[str, int]:
-    """BM25 保留字符二元组，额外索引有下划线的标识符和数值条件。
-
-    保留标点会让「，」「（」这类高频符号进入词表、稀释实词权重；
-    60 题评测中去标点把 recall@5 从 85.0% 提到 90.0%。
-    """
-    normalized = (text or "").lower()
-    clean = "".join(ch for ch in normalized
-                    if unicodedata.category(ch)[0] not in ("P", "Z", "S"))
-    if len(clean) < 2:
-        return {clean: 1} if clean else {}
-    counts: dict[str, int] = {}
-    for i in range(len(clean) - 1):
-        gram = clean[i:i + 2]
-        counts[gram] = counts.get(gram, 0) + 1
-    # 字段和比较条件可以从同一位置开始，分别抽取才不会漏掉 unit_fee <= 3 的比较符。
-    for pattern in (_SQL_IDENTIFIER, _SQL_CONDITION):
-        for match in pattern.finditer(normalized):
-            term = "sql:" + re.sub(r"\s+", "", match[0])
-            counts[term] = counts.get(term, 0) + 1
-    return counts
-
-
-def _bm25(query: dict[str, int], doc: dict[str, int], df: dict[str, int],
-          doc_count: int, avgdl: float, dl: int) -> float:
-    """字符二元组 BM25：tf 饱和 + 文档长度归一，比 Jaccard 更抗长文档稀释。"""
-    if not query or not doc or doc_count <= 0 or avgdl <= 0:
-        return 0.0
-    total = 0.0
-    for gram, qf in query.items():
-        tf = doc.get(gram, 0)
-        if not tf:
-            continue
-        idf = math.log(1 + (doc_count - df.get(gram, 0) + 0.5) / (df.get(gram, 0) + 0.5))
-        total += (idf * tf * (_BM25_K1 + 1)
-                  / (tf + _BM25_K1 * (1 - _BM25_B + _BM25_B * dl / avgdl))
-                  * (1 + math.log(qf)))
-    return total
-
-
-def _bm25_self(query: dict[str, int], df: dict[str, int], doc_count: int) -> float:
-    """查询自评分使用长度比 1，和文档共用词频、逆文档频率及求和顺序。"""
-    return _bm25(query, query, df, doc_count, 1.0, 1)
-
-
-def _hash_vector(text: str, dim: int = 256) -> list[float]:
-    """确定性字符 n-gram 向量：同一文本永远同一向量，L2 归一化。"""
-    vector = [0.0] * dim
-    tokens = _bigrams(text)
-    if not tokens:
-        return vector
-    for token in tokens:
-        digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
-        index = int.from_bytes(digest[:4], "big") % dim
-        sign = 1.0 if digest[4] & 1 else -1.0
-        vector[index] += sign
-    norm = math.sqrt(sum(v * v for v in vector))
-    if norm == 0:
-        return vector
-    return [v / norm for v in vector]
-
-
 def _model_cache_roots() -> list[Path]:
     """返回 Hugging Face 常见缓存根目录，兼容新旧目录布局。"""
-    roots: list[Path] = []
-    for variable in ("HUGGINGFACE_HUB_CACHE", "HF_HUB_CACHE", "TRANSFORMERS_CACHE"):
-        value = os.environ.get(variable)
-        if value:
-            roots.append(Path(value).expanduser())
-    hf_home = Path(os.environ.get("HF_HOME", str(Path.home() / ".cache" / "huggingface")))
-    roots.extend((hf_home / "hub", hf_home))
-    default_home = Path.home() / ".cache" / "huggingface"
-    roots.extend((default_home / "hub", default_home))
+    variables = ("HUGGINGFACE_HUB_CACHE", "HF_HUB_CACHE", "TRANSFORMERS_CACHE")
+    roots = [Path(value).expanduser() for key in variables if (value := os.environ.get(key))]
+    default = Path.home() / ".cache" / "huggingface"
+    for home in (Path(os.environ.get("HF_HOME", str(default))), default):
+        roots.extend((home / "hub", home))
     # 保留顺序，同时避免同一目录被多次扫描。
     return list(dict.fromkeys(root.resolve() for root in roots))
 
 
 def _resolve_local_model_path(model: str | None = None, revision: str | None = None) -> Path | None:
-    """定位已下载的本地模型，不触发网络访问。
-
-    Transformers 新版通常使用 ``<cache>/hub/models--...``，旧版和部分离线
-    安装则使用 ``<cache>/models--...``。两个布局都要能被识别，否则 BGE 会在
-    模型已存在时静默退回 hash-bigram。
-    """
+    """兼容两种缓存布局。固定版本缺失时直接降级，不联网或改用最新快照。"""
     model_name = (model if model is not None else settings.rag_embed_model or "").strip()
     if not model_name:
         return None
@@ -291,7 +98,6 @@ def _resolve_local_model_path(model: str | None = None, revision: str | None = N
             continue
         revisions: list[Path] = []
         if pinned_revision:
-            # 生产/复现实验优先使用锁定 commit；缺失时明确降级，不静默切到更新快照。
             revisions.append(snapshots / pinned_revision)
         else:
             ref_main = repo / "refs" / "main"
@@ -377,16 +183,10 @@ class VectorIndex:
         self._dim: int | None = None
         self._lock = threading.RLock()
         self.mode = "hash-bigram"
-        # BM25 语料统计：add() 是唯一写入口，写完整体重建，避免增量失效
+        # 矩阵、切片 ID 和过滤字段始终对齐，写入后不再原地修改。
         self._stats: dict | None = None
-        # numpy 快路径缓存（add() 时与 _stats 一起重建）：
-        # _matrix: (N, d) float32 堆叠矩阵，查询时一次 GEMV 替代逐文档 np.asarray+_dot；
-        # _ids: 与矩阵行对齐的 chunk_id 列表；
-        # _positions: chunk_id → 行号（查询侧倒排回填用，避免每次重建 O(N) 字典）；
-        # _kp_array/_course_array: 过滤条件的对齐数组，布尔掩码一次向量化完成
         self._matrix = None
         self._ids: list[str] = []
-        self._positions: dict[str, int] = {}
         self._kp_array = None
         self._course_array = None
 
@@ -429,32 +229,8 @@ class VectorIndex:
 
     def _rebuild_stats(self, chunks: dict[str, Chunk], vectors: dict[str, list[float]]) -> None:
         """持锁构建候选缓存，所有计算成功后才替换；异常时读者仍能查到上一版。"""
-        counts: dict[str, dict[str, int]] = {}
-        lengths: dict[str, int] = {}
-        df: dict[str, int] = {}
-        gram_docs: dict[str, set[str]] = {}  # 倒排：gram → 含该 gram 的 chunk_id 集
-        for chunk_id, chunk in chunks.items():
-            doc = _bigram_counts(chunk.content)
-            counts[chunk_id] = doc
-            lengths[chunk_id] = sum(doc.values())
-            for gram in doc:
-                df[gram] = df.get(gram, 0) + 1
-                gram_docs.setdefault(gram, set()).add(chunk_id)
-        total = sum(lengths.values())
-        avgdl = total / len(lengths) if lengths else 0.0
-        stats = {
-            "counts": counts,
-            "lengths": lengths,
-            "df": df,
-            "avgdl": avgdl,
-            "n": len(lengths),
-            "gram_docs": gram_docs,
-            "sparse": None,
-            "vocab": None,
-            "idf": None,
-        }
+        stats = corpus_stats(chunks)
         ids = list(chunks)
-        positions = {cid: i for i, cid in enumerate(ids)}
         matrix = kp_array = course_array = None
         if _np is not None and ids:
             # 向量和过滤字段必须与同一份切片顺序对齐。
@@ -463,43 +239,23 @@ class VectorIndex:
             course_array = _np.asarray(
                 [-1 if c.course_id is None else c.course_id for c in chunks.values()], dtype=_np.int64)
         self._build_sparse_bm25(stats, ids)
-        self._ids, self._positions, self._stats = ids, positions, stats
+        self._ids, self._stats = ids, stats
         self._matrix, self._kp_array, self._course_array = matrix, kp_array, course_array
 
     @staticmethod
     def _build_sparse_bm25(stats: dict, doc_ids: list[str]) -> None:
-        """把 BM25 预计算成稀疏矩阵：score = A·u，u_g = idf_g·(1+log qf_g)。
-
-        A[d,g] = tf_dg(k1+1) / (tf_dg + k1(1-b+b·dl_d/avgdl))，
-        文档长度归一在矩阵元素里一次算完；查询侧只做一次 CSR·向量乘法。
-        数学上与 `_bm25` 逐项求和等价（仅浮点累加顺序不同）。
-        """
-        counts, lengths, df, avgdl = stats["counts"], stats["lengths"], stats["df"], stats["avgdl"]
-        if _np is None or not counts or avgdl <= 0:
+        """稀疏矩阵和倒排表二选一。纯 Python 逐条打分，不需要额外的候选表。"""
+        if _np is None or not doc_ids:
             return
-        sparse = _sparse_module()
-        if sparse is None:
+        sparse = _sparse_module() if stats["avgdl"] > 0 else None
+        if sparse is not None:
+            build_sparse(stats, _np, sparse)
             return
-        vocab = sorted(df)
-        vocab_index = {gram: i for i, gram in enumerate(vocab)}
-        rows: list[int] = []
-        cols: list[int] = []
-        values: list[float] = []
-        for row, chunk_id in enumerate(doc_ids):
-            doc = counts.get(chunk_id) or {}
-            dl = lengths.get(chunk_id, 0)
-            norm = _BM25_K1 * (1 - _BM25_B + _BM25_B * dl / avgdl)
-            for gram, tf in doc.items():
-                rows.append(row)
-                cols.append(vocab_index[gram])
-                values.append(tf * (_BM25_K1 + 1) / (tf + norm))
-        matrix = sparse.csr_matrix(
-            (values, (rows, cols)), shape=(len(doc_ids), len(vocab)), dtype=_np.float64)
-        n = len(doc_ids)
-        idf = _np.asarray(
-            [math.log(1 + (n - df[gram] + 0.5) / (df[gram] + 0.5)) for gram in vocab],
-            dtype=_np.float64)
-        stats.update({"sparse": matrix, "vocab": vocab_index, "idf": idf})
+        postings: dict[str, list[int]] = {}
+        for i, cid in enumerate(doc_ids):
+            for gram in stats["counts"][cid]:
+                postings.setdefault(gram, []).append(i)
+        stats["gram_docs"] = postings
 
     def _effective_threshold(self, threshold: float) -> float:
         if self.mode != "hash-bigram":
@@ -520,14 +276,9 @@ class VectorIndex:
             effective_threshold = self._effective_threshold(threshold)
             # 字典、矩阵和倒排表在同一把锁下取自同一版本，编码和打分在锁外完成。
             snapshot, vectors = self._chunks, self._vectors
-            dim = self._dim
-            stats = self._stats
-            mode = self.mode
-            matrix = self._matrix
-            ids = self._ids
-            positions = self._positions
-            kp_array = self._kp_array
-            course_array = self._course_array
+            dim, mode, stats = self._dim, self.mode, self._stats
+            matrix, ids = self._matrix, self._ids
+            kp_array, course_array = self._kp_array, self._course_array
         if not _clean(query):
             return []
         query = retrieval_query(query)
@@ -543,48 +294,15 @@ class VectorIndex:
         if dim is not None and len(qv) != dim:
             logger.warning("查询向量维度 %s 与索引 %s 不一致，返回空结果", len(qv), dim)
             return []
-        # BM25 归一到 0—1：除以查询自评分，保持排序不变、阈值可解释
-        query_counts = _bigram_counts(query)
-        self_score = 1.0
-        if stats:
-            self_score = _bm25_self(query_counts, stats["df"], stats["n"]) or 1.0
-        # bge 语义为主；hash 是随机投影近似，改用 BM25 为主（60 题评测见模块 docstring）
+        assert stats is not None  # 非空索引的缓存随切片一次发布。
+        keywords = KeywordScores(query, stats)
         vector_weight = settings.rag_hybrid_vector if mode == "bge" else _HASH_VECTOR_WEIGHT
-        # 所有路径先保留未取整分数。仅对最终返回的切片构造 Hit，避免取整改变并列顺序。
+        # 保留未取整分数排序，避免四舍五入改变并列顺序。
         scores: list[tuple[float, str, float, float]] = []
-
-        def keyword_score(cid: str) -> float:
-            if not stats:
-                return 0.0
-            value = _bm25(query_counts, stats["counts"][cid], stats["df"], stats["n"],
-                          stats["avgdl"], stats["lengths"][cid])
-            return min(1.0, value / self_score)
-
-        if (_np is not None and matrix is not None
-                and matrix.shape[0] == len(ids) and len(qv) == dim):
-            # ---- numpy 快路径：向量通道一次 GEMV；BM25 走 CSR 或倒排候选 ----
-            # CSR 可用时一次稀疏乘法算完全部文档；不可用时只对与查询有
-            # bigram 重合的文档打分（零重合文档 kw_score=0，与原循环等价）。
+        if _np is not None and matrix is not None and matrix.shape[0] == len(ids) and len(qv) == dim:
             qv_np = _np.asarray(qv, dtype=_np.float32)
             vec_all = _np.maximum(0.0, matrix @ qv_np).astype(_np.float64)
-            kw_arr = _np.zeros(len(ids), dtype=_np.float64)
-            sparse_bm25 = stats.get("sparse") if stats else None
-            if stats is not None and sparse_bm25 is not None:
-                # 稀疏矩阵快路径：一次 CSR·向量乘法算完 N 篇文档的 BM25
-                vocab = stats["vocab"]
-                idf = stats["idf"]
-                query_vec = _np.zeros(sparse_bm25.shape[1], dtype=_np.float64)
-                for gram, qf in query_counts.items():
-                    pos = vocab.get(gram)
-                    if pos is not None:
-                        query_vec[pos] = idf[pos] * (1.0 + math.log(qf))
-                kw_arr = _np.minimum(1.0, (sparse_bm25 @ query_vec) / self_score)
-            elif stats:
-                candidates: set[str] = set()
-                for gram in query_counts:
-                    candidates.update(stats["gram_docs"].get(gram, ()))
-                for cid in candidates:
-                    kw_arr[positions[cid]] = keyword_score(cid)
+            kw_arr = keywords.array(_np, ids)
             finals = vector_weight * vec_all + (1.0 - vector_weight) * kw_arr
             # 阈值与 kp/课程过滤合成布尔掩码，一次向量化；只遍历真正入选的行
             mask = finals >= effective_threshold
@@ -603,7 +321,7 @@ class VectorIndex:
                 if course_id is not None and chunk.course_id != course_id:
                     continue
                 vec_score = max(0.0, _dot(qv, vectors[chunk_id]))
-                kw_score = keyword_score(chunk_id)
+                kw_score = keywords.score(chunk_id)
                 final = vector_weight * vec_score + (1 - vector_weight) * kw_score
                 if final >= effective_threshold:
                     scores.append((final, chunk_id, vec_score, kw_score))
