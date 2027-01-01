@@ -11,6 +11,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -467,7 +468,9 @@ public class KpMappingService {
         }
         double top1 = candidates.get(0).score();
         double top2 = candidates.size() > 1 ? candidates.get(1).score() : 0.0;
-        if (top1 >= auto && top1 - top2 >= minimumMargin) {
+        // 比较实际返回的十进制分数。直接做二进制减法会把 0.60 与 0.50 的差判为不足 0.10。
+        if (top1 >= auto && BigDecimal.valueOf(top1).subtract(BigDecimal.valueOf(top2))
+                .compareTo(BigDecimal.valueOf(minimumMargin)) >= 0) {
             return "AUTO";
         }
         return "CONFIRM";

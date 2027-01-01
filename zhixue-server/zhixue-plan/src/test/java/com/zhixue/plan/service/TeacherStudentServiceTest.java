@@ -199,6 +199,26 @@ class TeacherStudentServiceTest {
     }
 
     @Test
+    void tiedStudentsKeepTheSamePagesWhenTheDatabaseChangesOrder() {
+        var at = LocalDateTime.of(2026, 1, 1, 12, 0);
+        var a = agg(2L, 3, 1, 1, 10, at);
+        var b = agg(10L, 3, 1, 1, 10, at);
+        when(courseService.getActiveById(1L)).thenReturn(courseOwnedBy(2L));
+        when(questionBankService.listQidsByCourse(1L)).thenReturn(List.of("Q"));
+        var turn = new java.util.concurrent.atomic.AtomicInteger();
+        when(practiceRecordMapper.aggregateByUser(anyList(), any(), any()))
+                .thenAnswer(call -> turn.getAndIncrement() % 2 == 0 ? List.of(b, a) : List.of(a, b));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (String sort : List.of("lastActiveDesc", "practiceDesc", "masteryAsc")) {
+                var first = service.page(1L, 1, 1, sort).records().getFirst();
+                var next = service.page(1L, 2, 1, sort).records().getFirst();
+                assertEquals(List.of(2L, 10L), List.of(first.userId(), next.userId()), sort);
+            }
+        }
+    }
+
+    @Test
     void pageMasteryAscSortsGloballyNotJustCurrentPage() {
         when(courseService.getActiveById(1L)).thenReturn(courseOwnedBy(2L));
         List<String> qIds = List.of("Q_1");

@@ -69,6 +69,7 @@ public class OcrService {
     private static final String RUNNING = "RUNNING";
     private static final String SUCCESS = "SUCCESS";
     private static final String FAILED = "FAILED";
+    private static final String TIMEOUT_MESSAGE = "OCR 任务超时，请重试或手动录入题干";
     /** OCR 队列上限：超出后立即把任务标 FAILED，由前端提示重试，避免无界队列堆积 */
     private static final int OCR_QUEUE_CAPACITY = 50;
 
@@ -160,6 +161,11 @@ public class OcrService {
         task.setImagePath(target.toString());
         task.setStatus(PENDING);
         task.setRetryCount(0);
+        // 与 DATETIME 秒精度一致，排队、执行和回收共用创建时刻。
+        LocalDateTime created = LocalDateTime.now(ZONE).withNano(0);
+        task.setCreatedAt(created);
+        task.setUpdatedAt(created);
+        LocalDateTime deadline = created.plusSeconds(ocrTimeoutSeconds);
         try {
             ocrTaskMapper.insert(task);
         } catch (DuplicateKeyException e) {
@@ -183,7 +189,7 @@ public class OcrService {
         // P1 修复：在请求线程捕获 traceId，显式传给异步 worker（MDC 不跨线程池传递）
         String traceId = org.slf4j.MDC.get("traceId");
         try {
-            executor.execute(() -> recognize(taskId, target, filename, traceId));
+            executor.execute(() -> recognize(taskId, target, filename, traceId, deadline));
         } catch (RejectedExecutionException e) {
             log.warn("OCR 队列已满，任务直接标记失败 taskId={}", taskId);
             transition(taskId, PENDING, FAILED, null, null, "OCR 队列已满，请稍后重试");
@@ -200,13 +206,13 @@ public class OcrService {
         LocalDateTime deadline = LocalDateTime.now(ZONE).minusSeconds(ocrTimeoutSeconds);
         List<OcrTask> stale = ocrTaskMapper.selectList(new LambdaQueryWrapper<OcrTask>()
                 .in(OcrTask::getStatus, PENDING, RUNNING)
-                .lt(OcrTask::getUpdatedAt, deadline)
+                .le(OcrTask::getCreatedAt, deadline)
+                .orderByAsc(OcrTask::getCreatedAt, OcrTask::getTaskId)
                 .last("LIMIT 50"));
         int reclaimed = 0;
         for (OcrTask task : stale) {
             // CAS：只允许从 PENDING/RUNNING 转 FAILED，避免覆盖并发完成的 SUCCESS
-            if (transition(task.getTaskId(), task.getStatus(), FAILED, null, null,
-                    "OCR 任务超时，已被回收器标记失败，请手动录入题干")) {
+            if (expireTask(task.getTaskId(), deadline)) {
                 reclaimed++;
             }
         }
@@ -266,12 +272,34 @@ public class OcrService {
         return deleted[0];
     }
 
-    /** 查询任务状态；任务不存在或不属于当前用户均按 40400 处理，避免泄露任务存在性。 */
-    @SuppressWarnings("unchecked")
-    public OcrTaskView getTask(String taskId, long userId) {
+    private OcrTask ownedTask(String taskId, long userId) {
         OcrTask task = ocrTaskMapper.selectById(taskId);
         if (task == null || task.getUserId() == null || task.getUserId() != userId) {
             throw new BizException(ErrorCode.NOT_FOUND, "OCR 任务不存在: " + taskId);
+        }
+        return task;
+    }
+
+    /** 排队与识别共享截止时间，条件更新保留已经提交的终态。 */
+    private boolean expireTask(String taskId, LocalDateTime cutoff) {
+        return ocrTaskMapper.update(null, new LambdaUpdateWrapper<OcrTask>()
+                .eq(OcrTask::getTaskId, taskId)
+                .in(OcrTask::getStatus, PENDING, RUNNING)
+                .le(OcrTask::getCreatedAt, cutoff)
+                .set(OcrTask::getStatus, FAILED)
+                .set(OcrTask::getErrorCode, String.valueOf(ErrorCode.OCR_FAILED.getCode()))
+                .set(OcrTask::getErrorMsg, TIMEOUT_MESSAGE)) > 0;
+    }
+
+    /** 已超时的轮询不再等下一轮定时扫描。若完成回调先提交，重新读取实际胜出的状态。 */
+    @SuppressWarnings("unchecked")
+    public OcrTaskView getTask(String taskId, long userId) {
+        OcrTask task = ownedTask(taskId, userId);
+        LocalDateTime cutoff = LocalDateTime.now(ZONE).minusSeconds(ocrTimeoutSeconds);
+        if ((PENDING.equals(task.getStatus()) || RUNNING.equals(task.getStatus()))
+                && task.getCreatedAt() != null && !task.getCreatedAt().isAfter(cutoff)) {
+            expireTask(taskId, cutoff);
+            task = ownedTask(taskId, userId);
         }
         Map<String, Object> fields = null;
         if (task.getResultJson() != null && !task.getResultJson().isBlank()) {
@@ -305,7 +333,11 @@ public class OcrService {
                 fields, errorCode, task.getErrorMsg());
     }
 
-    private void recognize(String taskId, Path file, String filename, String traceId) {
+    private void recognize(String taskId, Path file, String filename, String traceId, LocalDateTime deadline) {
+        if (!LocalDateTime.now(ZONE).isBefore(deadline)) {
+            transition(taskId, PENDING, FAILED, null, null, TIMEOUT_MESSAGE);
+            return;
+        }
         // 任务可能已被回收器标 FAILED 或已完成，CAS 失败即不再执行，避免终态回跳
         if (!transition(taskId, PENDING, RUNNING, null, null, null)) {
             try {
@@ -319,6 +351,11 @@ public class OcrService {
         try {
             MultipartBodyBuilder builder = new MultipartBodyBuilder();
             builder.part("image", new FileSystemResource(file)).filename(filename);
+            Duration remaining = Duration.between(LocalDateTime.now(ZONE), deadline);
+            if (remaining.isZero() || remaining.isNegative()) {
+                transition(taskId, RUNNING, FAILED, null, null, TIMEOUT_MESSAGE);
+                return;
+            }
             OcrRecognizeResponse response = webClient.post()
                     .uri("/api/ocr/recognize")
                     .contentType(MediaType.MULTIPART_FORM_DATA)
@@ -327,7 +364,7 @@ public class OcrService {
                     .body(BodyInserters.fromMultipartData(builder.build()))
                     .retrieve()
                     .bodyToMono(OcrRecognizeResponse.class)
-                    .block(Duration.ofSeconds(ocrTimeoutSeconds));
+                    .block(remaining);
 
             if (response == null || response.text() == null || response.text().isBlank()) {
                 throw new IllegalStateException("未识别到文字");
@@ -342,10 +379,16 @@ public class OcrService {
 
             BigDecimal confidence = BigDecimal.valueOf(response.confidence())
                     .setScale(3, RoundingMode.HALF_UP);
-            transition(taskId, RUNNING, SUCCESS, confidence, objectMapper.writeValueAsString(fields), null);
+            String resultJson = objectMapper.writeValueAsString(fields);
+            if (LocalDateTime.now(ZONE).isBefore(deadline)) {
+                transition(taskId, RUNNING, SUCCESS, confidence, resultJson, null);
+            } else {
+                transition(taskId, RUNNING, FAILED, null, null, TIMEOUT_MESSAGE);
+            }
         } catch (Exception e) {
             log.warn("OCR 识别失败: {}", taskId, e);
-            transition(taskId, RUNNING, FAILED, null, null, "OCR 识别失败，请手动录入题干");
+            transition(taskId, RUNNING, FAILED, null, null, LocalDateTime.now(ZONE).isBefore(deadline)
+                    ? "OCR 识别失败，请手动录入题干" : TIMEOUT_MESSAGE);
         }
     }
 

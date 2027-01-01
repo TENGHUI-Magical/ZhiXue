@@ -8,6 +8,7 @@
  * 依赖：playwright-core + axe-core（devDependencies，不进 bundle）；本机需安装 Edge。
  * 脚本会在 5174 未启动时自动拉起 Vite，结束后关闭。
  */
+import { diagnosisProperties } from './diagnosis-invariants.mjs'
 import { chromium } from 'playwright-core'
 import { transportProperties, layoutProperties, requestProperties } from './regression-properties.mjs'
 import { prewarmTargets, recordLoad, reportReloads } from './monitor.mjs'
@@ -966,6 +967,13 @@ try {
 
   // ---------- 学生桌面 ----------
   setStage('学生桌面')
+  const diagnosisCtx = await newContext(browser, 'STUDENT', 'glass', { width: 1280, height: 844 })
+  try {
+    await diagnosisProperties(await diagnosisCtx.newPage(), check, open)
+  } finally {
+    await diagnosisCtx.close()
+  }
+
   const studentCtx = await newContext(browser, 'STUDENT', 'glass', { width: 1440, height: 900 })
   const page = await studentCtx.newPage()
   const runtimeLogs = []
@@ -1629,6 +1637,7 @@ try {
 
   for (const testCase of [
     { name: 'OCR：高置信识别自动匹配并生成讲解', confidence: 0.95, automatic: true },
+    { name: 'OCR：整页高分且一行略低于阈值时要求人工核对', confidence: 0.95, lines: [{ score: 0.74996 }], automatic: false },
     { name: 'OCR：整题分数较高但局部低分时先核对', confidence: 0.814, lines: [{ score: 0.7327 }, { score: 0.9 }], automatic: false },
     { name: 'OCR：低置信识别明确等待人工核对', confidence: 0.5, automatic: false },
     ...[0.7499, 0.75, 0.7501].map(confidence => ({

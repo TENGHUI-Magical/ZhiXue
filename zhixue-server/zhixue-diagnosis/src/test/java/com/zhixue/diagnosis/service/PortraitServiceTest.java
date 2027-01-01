@@ -151,6 +151,7 @@ class PortraitServiceTest {
         kp.setKpId(kpId);
         kp.setName(name);
         kp.setDimensionKey(dimensionKey);
+        kp.setIsActive(1);
         return kp;
     }
 
@@ -186,6 +187,25 @@ class PortraitServiceTest {
             assertEquals(0.72, view.dimensionScores().get("concept"));
             assertEquals("关系模型", view.weakestKps().get(0).name());
             assertEquals(2, view.errorDist().get("CONCEPT_CONFUSION"));
+        }
+    }
+
+    @Test
+    void inactiveAndDeletedTopicsCannotDisplaceAnActiveWeakPoint() {
+        var retired = kp("OLD", "旧内容", "concept");
+        retired.setIsActive(0);
+        mockAggregates(List.of(kpAgg("OLD", 3, 3, 0, 3), kpAgg("GONE", 3, 3, 0, 3),
+                        kpAgg("LIVE", 4, 1, 3, 1)),
+                List.of(errorAgg("UNCLASSIFIED", 7)), totals(10, 7), List.of());
+        when(knowledgePointService.findByIds(any())).thenReturn(Map.of(
+                "OLD", retired, "LIVE", kp("LIVE", "仍在教学", "concept")));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            var view = service.me();
+            assertEquals(List.of("LIVE"), view.weakestKps().stream().map(PortraitView.WeakestKp::kpId).toList());
+            assertEquals(.625, view.dimensionScores().get("concept"));
+            assertEquals(10, view.totalPractice(), "停用不抹掉历史练习");
+            assertEquals(7, view.totalError());
         }
     }
 
@@ -298,6 +318,27 @@ class PortraitServiceTest {
             PortraitView view = newService(1).me();
             // 手算：计算失误权重 0.6 → Beta(2+1, 2+0.6) = 3/5.6 ≈ 0.536
             assertEquals(0.536, view.weakestKps().get(0).mastery());
+        }
+    }
+
+    @Test
+    void classRankingIgnoresArchivedTopicsWhenOlderPracticeRowsStillExist() {
+        Course course = new Course();
+        course.setCourseId(1L);
+        course.setTeacherId(2L);
+        when(courseService.getActiveById(1L)).thenReturn(course);
+        when(questionBankService.listQidsByCourse(1L)).thenReturn(List.of("Q1", "Q2"));
+        when(practiceRecordMapper.aggregateByUser(anyList(), any(), any())).thenReturn(List.of(totals(6, 5)));
+        when(practiceRecordMapper.aggregateByUserKp(anyList(), any(), anyDouble(), any(), any()))
+                .thenReturn(List.of(kpAgg("OLD", 3, 3, 0, 3), kpAgg("LIVE", 3, 2, 1, 2)));
+        var retired = kp("OLD", "旧内容", "concept");
+        retired.setIsActive(0);
+        when(knowledgePointService.findByIds(any())).thenReturn(Map.of(
+                "OLD", retired, "LIVE", kp("LIVE", "仍在教学", "concept")));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            var top = service.classPortrait(1L).weakestKpTop();
+            assertEquals(List.of("LIVE"), top.stream().map(ClassPortraitView.WeakestKpTop::kpId).toList());
         }
     }
 

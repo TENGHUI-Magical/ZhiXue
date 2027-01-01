@@ -325,6 +325,7 @@ import { useRoute, useRouter } from "vue-router";
 import type { UploadRequestOptions } from "element-plus";
 import { Upload as UploadIcon } from "@lucide/vue";
 import { ApiError } from "../api/request";
+import { ErrorCode } from "../api/errors";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import ReviewStatus from "../components/ReviewStatus.vue";
 import { getQuestionDetail } from "../api/questions";
@@ -687,13 +688,8 @@ const analyze = async () => {
     const data = await mapKnowledgePoint(text);
     if (seq !== uploadSeq || text !== questionText.value) return;
     mapResult.value = data;
-    // 从错题本“去诊断”带入 kpId 时优先选中该知识点，避免用户重新找一遍
-    const preferredKp = typeof route.query.kpId === "string" ? route.query.kpId : "";
-    const preferred = data.candidates.find((item) => item.kpId === preferredKp);
-    if (preferred) {
-      selectedKpId.value = preferred.kpId;
-    } else if (data.decision === "AUTO" && data.candidates.length) {
-      // 只在 AUTO 时预选 top1：CONFIRM 是“必须人工确认”，预选会让低质量候选被惯性接受
+    // 重新匹配只认本次结果。练习题由专用的载入逻辑还原。
+    if (data.decision === "AUTO" && data.candidates.length) {
       selectedKpId.value = data.candidates[0].kpId;
     }
     if (data.decision === "FAILED") {
@@ -733,17 +729,22 @@ const loadExplainDetail = async (id: string) => {
 };
 
 const loadReviewState = async (id: string) => {
+  if (!id) return;
   const seq = ++explainQuerySeq;
-  try {
-    const data = await getExplain(id);
-    if (seq !== explainQuerySeq || explainId.value !== id) return;
-    reviewResult.value = data?.reviewResult ?? null;
-    reviewComment.value = data?.reviewComment ?? null;
-  } catch {
-    // 讲解正文已生成，复核状态失败时保留正文且不制造已评阅标记
-    if (seq === explainQuerySeq) {
-      reviewResult.value = null;
-      reviewComment.value = null;
+  const current = () => seq === explainQuerySeq && explainId.value === id;
+  // done 可能先于日志落库。仅对本次讲解的查无记录短暂重查，不重发生成请求。
+  for (const delay of [0, 150, 350]) {
+    if (delay) await new Promise(resolve => window.setTimeout(resolve, delay));
+    if (!current()) return;
+    try {
+      const data = await getExplain(id);
+      if (!current() || data?.explainId !== id) return;
+      reviewResult.value = data.reviewResult ?? null;
+      reviewComment.value = data.reviewComment ?? null;
+      return;
+    } catch (error) {
+      // 保留流式正文，未取得该条记录时不显示复核标记。
+      if (!current() || !(error instanceof ApiError) || error.code !== ErrorCode.NOT_FOUND) return;
     }
   }
 };
@@ -974,7 +975,9 @@ const resetForChange = (clearLinkedQuestion: boolean) => {
   if (clearLinkedQuestion) {
     linkedQId.value = "";
   }
-  if (explaining.value) {
+  // 讲解流结束后，复核查询仍可能在等待重试。切题时使两者一并失效。
+  if (explaining.value || explainId.value || explainText.value) {
+    explainRunSeq += 1;
     controller?.abort();
     controller = null;
     explaining.value = false;
@@ -1023,6 +1026,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   uploadSeq += 1;
+  explainQuerySeq += 1;
   controller?.abort();
   stopPolling();
 });

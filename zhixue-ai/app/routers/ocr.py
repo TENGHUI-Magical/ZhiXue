@@ -93,7 +93,8 @@ def _recognize(data: bytes) -> OcrRecognizeOut:
         # RapidOCR 返回 [box, text, score]
         text = str(item[1]).strip()
         if text:
-            lines.append(OcrLine(text=text, score=round(float(item[2]), 4)))
+            # 低于复核线的分数不能通过舍入变成达标。
+            lines.append(OcrLine(text=text, score=float(item[2])))
     text = "\n".join(line.text for line in lines)
     # 置信度升级（docs/05 口径）：字符长度加权均值替代行数算术平均——
     # 每个字符是一次识别试验，长行证据权重更高；契约字段与 0.75 告警阈值不变

@@ -144,20 +144,20 @@ public class PlanService {
         if (orderedKps.isEmpty()) {
             throw new BizException(ErrorCode.NOT_FOUND, "课程暂无知识点");
         }
-        List<QuestionView> allQuestions = questionBankService.listByCourse(course.getCourseId());
-        if (allQuestions.isEmpty()) {
-            throw new BizException(ErrorCode.NOT_FOUND, "课程暂无题目");
-        }
         Map<String, List<QuestionView>> questionsByKp = new LinkedHashMap<>();
         for (KnowledgePoint kp : orderedKps) {
             questionsByKp.put(kp.getKpId(), new ArrayList<>());
         }
-        // 一次取回后按知识点分组，避免每个知识点再查一次库（N+1）
-        for (QuestionView question : allQuestions) {
-            if (question.primaryKpId() != null) {
-                questionsByKp.computeIfAbsent(question.primaryKpId(), key -> new ArrayList<>())
-                        .add(question);
-            }
+        // 补题可以放宽冷却，仍只使用当前课程启用的知识点。保留题库顺序供跨日补题。
+        List<QuestionView> allQuestions = new ArrayList<>();
+        for (QuestionView question : questionBankService.listByCourse(course.getCourseId())) {
+            List<QuestionView> pool = questionsByKp.get(question.primaryKpId());
+            if (pool == null) continue;
+            pool.add(question);
+            allQuestions.add(question);
+        }
+        if (allQuestions.isEmpty()) {
+            throw new BizException(ErrorCode.NOT_FOUND, "课程暂无可用题目");
         }
 
         LocalDate weekEnd = weekStart.plusDays(6);
@@ -514,15 +514,7 @@ public class PlanService {
                 }
             }
         }
-        for (QuestionView question : allQuestions) {
-            if (picked.size() >= count) {
-                return picked;
-            }
-            if (!usedQids.contains(question.qId()) && pickedQids.add(question.qId())) {
-                picked.add(question);
-            }
-        }
-        // 题库确实不足：允许跨日重复，但同一天不重复
+        // 第一轮已遍历全部启用点的新题。题量不足时允许跨日重复，但同一天不重复。
         for (QuestionView question : allQuestions) {
             if (picked.size() >= count) {
                 return picked;

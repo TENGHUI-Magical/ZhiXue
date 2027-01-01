@@ -91,8 +91,24 @@ class RecommendationServiceTest {
         KnowledgePoint kp = new KnowledgePoint();
         kp.setKpId("KP0201");
         kp.setName("关系模型");
+        kp.setIsActive(1);
         kp.setCourseId(1L);
         lenient().when(knowledgePointService.getById("KP0201")).thenReturn(kp);
+    }
+
+    @Test
+    void disabledTargetDoesNotOfferPracticeEvenWhenItsQuestionsRemainActive() {
+        var retired = new KnowledgePoint();
+        retired.setKpId("OLD");
+        retired.setCourseId(1L);
+        retired.setIsActive(0);
+        when(knowledgePointService.getById("OLD")).thenReturn(retired);
+        lenient().when(questionBankService.listByKp(1L, "OLD")).thenReturn(List.of(question("Q", 2, "OLD")));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            assertThat(service.recommend(null, "OLD", 1L)).isEmpty();
+        }
+        org.mockito.Mockito.verifyNoInteractions(recommendationRecordMapper);
     }
 
     @Test

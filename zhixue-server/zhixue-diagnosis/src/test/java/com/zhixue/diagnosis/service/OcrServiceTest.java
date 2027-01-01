@@ -66,6 +66,50 @@ class OcrServiceTest {
     }
 
     @Test
+    void pollingExpiredTaskDoesNotWaitForTheNextSweepOrExtendTimeOnRunning() {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "ocrTimeoutSeconds", 60L);
+        for (String status : List.of("PENDING", "RUNNING")) {
+            var stale = task(status, 61);
+            var failed = task("FAILED", 61);
+            when(ocrTaskMapper.selectById("poll")).thenReturn(stale, failed);
+            when(ocrTaskMapper.update(isNull(), any())).thenReturn(1);
+            assertThat(service.getTask("poll", 8L).status()).isEqualTo("FAILED");
+        }
+    }
+
+    @Test
+    void losingTimeoutUpdateRereadsTheCompletedTask() {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "ocrTimeoutSeconds", 60L);
+        var success = task("SUCCESS", 61);
+        success.setResultJson("{\"stem\":\"已完成\"}");
+        when(ocrTaskMapper.selectById("poll")).thenReturn(task("RUNNING", 61), success);
+        when(ocrTaskMapper.update(isNull(), any())).thenReturn(0);
+        var row = service.getTask("poll", 8L);
+        assertThat(row.status()).isEqualTo("SUCCESS");
+        assertThat(row.ocrText()).isEqualTo("已完成");
+    }
+
+    @Test
+    void recentOrTerminalTasksRequireNoTimeoutWrites() {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "ocrTimeoutSeconds", 60L);
+        for (String status : List.of("PENDING", "RUNNING", "SUCCESS", "FAILED")) {
+            when(ocrTaskMapper.selectById("poll")).thenReturn(task(status, status.endsWith("ING") ? 10 : 61));
+            assertThat(service.getTask("poll", 8L).status()).isEqualTo(status);
+        }
+        verify(ocrTaskMapper, never()).update(isNull(), any());
+    }
+
+    private static OcrTask task(String status, int ageSeconds) {
+        var task = new OcrTask();
+        task.setTaskId("poll");
+        task.setUserId(8L);
+        task.setStatus(status);
+        task.setUpdatedAt(LocalDateTime.now(ZoneId.of("Asia/Shanghai")));
+        task.setCreatedAt(task.getUpdatedAt().minusSeconds(ageSeconds));
+        return task;
+    }
+
+    @Test
     void reclaimUsesConditionalUpdateInsteadOfOverwritingById() {
         OcrTask stale = new OcrTask();
         stale.setTaskId("T1");
@@ -86,7 +130,7 @@ class OcrServiceTest {
     }
 
     /**
-     * 回收 deadline 按上海时区计算：把 JVM 默认时区拨到 UTC 后，查询用的 updated_at 下界
+     * 回收 deadline 按上海时区计算：把 JVM 默认时区拨到 UTC 后，查询用的 created_at 上界
      * 仍应与上海当前时间同窗。把 {@code now(ZONE)} 回退成裸 {@code now()} 即红（差 8 小时）。
      */
     @Test
@@ -108,7 +152,7 @@ class OcrServiceTest {
         verify(ocrTaskMapper).selectList(captor.capture());
         AbstractWrapper<?, ?, ?> wrapper = (AbstractWrapper<?, ?, ?>) captor.getValue();
         // LambdaQueryWrapper 的参数在生成 SQL 片段时才写入 paramNameValuePairs
-        wrapper.getSqlSegment();
+        assertThat(wrapper.getSqlSegment()).contains("created_at").doesNotContain("updated_at");
         LocalDateTime deadline = wrapper.getParamNameValuePairs().values().stream()
                 .filter(LocalDateTime.class::isInstance)
                 .map(LocalDateTime.class::cast)

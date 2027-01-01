@@ -163,6 +163,17 @@ def test_dedup_removes_exact_and_near_duplicates():
     assert removed_ids == {"b", "c"}
 
 
+def test_dedup_accounts_for_each_position_even_when_the_same_object_is_reused():
+    first = {"text": "关系数据库"}
+    second = {"text": "事务原子性"}
+    longer = {"text": "关系  数据库"}
+    for records in ([first, second, first], [first, second, first, longer, longer]):
+        kept, removed = ds.dedup(records)
+        assert len(kept) + len(removed) == len(records)
+        assert kept == ([first, second] if len(records) == 3 else [second, longer])
+        assert removed == ([first] if len(records) == 3 else [first, first, longer])
+
+
 def test_dedup_handles_many_empty_and_identical_texts():
     """空文本 SimHash 全 0、同文距离 0：不得对 k 条产生 C(k,2) 候选对（O(n²) 内存）。"""
     records = [{"id": f"empty{i}", "text": ""} for i in range(200)]
@@ -260,6 +271,26 @@ def test_fit_confusion_is_smoothed_and_normalized():
     row = model["confusion"]["系"]
     assert set(row) == {"糸"}
     assert row["糸"] == pytest.approx(11 / 12)  # (10+α)/(10+α(|V|+1))
+
+
+def test_only_one_edit_can_be_sampled_per_position_even_after_extreme_overrecognition():
+    for pairs in [[("a"*101, "a")], [("x"*1000, ""), ("", "b"), ("A", "B")]]:
+        rates = cal.fit(pairs)["errorRates"]
+        assert 0 < sum(rates.values()) <= 1
+        assert all(0 < p < 1 for p in rates.values())
+    # 这组对齐有两个多识、一个漏识和一个替换，采样时保留三类的相对强度。
+    rates = cal.fit([("xxx", "x"), ("", "b"), ("A", "B")], prior_strength=0)["errorRates"]
+    assert rates == {"p_insert": .5, "p_delete": .25, "p_substitute": .25}
+    # 未超预算的样本维持原有先验与六位精度。
+    assert cal.fit([("aa", "a")])["errorRates"]["p_insert"] == round(3/101, 6)
+
+
+def test_calibration_rejects_invalid_prior_and_handles_empty_evidence():
+    assert cal.fit([])["errorRates"] == cal.DEFAULT_RATES
+    for kwargs in ({"prior_strength": -1}, {"prior_strength": 0}, {"alpha": float("nan")},
+                   {"prior": dict(cal.DEFAULT_RATES, p_insert=1.1)}):
+        with pytest.raises(ValueError):
+            cal.fit([], **kwargs)
 
 
 def test_fit_shrinks_zero_error_sample_toward_prior():

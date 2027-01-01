@@ -166,15 +166,13 @@ def dedup(records: list[dict], *, threshold: float = 0.85,
     groups: dict[int, list[int]] = {}
     for i in range(len(records)):
         groups.setdefault(find(i), []).append(i)
+    # 用原始位置划分，两处输入即使指向同一字典也只保留一个位置。
+    keep = {max(members, key=lambda i: len(records[i].get("text", "")))
+            for members in groups.values()}
     kept, removed = [], []
-    for members in groups.values():
-        best = max(members, key=lambda i: len(records[i].get("text", "")))
-        kept.append(records[best])
-        removed.extend(records[i] for i in members if i != best)
-    # 保持原相对顺序
-    keep_ids = {id(r) for r in kept}
-    ordered = [r for r in records if id(r) in keep_ids]
-    return ordered, removed
+    for i, record in enumerate(records):
+        (kept if i in keep else removed).append(record)
+    return kept, removed
 
 
 # ---------- 2. IQR 异常清洗 ----------
@@ -244,9 +242,9 @@ _INSERT_CHARS = "。，、；：mn土士日干l1o0"
 def corrupt_text(text: str, rng: random.Random, *, p_delete: float = 0.02,
                  p_insert: float = 0.02, p_substitute: float = 0.04,
                  sampler=None) -> str:
-    """字符级扰动：独立伯努利算子 删除/插入/形近替换。
+    """字符级扰动。每次抽样互斥选择删除、插入、形近替换或保留。
 
-    E[编辑数] = |text|·(p_d+p_i+p_s)，默认 8%，模拟中等质量扫描件 OCR 输出。
+    双字符替换会一次消耗两个位置，缺少可替换字符时保留原文。
     sampler 为校准后的混淆采样器（`calibration.make_sampler`）；为 None 时
     退回内置 CONFUSABLE 表（默认行为与旧版逐位一致）。
     """

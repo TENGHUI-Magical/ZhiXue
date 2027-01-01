@@ -106,6 +106,7 @@ public class RecommendationService {
         }
         KnowledgePoint kp = knowledgePointService.getById(resolvedKp);
         long resolvedCourseId = resolveCourseId(kp, courseId);
+        if (!Integer.valueOf(1).equals(kp.getIsActive())) return List.of();
         long userId = StpUtil.getLoginIdAsLong();
 
         int avgDiff = recentAvgDifficulty(userId, resolvedKp);
