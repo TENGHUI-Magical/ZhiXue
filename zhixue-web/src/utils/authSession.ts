@@ -11,6 +11,8 @@
  * 彻底方案仍是后端下发 httpOnly + Secure + SameSite Cookie，需契约变更，本轮不动。
  */
 
+import type { MeUser } from "../types/me";
+
 const TOKEN_KEY = "satoken";
 const USER_KEY = "zhixue_user";
 const ISSUED_AT_KEY = "satoken_issued_at";
@@ -18,12 +20,7 @@ const ISSUED_AT_KEY = "satoken_issued_at";
 /** 与服务端 zhixue-bootstrap/application.yml `sa-token.timeout: 604800`（7 天）对齐 */
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-export interface SessionUser {
-  userId: number;
-  username: string;
-  realName: string;
-  role: string;
-}
+export type SessionUser = MeUser;
 
 const safeGet = (key: string): string | null => {
   try {

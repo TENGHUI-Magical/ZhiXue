@@ -52,6 +52,7 @@
 import { ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import BrandMark from "../components/BrandMark.vue";
+import type { MeUser } from "../types/me";
 import { api } from "../api/request";
 import { saveSession, saveUser } from "../utils/authSession";
 
@@ -60,14 +61,6 @@ interface LoginResult {
   token: string;
   userId: number;
   username: string;
-  role: string;
-}
-
-/** openapi UserInfo（/api/auth/me） */
-interface MeUser {
-  userId: number;
-  username: string;
-  realName: string;
   role: string;
 }
 

@@ -2,29 +2,12 @@
 import type { components } from "./types.generated";
 import { api } from "./request";
 
-type QuestionType = components["schemas"]["QuestionType"];
+type Schema = components["schemas"];
 
-export interface QuestionOption {
-  key: string;
-  text: string;
-}
-
-export interface QuestionDetail {
-  qId?: string;
-  courseId?: number;
-  kpId?: string;
-  kpName?: string | null;
-  questionType?: QuestionType;
-  questionText?: string;
-  options?: QuestionOption[];
-  difficulty?: number;
-}
-
-export interface QuestionAnswer {
-  qId?: string;
-  answerText?: string | null;
-  analysisText?: string | null;
-}
+/** 页面需要完整的选项键与文字，保留这两项在前端的必填约束。 */
+export type QuestionOption = Required<Schema["QuestionOption"]>;
+export type QuestionDetail = Omit<Schema["QuestionDetail"], "options"> & { options?: QuestionOption[] };
+export type QuestionAnswer = Schema["QuestionAnswer"];
 
 export const getQuestionDetail = (qId: string) =>
   api.get<QuestionDetail>(`/api/questions/${encodeURIComponent(qId)}`);

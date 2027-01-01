@@ -1,4 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import type { MeUser } from '../types/me'
 import { api } from '../api/request'
 import { getUser, hasSession, saveUser } from '../utils/authSession'
 
@@ -105,13 +106,6 @@ const router = createRouter({
 
 const currentRole = () => getUser()?.role ?? ''
 
-interface MeUser {
-  userId?: number
-  username?: string
-  realName?: string
-  role?: string
-}
-
 const homeForRole = (role: string) => (role === 'TEACHER' ? '/teacher' : '/today')
 
 // 本地缓存缺角色时只发一次 /auth/me；并发导航共用同一个 Promise
@@ -121,7 +115,7 @@ const resolveRole = async (): Promise<string> => {
   if (cached) return cached
   if (!roleRequest) {
     roleRequest = api
-      .get<MeUser>('/api/auth/me')
+      .get<Partial<MeUser>>('/api/auth/me')
       .then((me) => {
         const prev = getUser()
         saveUser({

@@ -156,6 +156,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { useRoute, useRouter } from "vue-router";
 import { BookOpen, CalendarCheck, ChevronRight, ClipboardCheck, Ellipsis, LayoutDashboard, Network, PanelLeftClose, PanelLeftOpen, Radar, Search, Stethoscope, User, Users } from "@lucide/vue";
 import zhCn from "element-plus/es/locale/lang/zh-cn";
+import type { MeUser } from "./types/me";
 import { api } from "./api/request";
 import ThemeSwitcher from "./components/ThemeSwitcher.vue";
 import BrandMark from "./components/BrandMark.vue";
@@ -280,13 +281,6 @@ const roleLabel = computed(() => {
 });
 
 const avatarText = computed(() => (userName.value || "访").slice(0, 1));
-
-interface MeUser {
-  userId: number;
-  username: string;
-  realName: string;
-  role: string;
-}
 
 const applyUser = (user: MeUser) => {
   userName.value = user.realName || user.username;
