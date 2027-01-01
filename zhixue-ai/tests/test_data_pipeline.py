@@ -331,7 +331,19 @@ def test_extract_text_strips_script_and_style():
     assert "alert" not in text and "color:red" not in text
 
 
-def test_extract_text_regex_fallback_still_follows_links(monkeypatch):
+def test_extract_text_without_bs4_ignores_non_content_and_nested_links(monkeypatch):
+    from data_pipeline import web_crawler as wc
+
+    monkeypatch.setattr(wc, "BeautifulSoup", None)
+    html = ('<title>题目 &amp; 讲解</title><STYLE>p{color:red}</STYLE>'
+            '<header><nav><a href="/menu">菜单</a></nav>页头</header>'
+            '<script>const s = \'<a href="/wrong">错误</a>\'</script>'
+            '<p>分数 &gt;= 60</p><a href="/answer?a=1&amp;b=2">答案</a>'
+            '<footer>页脚</footer><noscript>提示</noscript>')
+    assert extract_text(html) == ("题目 & 讲解", "题目 & 讲解 分数 >= 60 答案", ["/answer?a=1&b=2"])
+
+
+def test_extract_text_fallback_still_follows_links(monkeypatch):
     """无 bs4 时（生产 requirements 不含 bs4）仍需抽出同站链接，否则前沿爬取失效。"""
     from data_pipeline import web_crawler as wc
 
