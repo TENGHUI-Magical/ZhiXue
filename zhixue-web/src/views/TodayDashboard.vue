@@ -69,15 +69,15 @@
           <div class="hero-main">
             <div class="hero-copy">
               <div class="hero-eyebrow">今日建议</div>
-              <h3 class="hero-title">{{ conclusion }}</h3>
+              <h3 class="hero-title">{{ primary.title }}</h3>
               <div class="hero-evidence">
                 <span v-for="item in evidence" :key="item" class="evidence-chip">{{ item }}</span>
               </div>
               <div class="hero-actions">
-                <el-button v-if="primary" type="primary" @click="handlePrimary">
+                <el-button v-if="primary.label" type="primary" @click="handlePrimary">
                   {{ primary.label }}
                 </el-button>
-                <el-button v-if="primary?.to !== '/diagnosis'" @click="router.push('/diagnosis')">诊断错题</el-button>
+                <el-button @click="router.push('/diagnosis')">诊断错题</el-button>
                 <el-button v-if="overdueCount > 0" @click="router.push('/plan')">查看计划</el-button>
                 <el-button v-else @click="router.push('/portrait')">查看画像</el-button>
               </div>
@@ -206,17 +206,17 @@
     </template>
 
     <QuestionPracticeDrawer
-      v-model="drawerVisible"
-      :q-id="activeQId"
-      :kp-id="activeKpId"
-      :recommendation-id="activeRecommendationId"
-      @completed="onPracticeCompleted"
+      v-model="practiceVisible"
+      v-bind="practice"
+      @completed="practiceVisible = false"
     />
   </div>
 </template>
 
 <script setup lang="ts">
+import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import type { Ref } from "vue";
+import { todayAdvice } from "../utils/todayAdvice";
 import { remaining, weekProgress } from "../utils/studySummary";
 import { addDays, formatDate, layerLabel, mondayOf, pct } from "../utils/format";
 import { ERROR_LABELS } from "../utils/errorLabels";
@@ -244,10 +244,7 @@ const latestError = ref<ErrorRecordItem | null>(null);
 const recommendations = ref<Recommendation[]>([]);
 const dueReviews = ref<DueReviewItem[]>([]);
 
-const drawerVisible = ref(false);
-const activeQId = ref("");
-const activeKpId = ref("");
-const activeRecommendationId = ref<number | null>(null);
+const { practice, practiceVisible, openPractice } = usePracticeDrawer();
 
 const today = formatDate(new Date());
 const weekStart = formatDate(mondayOf(new Date()));
@@ -284,15 +281,10 @@ const weakest = computed(() => {
   return [...list].sort((a, b) => (a.mastery ?? 1) - (b.mastery ?? 1))[0] ?? null;
 });
 
-const conclusion = computed(() => {
-  // 三来源优先级（docs/05 §3.8）：到期复习 > 逾期计划 > 薄弱补漏 > 新知识推进
-  if (dueReviews.value.length) return `今天先复习 ${dueReviews.value.length} 个知识点`;
-  if (overdueCount.value > 0) return `先补上逾期的 ${overdueCount.value} 道计划题`;
-  if (weakest.value) return `最该补的是「${weakest.value.name || weakest.value.kpId}」`;
-  if (todayRemaining.value > 0) return `今天还有 ${todayRemaining.value} 道计划题`;
-  if (latestError.value) return "再练一次最近的错题";
-  return "今天没有紧急任务，保持节奏就好";
-});
+const primary = computed(() => todayAdvice(
+  dueReviews.value, overdueCount.value, weakest.value,
+  todayRemaining.value, !!latestError.value, recommendations.value
+));
 
 const evidence = computed(() => {
   const items: string[] = [];
@@ -303,38 +295,6 @@ const evidence = computed(() => {
   if (weakest.value) items.push((weakest.value.name || weakest.value.kpId) + " 掌握度 " + pct(weakest.value.mastery));
   if (!items.length && recommendations.value.length) items.push("已准备 " + recommendations.value.length + " 道针对性练习");
   return items;
-});
-
-type Primary = {
-  label: string;
-  kind: "route" | "practice" | "due";
-  to?: string;
-  rec?: Recommendation;
-  due?: DueReviewItem;
-};
-const primary = computed<Primary | null>(() => {
-  if (dueReviews.value.length) {
-    return { label: `先复习（${dueReviews.value.length} 项）`, kind: "due" };
-  }
-  if (overdueCount.value > 0) {
-    return { label: `继续计划（${overdueCount.value} 题）`, kind: "route", to: "/plan" };
-  }
-  if (weakest.value) {
-    const rec = recommendations.value.find(item => item.layer === "CONSOLIDATE");
-    if (rec) return { label: "开始练习", kind: "practice", rec };
-    return {
-      label: "查看薄弱知识点",
-      kind: "route",
-      to: `/knowledge-graph?kpId=${encodeURIComponent(weakest.value.kpId ?? "")}`
-    };
-  }
-  if (todayRemaining.value > 0) {
-    return { label: `完成今日 ${todayRemaining.value} 题`, kind: "route", to: "/plan" };
-  }
-  if (latestError.value) {
-    return { label: "去练这道错题", kind: "route", to: "/error-book?status=CONFIRMED" };
-  }
-  return null;
 });
 
 const isFirstUse = computed(
@@ -416,37 +376,15 @@ const loadAll = async (silent = false) => {
 };
 
 const handlePrimary = () => {
-  if (!primary.value) return;
-  if (primary.value.kind === "due") {
-    openDuePractice(dueReviews.value[0]);
-    return;
-  }
-  if (primary.value.kind === "practice" && primary.value.rec) {
-    openPractice(primary.value.rec);
-    return;
-  }
-  if (primary.value.to) router.push(primary.value.to);
+  const { due, rec, to } = primary.value;
+  if (due) openDuePractice(due);
+  else if (rec) openPractice(rec);
+  else if (to) router.push(to);
 };
 
-const openPractice = (rec: Recommendation) => {
-  activeQId.value = rec.qId;
-  activeKpId.value = "";
-  activeRecommendationId.value = rec.recommendationId ?? null;
-  drawerVisible.value = true;
-};
-
+// 到期复习走 SELF，练习记录本身就是复习回执。刷新统一由 useStudyDataRefresh 触发。
 const openDuePractice = (due: DueReviewItem) => {
-  if (!due) return;
-  activeQId.value = due.qId;
-  activeKpId.value = due.kpId || "";
-  // 到期复习不落 recommendation 表，作答走 source=SELF；练习记录本身就是复习回执
-  activeRecommendationId.value = null;
-  drawerVisible.value = true;
-};
-
-/** 完成回调只负责关闭抽屉；刷新统一由 useStudyDataRefresh 触发，避免重复请求 */
-const onPracticeCompleted = () => {
-  drawerVisible.value = false;
+  if (due) openPractice({ qId: due.qId }, due.kpId || "");
 };
 
 onMounted(loadAll);

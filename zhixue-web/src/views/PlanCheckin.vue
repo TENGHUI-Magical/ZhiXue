@@ -150,11 +150,9 @@
     </el-card>
 
     <QuestionPracticeDrawer
-      v-model="drawerVisible"
-      :q-id="activeQId"
-      :kp-id="activeKpId"
-      :recommendation-id="activeRecommendationId"
-      @completed="onPracticeCompleted"
+      v-model="practiceVisible"
+      v-bind="practice"
+      @completed="practiceVisible = false"
     />
 
     <QuestionPracticeDrawer
@@ -170,6 +168,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { remaining, weekProgress } from "../utils/studySummary";
 import { addDays, formatDate, layerLabel, mondayOf, pad } from "../utils/format";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
@@ -197,10 +196,8 @@ const actionError = ref("");
 const recommendations = ref<Recommendation[]>([]);
 const recLoading = ref(false);
 const recError = ref("");
-const drawerVisible = ref(false);
-const activeQId = ref("");
-const activeKpId = ref("");
-const activeRecommendationId = ref<number | null>(null);
+const { practice, practiceVisible, openPractice } = usePracticeDrawer();
+
 const planDrawerVisible = ref(false);
 const planQId = ref("");
 const planKpId = ref("");
@@ -378,17 +375,6 @@ const loadRecommendations = async () => {
   } finally {
     recLoading.value = false;
   }
-};
-
-const openPractice = (rec: Recommendation) => {
-  activeQId.value = rec.qId;
-  activeKpId.value = "";
-  activeRecommendationId.value = rec.recommendationId ?? null;
-  drawerVisible.value = true;
-};
-
-const onPracticeCompleted = () => {
-  drawerVisible.value = false;
 };
 
 const shiftWeek = (offset: number) => {

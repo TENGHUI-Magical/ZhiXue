@@ -112,9 +112,9 @@
                   role="button"
                   tabindex="0"
                   :aria-label="`展开${chapter.label}，共 ${chapter.nodes.length} 个知识点`"
-                  @click="expandChapter(chapter.id)"
-                  @keydown.enter.prevent="expandChapter(chapter.id)"
-                  @keydown.space.prevent="expandChapter(chapter.id)"
+                  @click="chapterFilter = chapter.id"
+                  @keydown.enter.prevent="chapterFilter = chapter.id"
+                  @keydown.space.prevent="chapterFilter = chapter.id"
                 >
                   <rect
                     class="chapter-hit"
@@ -274,15 +274,14 @@
 
     <QuestionPracticeDrawer
       v-model="practiceVisible"
-      :q-id="practiceQId"
-      :kp-id="practiceKpId"
-      :recommendation-id="practiceRecommendationId"
+      v-bind="practice"
       @completed="practiceVisible = false"
     />
   </div>
 </template>
 
 <script setup lang="ts">
+import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { useDetailQuery } from "../composables/useDetailQuery";
 import { GRAPH_HEIGHT, GRAPH_WIDTH, graphLines, graphPoints, layoutChapters, neighbors } from "../utils/graphLayout";
 import { useGraphViewport } from "../composables/useGraphViewport";
@@ -321,11 +320,8 @@ const nodeNames = computed(() => new Map(nodes.value.map(node => [node.id, node.
 const { drawerVisible, detailLoading, detailError, detail, openDetail } = useDetailQuery(
   getKnowledgePoint, "知识点详情加载失败"
 );
-const practiceVisible = ref(false);
+const { practice, practiceVisible, openPractice } = usePracticeDrawer();
 const practiceLoading = ref(false);
-const practiceQId = ref("");
-const practiceKpId = ref("");
-const practiceRecommendationId = ref<number | null>(null);
 const chapterFilter = ref<number | null>(null);
 const activeId = ref("");
 const review = computed(() => prerequisitePath(activeId.value, nodes.value, edges.value, weakEvidence.value));
@@ -356,9 +352,6 @@ const {
 /** 种子误区可能含字面 \n（如 KP0501），归一化为真实换行后再渲染（见 utils/text） */
 const misconceptionText = computed(() => normalizeLineBreaks(detail.value?.misconception));
 
-const expandChapter = (chapterId: number) => {
-  chapterFilter.value = chapterId;
-};
 watch(chapterFilter, () => {
   activeId.value = "";
   drawerVisible.value = false;
@@ -401,17 +394,13 @@ const startPractice = async () => {
   if (!kpId || practiceLoading.value) return;
   practiceLoading.value = true;
   try {
-    const recommendations = await getRecommendations({ kpId, courseId: DEFAULT_COURSE_ID });
-    const first = recommendations[0];
+    const [first] = await getRecommendations({ kpId, courseId: DEFAULT_COURSE_ID });
     if (!first) {
       ElMessage.info("该知识点暂无推荐练习");
       return;
     }
-    practiceQId.value = first.qId;
-    practiceKpId.value = kpId;
-    practiceRecommendationId.value = first.recommendationId ?? null;
     drawerVisible.value = false;
-    practiceVisible.value = true;
+    openPractice(first, kpId);
   } catch (e) {
     ElMessage.error((e as Error).message || "练习加载失败，请重试");
   } finally {
@@ -529,7 +518,9 @@ onMounted(load);
   transform: scale(0.97);
 }
 .graph-controls button:focus-visible,
-.chapter-back:focus-visible {
+.chapter-back:focus-visible,
+.node-tag:focus-visible,
+.prereq button:focus-visible {
   outline: 2px solid var(--app-primary);
   outline-offset: 2px;
 }
@@ -682,10 +673,6 @@ onMounted(load);
     border-color var(--app-dur-fast) var(--app-ease-standard),
     box-shadow var(--app-dur-fast) var(--app-ease-standard);
 }
-.node-tag:focus-visible {
-  outline: 2px solid var(--app-primary);
-  outline-offset: 2px;
-}
 .prereq {
   margin: 16px 0;
   padding: 14px 16px;
@@ -711,7 +698,6 @@ onMounted(load);
   cursor: pointer;
   overflow-wrap: anywhere;
 }
-.prereq button:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; }
 .kp-title {
   margin: 0 0 10px;
   font-size: var(--app-fs-lg);

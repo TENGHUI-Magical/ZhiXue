@@ -84,7 +84,7 @@
 
     <QuestionPracticeDrawer
       v-model="practiceVisible"
-      :q-id="practiceQId"
+      :q-id="practice.qId"
       :kp-id="selectedKpId"
       @completed="practiceVisible = false"
     />
@@ -92,6 +92,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { chapterIndex } from "../utils/studySummary";
 import { layerLabel } from "../utils/format";
 import { computed, onMounted, ref, watch } from "vue";
@@ -131,8 +132,7 @@ const metaError = ref("");
 const questionsByKp = ref<Map<string, QuestionBrief[]>>(new Map());
 const questionErrors = ref<Record<string, string>>({});
 const selectedKpId = ref("");
-const practiceVisible = ref(false);
-const practiceQId = ref("");
+const { practice, practiceVisible, openPractice } = usePracticeDrawer();
 const inFlight = new Set<string>();
 
 const chapterMeta = computed(() => chapterIndex(chapters.value));
@@ -220,8 +220,7 @@ const selectKp = (id?: string) => {
 
 const startPractice = (question: QuestionBrief) => {
   if (!question.qId) return;
-  practiceQId.value = question.qId;
-  practiceVisible.value = true;
+  openPractice({ qId: question.qId });
 };
 
 const load = async () => {

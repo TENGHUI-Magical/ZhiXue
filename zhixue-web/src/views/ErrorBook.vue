@@ -87,7 +87,7 @@
                 v-if="row.qId && row.kpId"
                 link
                 type="primary"
-                @click="openPractice(row as ErrorRecordItem)"
+                @click="practiceError(row as ErrorRecordItem)"
               >
                 开始练习
               </el-button>
@@ -137,7 +137,7 @@
               v-if="row.qId && row.kpId"
               link
               type="primary"
-              @click="openPractice(row)"
+              @click="practiceError(row)"
             >
               开始练习
             </el-button>
@@ -159,9 +159,8 @@
     </PageState>
 
     <QuestionPracticeDrawer
-      v-model="drawerVisible"
-      :q-id="activeQId"
-      :kp-id="activeKpId"
+      v-model="practiceVisible"
+      v-bind="practice"
       @completed="onPracticeCompleted"
     />
 
@@ -185,6 +184,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { useDetailQuery } from "../composables/useDetailQuery";
 import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
@@ -216,9 +216,7 @@ const { page, records, total, loading, error, load } = usePagedQuery(
   "错题列表加载失败"
 );
 const kpOptions = ref<{ kpId: string; name: string }[]>([]);
-const drawerVisible = ref(false);
-const activeQId = ref("");
-const activeKpId = ref("");
+const { practice, practiceVisible, openPractice } = usePracticeDrawer();
 const { drawerVisible: detailVisible, detailLoading, detailError, detail, openDetail } = useDetailQuery(
   (row: ErrorRecordItem) => getErrorRecord(row.logId), "错题详情加载失败", "错题详情不存在"
 );
@@ -248,14 +246,12 @@ const resetFilters = () => {
   status.value = "";
   search();
 };
-const openPractice = (row: ErrorRecordItem) => {
+const practiceError = (row: ErrorRecordItem) => {
   if (!row.qId || !row.kpId) {
     ElMessage.warning("这条错题缺少题目编号，无法直接练习");
     return;
   }
-  activeQId.value = row.qId;
-  activeKpId.value = row.kpId;
-  drawerVisible.value = true;
+  openPractice({ qId: row.qId }, row.kpId);
 };
 
 /** 未关联题库题目的错题：去诊断台重新录入，并带上知识点预选与原文（含选项） */
@@ -292,13 +288,13 @@ const loadKpOptions = async () => {
 
 /** 抽屉关闭后刷新：练习会写 practice 记录并可能更新错题状态，列表不能停留在旧值 */
 const onPracticeCompleted = () => {
-  drawerVisible.value = false;
+  practiceVisible.value = false;
   void load();
 };
 
 /** 其它页面（诊断台/找题/计划）完成练习时同样回流，避免“练完回来还是旧列表” */
 useStudyDataRefresh(() => {
-  if (!drawerVisible.value) void load();
+  if (!practiceVisible.value) void load();
 });
 
 onMounted(() => {

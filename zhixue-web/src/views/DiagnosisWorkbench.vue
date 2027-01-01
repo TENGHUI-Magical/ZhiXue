@@ -285,15 +285,16 @@
 
     <QuestionPracticeDrawer
       v-model="practiceVisible"
-      :q-id="practiceQId"
+      :q-id="practice.qId"
       :kp-id="selectedKpId"
-      :recommendation-id="practiceRecommendationId"
+      :recommendation-id="practice.recommendationId"
       @completed="onPracticeCompleted"
     />
   </div>
 </template>
 
 <script setup lang="ts">
+import { usePracticeDrawer } from "../composables/usePracticeDrawer";
 import { useExplainStream } from "../composables/useExplainStream";
 import { layerLabel } from "../utils/format";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -391,9 +392,7 @@ const questions = ref<Recommendation[]>([]);
 const recommendLoading = ref(false);
 /** 推荐请求失败时提供可点重试出口，避免「失败」与「无推荐」在界面上不可区分 */
 const recommendFailed = ref(false);
-const practiceVisible = ref(false);
-const practiceQId = ref("");
-const practiceRecommendationId = ref<number | null>(null);
+const { practice, practiceVisible, openPractice } = usePracticeDrawer();
 const errorMsg = ref("");
 const {
   explainText, explainBox, sources, sourceKey, degraded, degradeLevel, degradeLabel,
@@ -905,12 +904,6 @@ const ensureRecord = async (seq: number) => {
   if (seq !== explainRunSeq) return;
   logId.value = id;
   return id;
-};
-
-const openPractice = (question: Recommendation) => {
-  practiceQId.value = question.qId;
-  practiceRecommendationId.value = question.recommendationId ?? null;
-  practiceVisible.value = true;
 };
 
 const onPracticeCompleted = async () => {
