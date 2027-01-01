@@ -21,9 +21,10 @@ export function usePagedQuery<T>(
     return run(() => query({ page: page.value, size: LIST_PAGE_SIZE }), result => {
       records.value = result.records ?? [];
       total.value = result.total ?? 0;
-      // 评阅完成后末页可能变空，此时分页器也会随空状态消失。
+      // 多人评阅可能一次清空多页。按服务端总数直达末页，若总数滞后仍保证页码递减。
       if (backtrack && !records.value.length && page.value > 1) {
-        page.value--;
+        const last = Math.max(1, Math.ceil(total.value / LIST_PAGE_SIZE));
+        page.value = Math.min(page.value - 1, last);
         return load();
       }
     });

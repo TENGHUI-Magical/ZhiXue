@@ -35,7 +35,7 @@ test("只有开启退页的评阅队列才回退到有记录的页，首页空�
     }, "加载失败", { backtrack });
     query.page.value = 3;
     await query.load();
-    assert.deepEqual(calls, backtrack ? [3, 2, 1] : [3]);
+    assert.deepEqual(calls, backtrack ? [3, 1] : [3]);
     assert.equal(query.page.value, backtrack ? 1 : 3);
     assert.equal(query.loading.value, false);
   }
@@ -56,4 +56,17 @@ test("失败时保留上次列表，重试成功清除错误", async () => {
   await query.load();
   assert.equal(query.error.value, "");
   assert.equal(query.loading.value, false);
+});
+
+test("评阅队列批量变短时按总数直接定位最后一页", async () => {
+  const calls = [];
+  const query = usePagedQuery(async ({ page }) => {
+    calls.push(page);
+    return { records: page === 2 ? ["保留记录"] : [], total: 11 };
+  }, "加载失败", { backtrack: true });
+  query.page.value = 80;
+  await query.load();
+  assert.deepEqual(calls, [80, 2]);
+  assert.equal(query.page.value, 2);
+  assert.deepEqual(query.records.value, ["保留记录"]);
 });
