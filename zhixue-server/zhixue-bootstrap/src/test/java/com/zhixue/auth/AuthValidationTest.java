@@ -30,6 +30,19 @@ class AuthValidationTest {
     }
 
     @Test
+    void propertyInvalidCredentialsAlwaysReturnBusinessErrorInAnHttpSuccessEnvelope() throws Exception {
+        for (String name : java.util.List.of("", "  ", "student", "x".repeat(50), "x".repeat(51))) {
+            for (int length : new int[]{0, 5, 6, 64, 65}) {
+                if (!name.isBlank() && name.length() <= 50 && length >= 6 && length <= 64) continue;
+                var body = "{\"username\":\"" + name + "\",\"password\":\"" + "x".repeat(length) + "\"}";
+                var result = mockMvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                                .content(body)).andExpect(status().isOk()).andReturn();
+                assertThat(result.getResponse().getContentAsString()).contains("\"code\":40000");
+            }
+        }
+    }
+
+    @Test
     void usernameLongerThanDatabaseColumnIsRejected() throws Exception {
         // 口令为测试固定值（满足 6—64 长度即可），非生产示例
         String body = "{\"username\":\"" + "x".repeat(51) + "\",\"password\":\"123456\"}";

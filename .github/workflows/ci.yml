@@ -65,6 +65,11 @@ jobs:
       - run: npm ci
       # package.json 的 build 含 vue-tsc 类型检查
       - run: npm run build
+      # 构建继续使用原版本。单测直接导入 .ts，使用与本地测试一致的 Node 主版本。
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+      - run: npm run test:unit
 
   e2e:
     name: 前端 E2E（Playwright + Edge + axe）
@@ -187,3 +192,8 @@ jobs:
         run: python -m compileall -q app
       - name: Unit tests
         run: python -m pytest -q
+      - name: 题库与离线工具回归
+        working-directory: .
+        run: |
+          python -m unittest discover -s zhixue-server/tools/content -p 'test*.py'
+          python -m unittest discover -s tools -p 'test_tool_properties.py'

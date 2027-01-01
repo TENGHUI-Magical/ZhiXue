@@ -229,6 +229,10 @@ html[data-theme="glass-dark"] .header {
   background: color-mix(in srgb, var(--app-surface) 88%, transparent);
   box-shadow: inset 0 1px 0 var(--app-glass-edge-hi);
 }
+/* 浅色顶栏的辅助文字已使用弱化色，再叠加透明度会使小字号面包屑对比度不足。 */
+html[data-theme="glass"] .header .crumb-group {
+  opacity: 1;
+}
 html[data-theme="glass"] .title,
 html[data-theme="glass-dark"] .title {
   font-weight: 600;

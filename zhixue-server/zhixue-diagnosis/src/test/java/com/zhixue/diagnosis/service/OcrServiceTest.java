@@ -121,6 +121,61 @@ class OcrServiceTest {
      * 旧实现会因“扩展名非法 → 回落到 Content-Type 推断 jpg”而放行任意字节。
      */
     @Test
+    void propertyRacingUploadsKeepOnlyWinningTaskAndNeverLeaveAnImage(@TempDir Path root) throws IOException {
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "saveDir", root.toString());
+        var winner = new OcrTask();
+        winner.setTaskId("first");
+        when(ocrTaskMapper.insert(any(OcrTask.class)))
+                .thenThrow(new org.springframework.dao.DuplicateKeyException("token"));
+        for (String ext : java.util.List.of("png", "jpg", "jpeg")) {
+            for (int n : new int[]{1, 100, 1024}) {
+                when(ocrTaskMapper.selectOne(any())).thenReturn(null, winner);
+                var image = new MockMultipartFile("file", "a." + ext, "image/" + ext, new byte[n]);
+                assertThat(service.submit(image, ext + n, 8L)).isEqualTo("first");
+                try (var files = java.nio.file.Files.walk(root)) {
+                    assertThat(files.filter(java.nio.file.Files::isRegularFile).toList()).isEmpty();
+                }
+            }
+        }
+    }
+
+    @Test
+    void propertyOnlyOwnerCanPollEveryOcrStateAndRawTextWinsOverStem() {
+        var task = new OcrTask();
+        task.setTaskId("id");
+        task.setUserId(8L);
+        when(ocrTaskMapper.selectById("id")).thenReturn(task);
+        for (String state : java.util.List.of("PENDING", "RUNNING", "SUCCESS", "FAILED")) {
+            task.setStatus(state);
+            for (long other : new long[]{0, 7, 9, 9012}) {
+                assertThatThrownBy(() -> service.getTask("id", other)).isInstanceOf(BizException.class);
+            }
+            task.setResultJson("{\"rawText\":\"完整原文\",\"stem\":\"题干\"}");
+            assertThat(service.getTask("id", 8L).ocrText()).isEqualTo("完整原文");
+            task.setResultJson("{\"stem\":\"题干\"}");
+            assertThat(service.getTask("id", 8L).ocrText()).isEqualTo("题干");
+        }
+    }
+
+    @Test
+    void propertyLimitsAndInvalidTypesRejectBeforeStorage() {
+        for (int bytes : new int[]{32, 512, 1024 * 1024, 2 * 1024 * 1024}) {
+            org.springframework.test.util.ReflectionTestUtils.setField(service, "maxImageBytes", (long) bytes);
+            String label = bytes < 1024 * 1024 ? bytes + " 字节" : bytes / 1024 / 1024 + "MB";
+            for (String ext : java.util.List.of("jpg", "JPG", "png", "jpeg")) {
+                var image = new MockMultipartFile("file", "a." + ext, "image/jpeg", new byte[bytes+1]);
+                assertThatThrownBy(() -> service.submit(image, "token", 8L))
+                        .isInstanceOf(BizException.class).hasMessageContaining(label);
+            }
+        }
+        for (String ext : java.util.List.of("txt", "pdf", "jpg.exe", "gif")) {
+            var image = new MockMultipartFile("file", "a." + ext, "image/jpeg", new byte[]{1});
+            assertThatThrownBy(() -> service.submit(image, "token", 8L)).isInstanceOf(BizException.class);
+        }
+        org.mockito.Mockito.verifyNoInteractions(ocrTaskMapper);
+    }
+
+    @Test
     void disguisedNonImageFileIsRejectedEvenWithImageContentType() {
         MockMultipartFile txt = new MockMultipartFile("file", "note.txt", "image/jpeg",
                 "hello".getBytes(StandardCharsets.UTF_8));

@@ -37,6 +37,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PracticeRecordMapperSqlTest {
 
     @Test
+    void propertyNonScriptQueriesBindBothOwnersAndKeepValidComparisonOperators() {
+        var config = new MybatisConfiguration();
+        config.addMapper(PracticeRecordMapper.class);
+        for (String id : List.of("selectQuestionSignals", "selectPracticedQids", "selectDistinctQidsByUser")) {
+            for (long account : List.of(75613L, 99887766L)) {
+                var args = params("userId", account, "courseId", 61378L, "since", null);
+                var statement = config.getMappedStatement(PracticeRecordMapper.class.getName() + "." + id);
+                var bound = statement.getBoundSql(args);
+                var sql = bound.getSql();
+                assertFalse(sql.contains("&lt;") || sql.contains("&gt;") || sql.contains(Long.toString(account)), id);
+                var keys = bound.getParameterMappings().stream().map(p -> p.getProperty()).toList();
+                assertTrue(keys.contains("userId"), id);
+                if (!id.equals("selectDistinctQidsByUser")) {
+                    assertTrue(keys.contains("courseId") && sql.contains("qb.q_id IS NULL"), id);
+                }
+                if (!id.equals("selectPracticedQids")) assertTrue(sql.contains("<>"), id);
+            }
+        }
+    }
+
+    @Test
     void everySelectAnnotationParses() {
         XMLLanguageDriver driver = new XMLLanguageDriver();
         MybatisConfiguration configuration = new MybatisConfiguration();
@@ -54,6 +75,32 @@ class PracticeRecordMapperSqlTest {
             parsed++;
         }
         assertTrue(parsed >= 10, "应至少解析 10 条注解 SQL，实际 " + parsed);
+    }
+
+    @Test
+    void propertyEveryFilterShapeBindsValuesWithoutXmlResidueOrWrongIndexHints() throws IOException {
+        var config = new MybatisConfiguration();
+        config.addMapper(PracticeRecordMapper.class);
+        var indexes = practiceRecordIndexKeys();
+        for (int count : List.of(1, 3, 50, 500)) {
+            List<String> questions = java.util.stream.IntStream.range(0, count)
+                    .mapToObj(i -> "Q_MARKER_" + i).toList();
+            for (boolean scoped : List.of(true, false)) {
+                for (boolean window : List.of(true, false)) {
+                    var args = params("qIds", questions, "userIds", scoped ? List.of(11L, 12L) : List.of(),
+                            "userId", scoped ? 11L : null, "halfLifeDays", 30.0, "now", null,
+                            "since", window ? java.time.LocalDateTime.of(2026, 1, 1, 0, 0) : null);
+                    for (String id : List.of("aggregateByUser", "aggregateByUserKp", "aggregateErrorType")) {
+                        String sql = sqlOf(config, id, args);
+                        assertFalse(sql.contains("Q_MARKER_") || sql.contains("&lt;") || sql.contains("&gt;"), id);
+                        assertTrue(sql.chars().filter(c -> c == '?').count() >= count, id);
+                        org.junit.jupiter.api.Assertions.assertEquals(scoped, sql.contains("idx_user_window"), id);
+                        Matcher hints = Pattern.compile("(?i)INDEX\\s*\\((idx_\\w+)\\)").matcher(sql);
+                        while (hints.find()) assertTrue(indexes.contains(hints.group(1)), hints.group(1));
+                    }
+                }
+            }
+        }
     }
 
     @Test

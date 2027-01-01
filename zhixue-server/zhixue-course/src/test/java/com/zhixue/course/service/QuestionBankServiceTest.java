@@ -134,6 +134,24 @@ class QuestionBankServiceTest {
     }
 
     @Test
+    void propertyMalformedOptionsNeverExposeAnswersOrDiscardTheQuestion() {
+        var q = new QuestionBank();
+        q.setQId("Q");
+        q.setQuestionType("单选");
+        q.setAnswerText("不可见答案");
+        q.setAnalysisText("不可见解析");
+        q.setQuestionText("题干");
+        when(questionBankMapper.selectById("Q")).thenReturn(q);
+        for (String json : new String[]{null, "", "{", "false", "{}", "[1]", "[\"A\"]", "[{\"key\":"}) {
+            q.setOptionsJson(json);
+            var detail = service.getDetail("Q");
+            assertEquals(List.of(), detail.options(), json);
+            String result = new ObjectMapper().writeValueAsString(detail);
+            org.junit.jupiter.api.Assertions.assertTrue(result.contains("题干") && !result.contains("不可见"), json);
+        }
+    }
+
+    @Test
     void dirtyOptionsJsonDegradesToEmpty() {
         QuestionBank question = new QuestionBank();
         question.setQId("Q_0202");

@@ -25,8 +25,6 @@ const revision = ref(0);
 const lastChange = ref<StudyChange | null>(null);
 /** 订阅者集合：每个组件的 handler */
 const subscribers = new Set<(change: StudyChange) => void>();
-/** 微任务挂起标记 */
-let flushScheduled = false;
 
 /** 只读版本号：需要在模板里显示"已更新"提示时可订阅 */
 export const studyDataRevision = readonly(revision);
@@ -36,16 +34,13 @@ export const lastStudyChange = readonly(lastChange);
 export const notifyStudyDataChanged = (change: StudyChange): void => {
   lastChange.value = change;
   revision.value += 1;
-  // 逐个派发到所有订阅者，同 tick 多次 notify 也能每个都收到
-  if (!flushScheduled) {
-    flushScheduled = true;
-    queueMicrotask(() => {
-      flushScheduled = false;
-      const snapshot = [...subscribers];
-      const c = lastChange.value;
-      if (c) snapshot.forEach((fn) => fn(c));
-    });
-  }
+  // 每次通知保留自己的事件。派发前已卸载的组件和刚订阅的组件都不接收旧事件。
+  const snapshot = [...subscribers];
+  queueMicrotask(() => {
+    for (const handler of snapshot) {
+      if (subscribers.has(handler)) handler(change);
+    }
+  });
 };
 
 /**

@@ -234,6 +234,20 @@ class RepairPriorityServiceTest {
      * 期望值独立手算写死，不用被测类计算。
      */
     @Test
+    void propertyUrgencyDependsOnLastCorrectTimeDespiteAdditionalMistakes() {
+        when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(kp("KP0501", 1)));
+        for (int days : List.of(0, 1, 7, 29, 30, 31, 60, 90)) {
+            for (int wrong : List.of(0, 1, 3, 12)) {
+                when(practiceRecordMapper.selectKpSignals(anyLong(), anyLong())).thenReturn(List.of(
+                        signal("KP0501", wrong, "CONCEPT_CONFUSION", NOW.minusDays(days))));
+                var priority = service.rank(2L, 1L, NOW).priorityByKp().get("KP0501");
+                assertThat(priority.daysSinceLastCorrect()).isEqualTo(days);
+                assertThat(priority.urgency()).isCloseTo(1 - Math.pow(.5, days / 30.0), within(1e-4));
+            }
+        }
+    }
+
+    @Test
     void recentErrorWithoutRecentCorrectIsUrgent() {
         when(courseService.listActiveKnowledgePoints(1L)).thenReturn(List.of(
                 kp("KP0501", 1), kp("KP0502", 2)));

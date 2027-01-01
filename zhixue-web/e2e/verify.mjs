@@ -9,6 +9,9 @@
  * 脚本会在 5174 未启动时自动拉起 Vite，结束后关闭。
  */
 import { chromium } from 'playwright-core'
+import { transportProperties, layoutProperties, requestProperties } from './regression-properties.mjs'
+import { prewarmTargets, recordLoad, reportReloads } from './monitor.mjs'
+import { viewProperties } from './view-properties.mjs'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -284,7 +287,7 @@ const PREWARM_BUDGET_MS = Number(process.env.E2E_PREWARM_BUDGET_MS || 120000)
 const prewarmLog = []
 async function prewarmModules() {
   const started = Date.now()
-  for (const target of ['/', '/src/main.ts', '/src/App.vue']) {
+  for (const target of prewarmTargets(fs.readdirSync('src/views'))) {
     const t0 = Date.now()
     try {
       const res = await fetch(BASE + target, { signal: AbortSignal.timeout(PREWARM_BUDGET_MS) })
@@ -334,17 +337,12 @@ function watchPage(page, label) {
   }
   page.on('load', () => {
     const record = { at: Date.now(), iso: new Date().toISOString(), url: page.url(), phase: currentStage }
-    state.loads.push(record)
-    state.lastLoadAt = record.at
+    recordLoad(state, record, reloadEvents)
     // 用 Navigation Timing 区分「整页 reload」与「普通导航」（同 URL 重新 goto 不算 reload）
     page.evaluate(() => {
       const nav = performance.getEntriesByType('navigation')[0]
       return nav ? nav.type : ''
     }).then((type) => { record.navType = type }).catch(() => {})
-    if (state.watching) {
-      state.violations.push(record)
-      reloadEvents.push(record)
-    }
   })
   page.on('framenavigated', (frame) => {
     if (frame === page.mainFrame()) state.lastNavAt = Date.now()
@@ -363,14 +361,7 @@ function pageStateOf(page) {
 
 /** 断言期间发生整页 reload：该段直接判红（重试吸收不能当成没事） */
 function finalizeReloadViolations() {
-  for (const state of pageStates) {
-    if (!state.violations.length) continue
-    check(
-      `运行期整页 reload：${state.label}`,
-      false,
-      `共 ${state.violations.length} 次：${state.violations.map((v) => `${v.iso}@${v.url}（阶段：${v.phase}）`).join(' | ')}`
-    )
-  }
+  reportReloads(pageStates, check)
 }
 
 async function capturePageState(page) {
@@ -957,6 +948,22 @@ try {
   setStage('预热')
   await warmUpRoutes()
 
+  setStage('属性回归')
+  await viewProperties({ browser, newContext, open, check, plans, portrait, errorPage, reviewsPage })
+  for (const theme of ['glass', 'glass-dark']) {
+    const ctx = await newContext(browser, 'STUDENT', theme, { width: 1280, height: 844 })
+    try {
+      const probe = await ctx.newPage()
+      await layoutProperties({ page: probe, open, check, theme })
+      if (theme === 'glass') {
+        await transportProperties(probe, check)
+        await requestProperties(probe, check, open)
+      }
+    } finally {
+      await ctx.close()
+    }
+  }
+
   // ---------- 学生桌面 ----------
   setStage('学生桌面')
   const studentCtx = await newContext(browser, 'STUDENT', 'glass', { width: 1440, height: 900 })
@@ -1183,6 +1190,12 @@ try {
   await checkNext('画像：结论含掌握度', async () => (await page.locator('.hero-title').innerText()).includes('掌握度'))
 
   await open(page, '/plan')
+  const checkins = []
+  page.on('request', req => {
+    if (req.method() === 'POST' && /\/api\/plans\/\d+\/checkin$/.test(req.url())) {
+      checkins.push(req.postDataJSON())
+    }
+  })
   await checkNext('计划：7 天卡片', async () => (await page.locator('.day-card').count()) === 7)
   await page.getByRole('button', { name: '上一周' }).click(); await sleep(500)
   await checkNext('计划：非本周使用“该周”文案', async () => (await page.locator('.brief-eyebrow').innerText()).includes('该周'))
@@ -1267,6 +1280,11 @@ try {
   await page.locator('.el-message-box').getByRole('button', { name: '仅记录', exact: true }).click()
   await sleep(1500)
   const completedReloads = plansRequestCount - plansBeforeRecordOnly
+  check('打卡序列的耗时由服务端决定，每次新提交有独立令牌',
+    checkins.length >= 3 && checkins.some(p => p.answered) && checkins.some(p => !p.answered)
+      && checkins.every(p => p.costSeconds == null && p.clientToken)
+      && new Set(checkins.map(p => p.clientToken)).size === checkins.length,
+    JSON.stringify(checkins.map(p => [p.qId, p.answered, p.costSeconds])))
   check(
     '抽屉：切题后关闭不重复上报 completed',
     completedReloads === 1,
@@ -1612,7 +1630,10 @@ try {
   for (const testCase of [
     { name: 'OCR：高置信识别自动匹配并生成讲解', confidence: 0.95, automatic: true },
     { name: 'OCR：整题分数较高但局部低分时先核对', confidence: 0.814, lines: [{ score: 0.7327 }, { score: 0.9 }], automatic: false },
-    { name: 'OCR：低置信识别明确等待人工核对', confidence: 0.5, automatic: false }
+    { name: 'OCR：低置信识别明确等待人工核对', confidence: 0.5, automatic: false },
+    ...[0.7499, 0.75, 0.7501].map(confidence => ({
+      name: 'OCR 置信度边界 ' + confidence, confidence, automatic: confidence >= 0.75
+    }))
   ]) {
     ocrConfidence = testCase.confidence
     ocrLines = testCase.lines
@@ -1623,10 +1644,15 @@ try {
     await page.locator('.ocr-upload input[type="file"]').setInputFiles({
       name: 'question.png', mimeType: 'image/png', buffer: Buffer.from('mock-image')
     })
-    await waitFor(async () => (await page.locator('textarea').first().inputValue()) === ocrStem)
-    await sleep(300)
-    const followUp = await page.locator('.ocr-follow-up').innerText().catch(() => '')
-    const generated = (await page.locator('.explain-text').innerText().catch(() => '')).includes('本题讲解')
+    const received = await waitFor(async () => (await page.locator('textarea').first().inputValue()) === ocrStem)
+    if (!received) throw new Error(testCase.name + ' 未收到本次 OCR 题干')
+    if (testCase.automatic) {
+      await waitFor(async () => (await page.locator('.explain-text').allTextContents()).join('').includes('本题讲解'))
+    } else {
+      await sleep(300)
+    }
+    const followUp = (await page.locator('.ocr-follow-up').allTextContents()).join('')
+    const generated = (await page.locator('.explain-text').allTextContents()).join('').includes('本题讲解')
     const actual = {
       mapRequests: mapRequestCount - mapBeforeOcr,
       explainRequests: explainRequestCount - explainBeforeOcr,
@@ -1799,7 +1825,9 @@ try {
 
   // 登录页 40100 是“用户名或密码错误”，只能出现一次表单侧提示；不能再叠加“登录已过期”式全局提示
   const badLoginCtx = await newContext(browser, 'STUDENT', 'glass', { width: 1440, height: 900 }, { token: false })
+  const submittedUsers = []
   await badLoginCtx.route('**/api/auth/login', async (route) => {
+    submittedUsers.push(route.request().postDataJSON().username)
     await route.fulfill({
       status: 200, contentType: 'application/json',
       body: JSON.stringify({ code: 40100, message: '用户名或密码错误', timestamp: Date.now() })
@@ -1808,13 +1836,14 @@ try {
   const badLoginPage = await badLoginCtx.newPage()
   await badLoginPage.goto(BASE + '/login', { waitUntil: 'domcontentloaded' })
   await badLoginPage.waitForSelector('.login-card input', { timeout: 15000 })
-  await badLoginPage.locator('.login-card input').nth(0).fill('2023034743010')
+  await badLoginPage.locator('.login-card input').nth(0).fill('  2023034743010　')
   await badLoginPage.locator('.login-card input').nth(1).fill('wrong-password')
   await badLoginPage.getByRole('button', { name: '登录' }).click()
   await sleep(600)
   const badLoginMessages = await badLoginPage.locator('.el-message').allInnerTexts()
   const badLoginUrl = new URL(badLoginPage.url())
   const badLoginWarning = await badLoginPage.locator('.el-message--warning').count()
+  check('登录提交去除账号两端空白', submittedUsers.length === 1 && submittedUsers[0] === '2023034743010')
   check(
     '登录：40100 只提示一次且不改写登录页 URL',
     badLoginMessages.length === 1
@@ -1823,6 +1852,18 @@ try {
       && badLoginUrl.pathname === '/login' && badLoginUrl.search === '',
     JSON.stringify({ messages: badLoginMessages, warning: badLoginWarning, url: badLoginPage.url() })
   )
+  for (const [width, gap] of [[375, ' '], [430, '　'], [768, '   ']]) {
+    await badLoginPage.setViewportSize({ width, height: 812 })
+    await badLoginPage.locator('.login-card input').first().fill(gap)
+    await badLoginPage.getByRole('button', { name: '登录' }).click()
+    const layout = await badLoginPage.evaluate(() => ({
+      height: document.querySelector('.login-page').getBoundingClientRect().height,
+      font: parseFloat(getComputedStyle(document.querySelector('.login-card input')).fontSize),
+      overflow: document.documentElement.scrollWidth - innerWidth
+    }))
+    check('空白账号不发送请求且登录页适合触屏 ' + width, submittedUsers.length === 1 &&
+      layout.height >= 811 && layout.overflow <= 1 && (width >= 768 || layout.font >= 16), JSON.stringify(layout))
+  }
   await badLoginCtx.close()
 
   // 角色守卫
@@ -1933,6 +1974,21 @@ try {
     const textarea = tpage.locator('.review-drawer textarea')
     return await textarea.inputValue() === '' && await textarea.isEditable()
   })
+  let reviewWrites = 0
+  tpage.on('request', req => {
+    if (req.method() === 'POST' && req.url().includes('/api/teacher/reviews/')) reviewWrites++
+  })
+  const form = tpage.locator('.review-drawer')
+  for (const i of [0, 2, 4]) {
+    await form.locator('.score-pill').nth(i).click()
+    await form.locator('textarea').fill('模拟评语' + i)
+    await form.getByRole('button', { name: '提交评阅', exact: true }).click()
+    const dialog = tpage.locator('.el-message-box')
+    await dialog.getByRole('button', { name: '再检查一下' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    check('评阅取消确认不提交且保留评语 ' + (i + 1), reviewWrites === 0 &&
+      await form.locator('textarea').inputValue() === '模拟评语' + i)
+  }
   await tpage.keyboard.press('Escape'); await sleep(300)
   await tpage.locator('.status-select').click()
   await tpage.locator('.el-select-dropdown__item:visible').filter({ hasText: '已评阅' }).click()

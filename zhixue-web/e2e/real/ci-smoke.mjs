@@ -31,6 +31,7 @@ import net from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
+import { waitBackendHealthy } from './health.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const WEB_DIR = path.resolve(HERE, '../..')
@@ -289,62 +290,6 @@ async function waitFor(name, url, timeoutMs, check) {
   throw new Error(`${name} 等待超时（${Math.round(timeoutMs / 1000)}s），最后状态：${last}`)
 }
 
-async function waitBackendHealthy() {
-  // /api/system/health 是编排探针，默认匿名可达（SaTokenConfigure 白名单）。
-  // 优先匿名探测，避免健康等待被演示账号登录状态绑架；若部署重新收紧为需登录
-  // （返回 40100），再登录换 token 重试，兼容两种口径。窗口 180s 与 db/redis=UP
-  // 断言强度不变。生产 profile 可能隐藏组件明细，此时按 status 判定（见下）。
-  const deadline = Date.now() + 180000
-  let health = null
-  let token = null
-  let last = ''
-  while (Date.now() < deadline) {
-    try {
-      const headers = token ? { satoken: token } : {}
-      const res = await fetch(`${BACKEND}/api/system/health`, {
-        headers,
-        signal: AbortSignal.timeout(5000)
-      })
-      const body = await res.text()
-      let json = null
-      try { json = JSON.parse(body) } catch { /* 非 JSON：按未就绪重试 */ }
-      if (json?.code === 40100 && !token) {
-        // 该部署把 health 收紧为需登录：用公开登录接口换 token 后重试
-        const lr = await fetch(`${BACKEND}/api/auth/login`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: STUDENT, password: DEMO_PASSWORD }),
-          signal: AbortSignal.timeout(5000)
-        })
-        const lj = await lr.json().catch(() => null)
-        if (lj?.code === 0 && lj?.data?.token) {
-          token = lj.data.token
-        } else {
-          last = `health=40100 且登录失败 HTTP ${lr.status}: ${JSON.stringify(lj)?.slice(0, 160)}`
-        }
-      } else if (json?.code === 40100) {
-        token = null // token 失效，下轮匿名重试 / 重新登录
-        last = `HTTP ${res.status}: ${body.slice(0, 200)}`
-      } else if (json?.code === 0 && json.data?.db === 'UP' && json.data?.redis === 'UP') {
-        health = json.data
-        break
-      } else if (json?.code === 0 && json.data?.status === 'UP') {
-        // prod 收敛了组件明细（db/redis/ai = HIDDEN）：status=UP 即可判定依赖健康
-        health = json.data
-        break
-      } else {
-        last = `HTTP ${res.status}: ${body.slice(0, 200)}`
-      }
-    } catch (e) {
-      last = e.message
-    }
-    await sleep(500)
-  }
-  if (!health) throw new Error(`后端健康检查 等待超时（180s），最后状态：${last}`)
-  log(`  健康检查通过：status=${health.status} db=${health.db} redis=${health.redis} ai=${health.ai}`)
-  return health
-}
-
 async function startServers() {
   if (await portInUse(BACKEND_PORT)) throw new Error(`端口 ${BACKEND_PORT} 已被占用，先停掉旧后端再跑（禁止复用未知进程）`)
   if (await portInUse(WEB_PORT)) throw new Error(`端口 ${WEB_PORT} 已被占用，先停掉旧 Vite 再跑（禁止复用未知进程）`)
@@ -369,7 +314,7 @@ async function startServers() {
   }), 'backend')
   backendProc.on('close', (code) => { if (!cleaned && code !== 0) serverErrors.push(`backend 提前退出 code=${code}`) })
 
-  await waitBackendHealthy()
+  await waitBackendHealthy({ backend: BACKEND, username: STUDENT, password: DEMO_PASSWORD, log, sleep })
 
   const viteBin = path.join(WEB_DIR, 'node_modules', 'vite', 'bin', 'vite.js')
   if (!fs.existsSync(viteBin)) throw new Error(`缺少 Vite：${viteBin}（先 npm ci）`)

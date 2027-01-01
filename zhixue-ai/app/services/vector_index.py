@@ -123,7 +123,8 @@ def chunk_text(text: str, kp_id: str, size: int | None = None,
         return [Chunk(f"{kp_id}#1", kp_id, "", None, None, "", clean)]
 
     # 先按句子边界切，再拼到目标长度；句子过长时硬切（不在这里做重叠，统一在末尾处理）
-    pieces = [p.strip() for p in re.split(r"(?<=[。！？!?；;])", clean) if p.strip()]
+    # 空白已经由 _clean 统一。逐句 strip 会吞掉标点后的空格，尤其是 SQL 语句间的分隔。
+    pieces = [p for p in re.split(r"(?<=[。！？!?；;])", clean) if p]
     if not pieces:
         pieces = [clean]
     chunks: list[str] = []
@@ -509,8 +510,12 @@ class VectorIndex:
             course_array = self._course_array
         if not _clean(query):
             return []
-        query_vector, _ = embed_texts([query])
-        qv = query_vector[0]
+        # 查询向量必须与建库方式一致，本机后来装入语义模型也不能改变词法索引的维度。
+        if mode == "hash-bigram":
+            qv = _hash_vector(_clean(query))
+        else:
+            query_vector, _ = embed_texts([query])
+            qv = query_vector[0]
         if dim is not None and len(qv) != dim:
             logger.warning("查询向量维度 %s 与索引 %s 不一致，返回空结果", len(qv), dim)
             return []

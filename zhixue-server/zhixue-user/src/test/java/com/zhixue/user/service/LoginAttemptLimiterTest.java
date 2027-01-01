@@ -56,6 +56,33 @@ class LoginAttemptLimiterTest {
     }
 
     @Test
+    void propertyAccountBackoffIsCappedAndIpCountersRemainIndependentDuringRedisFailures() {
+        for (boolean offline : new boolean[]{false, true}) {
+            if (offline) {
+                when(redisTemplate.opsForZSet()).thenThrow(new IllegalStateException("offline"));
+                when(redisTemplate.getExpire(anyString())).thenThrow(new IllegalStateException("offline"));
+            }
+            String account = "test-" + offline;
+            String ip = offline ? "192.0.2.2" : "192.0.2.1";
+            long[] delays = {0, 0, 0, 0, 60, 120, 240, 480, 900, 900};
+            for (long delay : delays) {
+                var decision = limiter.recordFailure(account, ip);
+                assertThat(decision.allowed()).isEqualTo(delay == 0);
+                assertThat(decision.retryAfterSeconds()).isEqualTo(delay);
+            }
+            if (offline) {
+                assertThat(limiter.check(account, "192.0.2.3").allowed()).isFalse();
+                assertThat(limiter.check("other", ip).allowed()).isTrue();
+            }
+            String shared = offline ? "192.0.2.4" : "192.0.2.5";
+            for (int i = 1; i <= 21; i++) {
+                var decision = limiter.recordFailure("u-" + i + offline, shared);
+                assertThat(decision.allowed()).as("IP %s, 第 %s 次", shared, i).isEqualTo(i < 20);
+            }
+        }
+    }
+
+    @Test
     void fifthAccountFailureReturnsRateLimitedWithRetryAfter() {
         LoginAttemptLimiter.Decision decision = null;
         for (int i = 1; i <= LoginAttemptLimiter.ACCOUNT_MAX_FAILURES; i++) {
