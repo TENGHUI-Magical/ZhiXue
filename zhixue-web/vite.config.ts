@@ -27,7 +27,8 @@ export default defineConfig({
         manualChunks(id: string) {
           if (!id.includes('node_modules')) {
             // 只合并业务页共用的小工具，保留各页面和组件的懒加载边界。
-            const shared = /\/src\/(constants\/course|utils\/(format|errorLabels|telemetry)|composables\/(useStudyData|useDetailQuery))\.ts$/
+            if (/\/src\/(api\/filenameDate|composables\/useCsvExport)\.ts$/.test(id)) return 'csv-export'
+            const shared = /\/src\/(constants\/course|utils\/(format|errorLabels|telemetry|studySummary)|composables\/(useStudyData|useDetailQuery))\.ts$/
             return shared.test(id) ? 'view-common' : undefined
           }
           // 注意：不要分组 element-plus——unplugin 已按组件懒加载拆分，
