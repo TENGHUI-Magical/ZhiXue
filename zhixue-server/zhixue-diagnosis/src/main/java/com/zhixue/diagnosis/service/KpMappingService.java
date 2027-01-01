@@ -18,9 +18,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.function.ToDoubleFunction;
+import java.util.regex.Pattern;
 
 /**
  * 知识点映射。排序使用原始余弦或融合余弦，展示分可能饱和，不能拿来排序。
@@ -37,6 +37,7 @@ public class KpMappingService {
 
     /** 知识点名称在语料中重复次数，提高标题词的区分度 */
     private static final int NAME_REPEAT = 3;
+    private static final Pattern SEPARATORS = Pattern.compile("[\\p{P}\\p{Z}\\p{S}]");
 
     /**
      * hubness 交换的校准分差上限 G。
@@ -73,17 +74,8 @@ public class KpMappingService {
     /** 是否启用 hubness top1↔top2 交换实验开关；默认关闭，启用前须复核分数倒挂对决策的影响 */
     private final boolean hubnessSwapEnabled;
 
-    /**
-     * 语料统计缓存：单个 volatile 引用承载「指纹 + 统计」的不可变对。
-     * 指纹与统计必须原子地一起发布：拆成两个独立 volatile 字段时，
-     * 「先写 stats、后写指纹」之间会撕裂成 stats=画像B + fingerprint=画像A，
-     * 后续画像 A 的请求会静默复用 B 的 df/N/vectors（错误打分、无异常、无日志）。
-     */
-    private volatile CacheEntry cached;
-
-    /** 指纹与统计的不可变配对；record 组件均为 final，一次写入即可安全发布。 */
-    private record CacheEntry(int fingerprint, CorpusStats stats) {
-    }
+    // 画像与派生统计一起发布。每个查询只持有一版，重建不影响已开始的读取。
+    private volatile CorpusStats cached;
 
     public KpMappingService(KnowledgePointService knowledgePointService,
                             AiMappingRankClient aiMappingRankClient,
@@ -232,50 +224,20 @@ public class KpMappingService {
                 && profiles.stream().allMatch(profile -> scores.containsKey(profile.kpId()));
     }
 
-    /**
-     * 把「语义上未传章」统一归一化为 null。
-     * <p>
-     * 契约 {@code MapRequest.chapterId} 是 {@code Long}，不存在字符串空串形态；
-     * 上层若传来空白章，应归一化为 null 或 0（反序列化层行为本模块未实测）。
-     * 0 / 负数都不是合法的 course_chapter 主键，与 null 一并视为未传章，
-     * 避免走进章过滤分支后因「该章无知识点」误报降级 warn。
-     */
+    /** 零和负数与未传章同义，无需记录降级。 */
     private static Long normalizeChapterId(Long raw) {
-        return (raw == null || raw <= 0L) ? null : raw;
+        return raw == null || raw <= 0L ? null : raw;
     }
 
-    /**
-     * 按画像内容指纹复用语料统计。知识点语料只随管理员改动变化，
-     * 原实现每次请求都重建 N 个 TF-IDF 向量；指纹一致时直接复用，失效时自动重建。
-     * 包级可见，便于单测断言复用与失效行为（不对外暴露）。
-     */
+    /** 普通散列值相同不能证明语料相同。画像为不可变记录，逐项比较且只在重建时复制列表。 */
     CorpusStats statsFor(List<KpMatchProfile> profiles) {
-        int fingerprint = corpusFingerprint(profiles);
-        // 局部快照：读到的 entry 自洽，指纹与统计必然来自同一次构建。
-        CacheEntry entry = cached;
-        if (entry != null && entry.fingerprint() == fingerprint) {
-            return entry.stats();
+        CorpusStats snapshot = cached;
+        if (snapshot != null && snapshot.profiles.equals(profiles)) {
+            return snapshot;
         }
-        CorpusStats rebuilt = buildStats(profiles);
-        // 一次性发布：杜绝「新 stats + 旧指纹」的撕裂窗口（D-01）。
-        cached = new CacheEntry(fingerprint, rebuilt);
+        CorpusStats rebuilt = buildStats(List.copyOf(profiles));
+        cached = rebuilt;
         return rebuilt;
-    }
-
-    /**
-     * 指纹只覆盖参与语料构造的字段；章节编号只用于筛选。
-     * <p>
-     * 隐式假设：**kpId 全局唯一且当前只服务单课程**，因此 courseId 不入指纹。
-     * 若未来支持多课程且 kpId 可能跨课程重复，必须把 courseId 纳入指纹，
-     * 否则不同课程的同名 kpId 会命中同一份缓存而静默错误打分。
-     */
-    private int corpusFingerprint(List<KpMatchProfile> profiles) {
-        int hash = useMisconception ? 1 : 0;
-        for (KpMatchProfile profile : profiles) {
-            hash = 31 * hash + Objects.hash(profile.kpId(), profile.name(),
-                    profile.conceptText(), useMisconception ? profile.misconception() : null);
-        }
-        return hash;
     }
 
     /**
@@ -304,20 +266,22 @@ public class KpMappingService {
     /** 在全量画像上一次性建立 df / N 与每个知识点的 TF-IDF 向量 */
     private CorpusStats buildStats(List<KpMatchProfile> profiles) {
         List<Map<String, Integer>> docTermCounts = new ArrayList<>(profiles.size());
-        Map<String, Integer> docFreq = new HashMap<>();
+        Map<String, Double> idf = new HashMap<>();
         for (KpMatchProfile profile : profiles) {
             Map<String, Integer> counts = termCounts(corpusOf(profile));
             docTermCounts.add(counts);
             for (String gram : counts.keySet()) {
-                docFreq.merge(gram, 1, Integer::sum);
+                idf.merge(gram, 1.0, Double::sum);
             }
         }
         int docCount = profiles.size();
+        // IDF 只随全课程画像变化，文档和查询共用，章节筛选不改变权重。
+        idf.replaceAll((gram, df) -> Math.pow(Math.log((docCount + 1.0) / (df + 1.0)) + 1.0, IDF_POWER));
         Map<String, Map<String, Double>> vectors = new HashMap<>(docCount * 2);
         for (int i = 0; i < docCount; i++) {
-            vectors.put(profiles.get(i).kpId(), vectorize(docTermCounts.get(i), docFreq, docCount));
+            vectors.put(profiles.get(i).kpId(), vectorize(docTermCounts.get(i), idf));
         }
-        return new CorpusStats(docFreq, docCount, vectors, computeHubness(vectors));
+        return new CorpusStats(profiles, idf, vectors, computeHubness(vectors));
     }
 
     /** 把词法余弦归一到契约标度（0—1） */
@@ -461,7 +425,7 @@ public class KpMappingService {
         if (raw == null || raw.isBlank()) {
             return counts;
         }
-        String text = raw.toLowerCase(Locale.ROOT).replaceAll("[\\p{P}\\p{Z}\\p{S}]", "");
+        String text = SEPARATORS.matcher(raw.toLowerCase(Locale.ROOT)).replaceAll("");
         for (int i = 0; i + 2 <= text.length(); i++) {
             counts.merge(text.substring(i, i + 2), 1, Integer::sum);
         }
@@ -469,17 +433,14 @@ public class KpMappingService {
     }
 
     /** TF-IDF 向量：tf = 1 + ln(count)，idf = (ln((N+1)/(df+1)) + 1)^1.5，最后做 L2 归一化 */
-    private Map<String, Double> vectorize(Map<String, Integer> counts,
-                                          Map<String, Integer> docFreq, int docCount) {
+    private Map<String, Double> vectorize(Map<String, Integer> counts, Map<String, Double> idf) {
         Map<String, Double> vector = new HashMap<>();
-        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
-            Integer df = docFreq.get(entry.getKey());
-            if (df == null) {
-                continue;
+        counts.forEach((gram, count) -> {
+            Double weight = idf.get(gram);
+            if (weight != null) {
+                vector.put(gram, (1.0 + Math.log(count)) * weight);
             }
-            double idf = Math.pow(Math.log((docCount + 1.0) / (df + 1.0)) + 1.0, IDF_POWER);
-            vector.put(entry.getKey(), (1.0 + Math.log(entry.getValue())) * idf);
-        }
+        });
         double norm = Math.sqrt(vector.values().stream().mapToDouble(v -> v * v).sum());
         if (norm == 0) {
             return Map.of();
@@ -514,16 +475,10 @@ public class KpMappingService {
     private record Scored(KpMatchProfile profile, double rankScore) {
     }
 
-    /**
-     * 跨请求复用的语料统计：全量 df、全量文档数 N 与 kpId→向量，
-     * 由 {@link #statsFor(List)} 按画像内容指纹缓存（见 {@code CacheEntry}）。
-     * 章过滤只影响「用哪些候选参与排序」，不改变本对象里的统计范围。
-     * 包级可见，便于单测断言缓存复用与 hubness 诊断量；不对外暴露。
-     */
+    /** 只保留最近一版课程快照。画像、词权重和向量构造完成后不再修改。 */
     final class CorpusStats {
-
-        private final Map<String, Integer> docFreq;
-        private final int docCount;
+        private final List<KpMatchProfile> profiles;
+        private final Map<String, Double> idf;
         private final Map<String, Map<String, Double>> vectors;
         private final Map<String, Double> hubness;
         /**
@@ -533,11 +488,11 @@ public class KpMappingService {
          */
         private final double hubnessThreshold;
 
-        private CorpusStats(Map<String, Integer> docFreq, int docCount,
+        private CorpusStats(List<KpMatchProfile> profiles, Map<String, Double> idf,
                             Map<String, Map<String, Double>> vectors,
                             Map<String, Double> hubness) {
-            this.docFreq = docFreq;
-            this.docCount = docCount;
+            this.profiles = profiles;
+            this.idf = idf;
             this.vectors = vectors;
             this.hubness = hubness;
             this.hubnessThreshold = percentile95(hubness.values());
@@ -554,7 +509,7 @@ public class KpMappingService {
         }
 
         private Map<String, Double> vectorize(Map<String, Integer> counts) {
-            return KpMappingService.this.vectorize(counts, docFreq, docCount);
+            return KpMappingService.this.vectorize(counts, idf);
         }
 
         private double cosine(Map<String, Double> queryVector, String kpId) {
