@@ -32,7 +32,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
-import java.lang.reflect.Method;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
@@ -43,8 +42,6 @@ import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -297,7 +294,7 @@ class RagExplainServiceTest {
         String content = "【错因定位】\n你混淆了候选码与主码。\n"
                 + "【完整讲解】\n先检查最小性。\n【自查】\n去掉属性后还唯一吗？";
 
-        assertThat(service.structuredOutput(content, kp)).isEqualTo(Map.of(
+        assertThat(ExplanationEvents.structuredOutput(content, kp)).isEqualTo(Map.of(
                 "sections", Map.of(
                         "errorLocation", "你混淆了候选码与主码。",
                         "explanation", "先检查最小性。",
@@ -377,12 +374,12 @@ class RagExplainServiceTest {
         KnowledgePoint kp = knowledgePointService.getById("KP0201");
         kp.setMisconception("误区一\\n误区二\n误区三\n误区四");
         ExplainRequest request = new ExplainRequest();
-        String content = String.join("", service.localTemplate(kp, request));
+        String content = LearningCard.render(kp, request.getErrorType(), request.getQuestionText());
 
         assertThat(content).isEqualTo("【学习卡】\n【知识点】关系模型；教材P34\n【常见误区】\n"
                 + "1. 误区一\n2. 误区二\n3. 误区三\n"
                 + "【练习提示】请完成下方同类练习，检验自己是否真正掌握。");
-        assertThat(service.structuredOutput(content, kp)).isEqualTo(Map.of(
+        assertThat(ExplanationEvents.structuredOutput(content, kp)).isEqualTo(Map.of(
                 "learningCard", Map.of(
                         "kpName", "关系模型",
                         "textbookPage", "P34",
@@ -583,6 +580,50 @@ class RagExplainServiceTest {
         assertThat(log.getModel()).isEqualTo("local-template");
     }
 
+    @Test
+    void emptyMetadataDoesNotTerminateTheStreamOrDiscardValidContent() throws Exception {
+        stubRecordAndKp("关系模型的核心概念");
+        String frames = """
+                event: meta
+                data: null
+
+                event: chunk
+                data: {"content":"有效正文"}
+
+                event: done
+                data: {"modelUsed":"fixture","tokens":"8","promptTokens":2}
+
+                """;
+        try (var server = new FakeSseServer(frames, 0L)) {
+            String body = runExplain(mvcFor("http://127.0.0.1:" + server.port()));
+            assertThat(body).containsOnlyOnce("event:done").contains("有效正文").doesNotContain("event:degraded");
+            var log = captureLog();
+            assertThat(log.getContentText()).isEqualTo("有效正文");
+            assertThat(log.getCompletionTokens()).isEqualTo(8);
+            assertThat(log.getPromptTokens()).isEqualTo(2);
+        }
+    }
+
+    @Test
+    void degradedFrameNeverCachesOrEmitsAFallbackTwice() throws Exception {
+        stubRecordAndKp("关系模型的核心概念");
+        String frames = """
+                event: degraded
+                data: {"level":"L2","modelUsed":"backup","reason":"切到备用模型"}
+
+                event: chunk
+                data: {"content":"保留正文"}
+
+                """;
+        try (var server = new FakeSseServer(frames, 0L)) {
+            String body = runExplain(mvcFor("http://127.0.0.1:" + server.port()));
+            assertThat(body).containsOnlyOnce("event:degraded").containsOnlyOnce("event:done")
+                    .contains("切到备用模型", "保留正文").doesNotContain("学习卡");
+            assertThat(captureLog().getModel()).isEqualTo("backup");
+            verify(explainCacheService, never()).put(any(), any());
+        }
+    }
+
     private AiGenerationLog captureLog() {
         ArgumentCaptor<AiGenerationLog> log = ArgumentCaptor.forClass(AiGenerationLog.class);
         verify(aiGenerationLogMapper, timeout(3_000)).insert(log.capture());
@@ -673,25 +714,26 @@ class RagExplainServiceTest {
      * 仍应与上海当前时间同窗。把 {@code now(ZONE)} 回退成裸 {@code now()} 即红（差 8 小时）。
      */
     @Test
-    @SuppressWarnings("unchecked")
     void cacheCreatedAtUsesShanghaiZoneRegardlessOfJvmDefault() throws Exception {
-        Method saveCache = RagExplainService.class.getDeclaredMethod("saveCache",
-                String.class, KnowledgePoint.class, StringBuffer.class,
-                AtomicReference.class, AtomicReference.class, AtomicBoolean.class, AtomicBoolean.class);
-        saveCache.setAccessible(true);
-        KnowledgePoint kp = new KnowledgePoint();
-        kp.setKpId("KP0201");
-        kp.setTextbookPage("P34");
-        kp.setName("关系模型");
+        stubRecordAndKp("关系模型的核心概念");
+        when(explainCacheService.key(anyString(), anyString())).thenReturn("k1");
+        String frames = """
+                event: chunk
+                data: {"content":"正文"}
 
+                event: done
+                data: {"modelUsed":"fixture","promptVersion":"%s"}
+
+                """.formatted(RagExplainService.PROMPT_VERSION);
         LocalDateTime shanghaiNow;
         TimeZone original = TimeZone.getDefault();
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
             shanghaiNow = LocalDateTime.now(ZoneId.of("Asia/Shanghai"));
-            saveCache.invoke(service, "k1", kp, new StringBuffer("正文"),
-                    new AtomicReference<>("deepseek-chat"), new AtomicReference<>(RagExplainService.PROMPT_VERSION),
-                    new AtomicBoolean(false), new AtomicBoolean(false));
+            try (var upstream = new FakeSseServer(frames, 0L)) {
+                String body = runExplain(mvcFor("http://127.0.0.1:" + upstream.port()));
+                assertThat(body).contains("正文", "event:done");
+            }
         } finally {
             TimeZone.setDefault(original);
         }
@@ -709,13 +751,13 @@ class RagExplainServiceTest {
      */
     @Test
     void pageNumbersRejectsDigitOverflow() {
-        assertThat(service.pageNumbers("P9999999999999")).isEmpty();
+        assertThat(ExplanationEvents.pageNumbers("P9999999999999")).isEmpty();
     }
 
     /** 单条引用区间必须有上限：原实现会从 1 循环到 20 亿塞进 HashSet（OOM）。 */
     @Test
     void pageNumbersRejectsExplosiveRange() {
-        assertThat(service.pageNumbers("P1-2000000000")).isEmpty();
+        assertThat(ExplanationEvents.pageNumbers("P1-2000000000")).isEmpty();
     }
 
     /**
@@ -724,7 +766,7 @@ class RagExplainServiceTest {
      */
     @Test
     void pageNumbersRejectsRangeBeyondSpanWithinDigitLimit() {
-        assertThat(service.pageNumbers("P1-999")).isEmpty();
+        assertThat(ExplanationEvents.pageNumbers("P1-999")).isEmpty();
     }
 
     /**
@@ -733,7 +775,7 @@ class RagExplainServiceTest {
      */
     @Test
     void pageNumbersHandlesTwoIndependentCitations() {
-        assertThat(service.pageNumbers("P1-P2000000000")).containsExactly(1);
+        assertThat(ExplanationEvents.pageNumbers("P1-P2000000000")).containsExactly(1);
     }
 
     /**
@@ -749,19 +791,19 @@ class RagExplainServiceTest {
      */
     @Test
     void pageNumbersRejectsIntegerMaxPage() {
-        assertThat(service.pageNumbers("P2147483647")).isEmpty();
+        assertThat(ExplanationEvents.pageNumbers("P2147483647")).isEmpty();
     }
 
     /** 正常教材区间不能被误杀（契约写法是 P38-40）。 */
     @Test
     void pageNumbersKeepsNormalRange() {
-        assertThat(service.pageNumbers("P38-40")).containsExactlyInAnyOrder(38, 39, 40);
+        assertThat(ExplanationEvents.pageNumbers("P38-40")).containsExactlyInAnyOrder(38, 39, 40);
     }
 
     /** 无页码正文返回空集合。 */
     @Test
     void pageNumbersHandlesTextWithoutCitation() {
-        assertThat(service.pageNumbers("本节讲解不涉及页码引用")).isEmpty();
+        assertThat(ExplanationEvents.pageNumbers("本节讲解不涉及页码引用")).isEmpty();
     }
 
     private void stubRecordAndKp(String conceptText) {

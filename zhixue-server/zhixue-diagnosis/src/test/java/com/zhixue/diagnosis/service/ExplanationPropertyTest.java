@@ -36,13 +36,13 @@ class ExplanationPropertyTest {
                 int last = first + count - 1;
                 Set<Integer> expected = count > 500 ? Set.of()
                         : IntStream.rangeClosed(first, last).boxed().collect(Collectors.toSet());
-                assertEquals(expected, service.pageNumbers("P" + first + "-" + last));
-                assertEquals(expected, service.pageNumbers("第" + last + "-" + first + "页"));
+                assertEquals(expected, ExplanationEvents.pageNumbers("P" + first + "-" + last));
+                assertEquals(expected, ExplanationEvents.pageNumbers("第" + last + "-" + first + "页"));
             }
         }
         for (String digits : List.of("10000", "999999", "2147483647", "9".repeat(30))) {
             for (String range : List.of(digits, "1-" + digits, digits + "-2")) {
-                assertEquals(Set.of(12), service.pageNumbers("KP0201 P12 和 P" + range), range);
+                assertEquals(Set.of(12), ExplanationEvents.pageNumbers("KP0201 P12 和 P" + range), range);
             }
         }
     }
