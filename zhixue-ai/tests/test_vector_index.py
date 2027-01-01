@@ -497,3 +497,19 @@ def test_search_materializes_only_top_hits_and_keeps_old_snapshot(monkeypatch, f
     index.add([replacement], [vector_index._hash_vector(text)], "hash-bigram")
     assert "K1#1" in original and "K1#2" not in original
     assert "K1#2" in index._chunks and "K1#1" not in index._chunks
+
+
+def test_failed_rebuild_keeps_searchable_snapshot(monkeypatch):
+    index = vector_index.VectorIndex()
+    chunk = vector_index.Chunk("K1#1", "K1", "", 1, None, "", "关系模型")
+    index.add([chunk], [vector_index._hash_vector(chunk.content)], "hash-bigram")
+    before = index.search(chunk.content, threshold=0)
+
+    def unavailable(*args):
+        raise RuntimeError("模拟矩阵构建失败")
+
+    monkeypatch.setattr(index, "_build_sparse_bm25", unavailable)
+    new = vector_index.Chunk("K1#2", "K1", "", 1, None, "", "事务控制")
+    with pytest.raises(RuntimeError, match="矩阵构建失败"):
+        index.add([new], [vector_index._hash_vector(new.content)], "hash-bigram")
+    assert index.search(chunk.content, threshold=0) == before

@@ -421,19 +421,19 @@ class VectorIndex:
                 keep = list(current)[:MAX_INDEX_CHUNKS]
                 current = {cid: current[cid] for cid in keep}
                 values = {cid: values[cid] for cid in keep}
+            self._rebuild_stats(current, values)
             self._chunks, self._vectors = current, values
             self._dim = target_dim
             self.mode = mode
-            self._rebuild_stats()
             return len({c.chunk_id for c in chunks if c.chunk_id in self._chunks})
 
-    def _rebuild_stats(self) -> None:
-        """重建 BM25 统计与 numpy 矩阵缓存；调用方必须已持有 self._lock。"""
+    def _rebuild_stats(self, chunks: dict[str, Chunk], vectors: dict[str, list[float]]) -> None:
+        """持锁构建候选缓存，所有计算成功后才替换；异常时读者仍能查到上一版。"""
         counts: dict[str, dict[str, int]] = {}
         lengths: dict[str, int] = {}
         df: dict[str, int] = {}
         gram_docs: dict[str, set[str]] = {}  # 倒排：gram → 含该 gram 的 chunk_id 集
-        for chunk_id, chunk in self._chunks.items():
+        for chunk_id, chunk in chunks.items():
             doc = _bigram_counts(chunk.content)
             counts[chunk_id] = doc
             lengths[chunk_id] = sum(doc.values())
@@ -442,7 +442,7 @@ class VectorIndex:
                 gram_docs.setdefault(gram, set()).add(chunk_id)
         total = sum(lengths.values())
         avgdl = total / len(lengths) if lengths else 0.0
-        self._stats = {
+        stats = {
             "counts": counts,
             "lengths": lengths,
             "df": df,
@@ -453,35 +453,29 @@ class VectorIndex:
             "vocab": None,
             "idf": None,
         }
-        self._ids = list(self._chunks.keys())
-        self._positions = {cid: i for i, cid in enumerate(self._ids)}
-        if _np is not None and self._ids:
-            # 堆叠矩阵：连续 float32 内存，查询侧一次 GEMV 算全部余弦点积
-            self._matrix = _np.asarray(
-                [self._vectors[cid] for cid in self._ids], dtype=_np.float32)
-            # 过滤字段对齐数组：kp 用 object 数组存字符串，course 用 int64（None→-1）
-            self._kp_array = _np.asarray(
-                [self._chunks[cid].kp_id for cid in self._ids], dtype=object)
-            self._course_array = _np.asarray(
-                [-1 if self._chunks[cid].course_id is None else self._chunks[cid].course_id
-                 for cid in self._ids], dtype=_np.int64)
-        else:
-            self._matrix = None
-            self._kp_array = None
-            self._course_array = None
-        self._build_sparse_bm25(counts, lengths, df, avgdl)
+        ids = list(chunks)
+        positions = {cid: i for i, cid in enumerate(ids)}
+        matrix = kp_array = course_array = None
+        if _np is not None and ids:
+            # 向量和过滤字段必须与同一份切片顺序对齐。
+            matrix = _np.asarray([vectors[cid] for cid in ids], dtype=_np.float32)
+            kp_array = _np.asarray([c.kp_id for c in chunks.values()], dtype=object)
+            course_array = _np.asarray(
+                [-1 if c.course_id is None else c.course_id for c in chunks.values()], dtype=_np.int64)
+        self._build_sparse_bm25(stats, ids)
+        self._ids, self._positions, self._stats = ids, positions, stats
+        self._matrix, self._kp_array, self._course_array = matrix, kp_array, course_array
 
-    def _build_sparse_bm25(self, counts: dict[str, dict[str, int]],
-                           lengths: dict[str, int], df: dict[str, int],
-                           avgdl: float) -> None:
+    @staticmethod
+    def _build_sparse_bm25(stats: dict, doc_ids: list[str]) -> None:
         """把 BM25 预计算成稀疏矩阵：score = A·u，u_g = idf_g·(1+log qf_g)。
 
         A[d,g] = tf_dg(k1+1) / (tf_dg + k1(1-b+b·dl_d/avgdl))，
         文档长度归一在矩阵元素里一次算完；查询侧只做一次 CSR·向量乘法。
         数学上与 `_bm25` 逐项求和等价（仅浮点累加顺序不同）。
         """
-        stats = self._stats
-        if stats is None or _np is None or not counts or avgdl <= 0:
+        counts, lengths, df, avgdl = stats["counts"], stats["lengths"], stats["df"], stats["avgdl"]
+        if _np is None or not counts or avgdl <= 0:
             return
         sparse = _sparse_module()
         if sparse is None:
@@ -491,7 +485,6 @@ class VectorIndex:
         rows: list[int] = []
         cols: list[int] = []
         values: list[float] = []
-        doc_ids = self._ids
         for row, chunk_id in enumerate(doc_ids):
             doc = counts.get(chunk_id) or {}
             dl = lengths.get(chunk_id, 0)
