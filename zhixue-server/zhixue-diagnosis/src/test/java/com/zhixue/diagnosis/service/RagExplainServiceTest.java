@@ -214,6 +214,22 @@ class RagExplainServiceTest {
     }
 
     @Test
+    void upstreamPayloadKeepsCacheFlagOutOfStrictAiSchema() {
+        stubRecordAndKp("关系模型的核心概念");
+        KnowledgePoint kp = knowledgePointService.getById("KP0201");
+        ExplainRequest request = new ExplainRequest();
+        request.setLogId("EL_1");
+        for (Boolean refresh : new Boolean[]{null, false, true}) {
+            request.setForceRefresh(refresh);
+            Map<String, Object> payload = service.buildUpstreamPayload(
+                    request, kp, "CONCEPT_CONFUSION", "t-test", "求闭包", "B",
+                    new RagExplainService.ExplanationContext(null, 0, 0, null));
+
+            assertThat(payload.keySet()).doesNotContain("forceRefresh");
+        }
+    }
+
+    @Test
     void upstreamPayloadCarriesAnswerTextForOutputGuard() {
         stubRecordAndKp("关系模型的核心概念");
         KnowledgePoint kp = knowledgePointService.getById("KP0201");

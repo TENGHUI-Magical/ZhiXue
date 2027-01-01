@@ -78,12 +78,14 @@ const nextQuestionDetail = { ...questionDetail, qId: 'Q_0302', questionText: '�
 const nextAnswer = { qId: 'Q_0302', answerText: 'B', analysisText: '解析 2' }
 const thirdQuestionDetail = { ...questionDetail, qId: 'Q_0303', questionText: '题干 3' }
 const thirdAnswer = { qId: 'Q_0303', answerText: 'C', analysisText: '解析 3' }
-const ocrStem = '这是一道足够长度的题干'
+const ocrStem = '请判断条件 Grade > 60 是否成立'
 const defaultDueReviews = [{ source: 'DUE_REVIEW', kpId: 'KP0006', kpName: '函数依赖', qId: 'Q_0306', questionText: '题干 6', difficulty: 2, daysSinceLastCorrect: 41, mastery: 0.44, sampleCount: 5, reason: '距上次答对 41 天，已过半衰期 + 概念混淆型错误' }]
 let dueReviewsMock = defaultDueReviews
 let explainRequestCount = 0
 let mapRequestCount = 0
 let ocrConfidence = 0.95
+let ocrLines
+let unlinkedOcr = false
 let recommendationDelayMs = 0
 // 打卡判分开关：回归“判错结果态不得出现内部占位文案”时置 false
 let checkinIsCorrect = true
@@ -114,10 +116,16 @@ function reply(method, pathname, role, search = '') {
     return { code: 0, data: { taskId: 'OCR1' }, timestamp: Date.now() }
   }
   if (method === 'GET' && pathname === '/api/error/tasks/OCR1') {
-    return { code: 0, data: { taskId: 'OCR1', status: 'SUCCESS', confidence: ocrConfidence, fields: { stem: ocrStem } }, timestamp: Date.now() }
+    return { code: 0, data: { taskId: 'OCR1', status: 'SUCCESS', confidence: ocrConfidence, fields: { stem: ocrStem, lines: ocrLines } }, timestamp: Date.now() }
   }
   if (method === 'POST' && pathname === '/api/diagnosis/map') {
     mapRequestCount += 1
+    if (unlinkedOcr) {
+      const candidates = ['KP0002', 'KP0003', 'KP0004', 'KP0001'].map((kpId, i) => ({
+        kpId, name: '测试知识点' + kpId, score: 0.92 - i * 0.15, channel: 'FUSED'
+      }))
+      return { code: 0, data: { decision: 'AUTO', candidates }, timestamp: Date.now() }
+    }
     return { code: 0, data: { decision: 'AUTO', candidates: [{ kpId: 'KP0001', name: '概念', score: 0.9 }] }, timestamp: Date.now() }
   }
   if (method === 'POST' && pathname === '/api/error/records') {
@@ -1603,9 +1611,11 @@ try {
 
   for (const testCase of [
     { name: 'OCR：高置信识别自动匹配并生成讲解', confidence: 0.95, automatic: true },
+    { name: 'OCR：整题分数较高但局部低分时先核对', confidence: 0.814, lines: [{ score: 0.7327 }, { score: 0.9 }], automatic: false },
     { name: 'OCR：低置信识别明确等待人工核对', confidence: 0.5, automatic: false }
   ]) {
     ocrConfidence = testCase.confidence
+    ocrLines = testCase.lines
     await open(page, '/diagnosis')
     const mapBeforeOcr = mapRequestCount
     const explainBeforeOcr = explainRequestCount
@@ -1640,6 +1650,67 @@ try {
     }
   }
   ocrConfidence = 0.95
+
+  // OCR 预选没有对应的题库题目，需给学生机会纠正前三名以外的知识点。
+  unlinkedOcr = true
+  await open(page, '/diagnosis')
+  lastErrorRecordPayload = null
+  const beforeUnlinked = explainRequestCount
+  await page.locator('.ocr-upload input[type="file"]').setInputFiles({
+    name: 'unlinked.png', mimeType: 'image/png', buffer: Buffer.from('mock-image')
+  })
+  await waitFor(async () => /请核对|讲解已生成/.test(await page.locator('.ocr-follow-up').innerText()))
+  const pendingText = await page.locator('.ocr-follow-up').innerText()
+  check('OCR：未关联题目时预选不自动写入或讲解',
+    !lastErrorRecordPayload && explainRequestCount === beforeUnlinked && /请核对/.test(pendingText),
+    JSON.stringify({ pendingText, record: lastErrorRecordPayload }))
+  const more = page.locator('.more-candidates')
+  if (await more.isVisible()) {
+    await more.click()
+    await more.locator('input').first().fill('KP0001')
+    await page.getByRole('option', { name: /KP0001/ }).click()
+    await waitFor(async () => (await page.locator('.linked-question').innerText()).includes('Q_0301'))
+    await page.getByRole('button', { name: '生成启发式讲解' }).click()
+    await waitFor(async () => explainRequestCount > beforeUnlinked)
+  }
+  check('诊断：可搜索第四名并用更正后的知识点和题号建档',
+    lastErrorRecordPayload?.kpId === 'KP0001' && lastErrorRecordPayload?.qId === 'Q_0301'
+      && explainRequestCount === beforeUnlinked + 1, JSON.stringify(lastErrorRecordPayload))
+  unlinkedOcr = false
+
+  // 两张图片连续上传，旧任务的成功响应先于新任务返回，不能覆盖新题或触发建档。
+  await open(page, '/diagnosis')
+  const beforeSwitch = explainRequestCount
+  lastErrorRecordPayload = null
+  const taskRoute = '**/api/error/tasks/OCR1'
+  const newStem = ocrStem.replace('>', '<')
+  let taskReads = 0
+  let releaseFirst
+  const firstPending = new Promise(resolve => { releaseFirst = resolve })
+  await page.route(taskRoute, async route => {
+    const old = ++taskReads === 1
+    if (old) await firstPending
+    await route.fulfill({ json: { code: 0, data: {
+      taskId: 'OCR1', status: 'SUCCESS', confidence: 0.96, fields: { stem: old ? ocrStem : newStem }
+    } } })
+  })
+  const uploadMock = name => page.locator('.ocr-upload input[type="file"]').setInputFiles({
+    name, mimeType: 'image/png', buffer: Buffer.from('mock-image')
+  })
+  await uploadMock('first.png')
+  const firstStarted = await waitFor(() => taskReads === 1)
+  const nextUpload = page.waitForResponse(r => r.url().endsWith('/api/error/upload'))
+  await uploadMock('second.png')
+  await nextUpload
+  releaseFirst()
+  await waitFor(async () => /请核对|讲解已生成/.test(await page.locator('.ocr-follow-up').innerText()))
+  const activeText = await page.locator('textarea').first().inputValue()
+  check('OCR：换图后忽略在途旧响应并继续新任务',
+    firstStarted && taskReads === 2 && activeText === newStem, JSON.stringify({ taskReads, activeText }))
+  check('OCR：比较符不同不能把新题作为原题自动入库',
+    activeText === newStem && !lastErrorRecordPayload && explainRequestCount === beforeSwitch
+      && (await page.locator('.ocr-follow-up').innerText()).includes('请核对'), activeText)
+  await page.unroute(taskRoute)
 
   // 防并发：OCR 查询慢于轮询间隔（2000ms）时，下一 tick 必须跳过，不能叠加出并发请求
   ocrTaskDelayMs = 3500

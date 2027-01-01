@@ -47,7 +47,7 @@
             :closable="false"
             show-icon
             class="ocr-alert"
-            title="识别置信度低于 75%，请核对题干；确认无误后可继续分析"
+            title="整题或部分文字的识别置信度低于 75%，请对照原图核对题干"
           />
           <el-button
             v-if="lowConfidence"
@@ -111,6 +111,21 @@
                 {{ item.kpId }} {{ item.name }} · {{ percent(item.score) }}
               </el-radio>
             </el-radio-group>
+            <el-select
+              v-if="otherCandidates.length"
+              v-model="otherKpId"
+              filterable
+              class="full-select more-candidates"
+              aria-label="搜索其余知识点"
+              placeholder="前三项都不合适？按编号或名称搜索其余知识点"
+            >
+              <el-option
+                v-for="item in otherCandidates"
+                :key="item.kpId"
+                :value="item.kpId"
+                :label="`${item.kpId} · ${item.name}`"
+              />
+            </el-select>
           </div>
           <BrandEmpty v-else description="录入题干后开始知识点匹配" />
 
@@ -162,7 +177,7 @@
                 <el-button
                   type="primary"
                   :loading="explaining"
-                  :disabled="parsing || !selectedKpId"
+                  :disabled="parsing || lowConfidence || answerKeyDetected || !selectedKpId"
                   @click="startExplain"
                 >
                   生成启发式讲解
@@ -373,6 +388,11 @@ const linkedQuestions = ref<QuestionBrief[]>([]);
 const linkedLoading = ref(false);
 
 const candidates = computed(() => mapResult.value?.candidates.slice(0, 3) ?? []);
+const otherCandidates = computed(() => mapResult.value?.candidates.slice(3) ?? []);
+const otherKpId = computed({
+  get: () => otherCandidates.value.some(item => item.kpId === selectedKpId.value) ? selectedKpId.value : "",
+  set: (kpId: string) => { selectedKpId.value = kpId; }
+});
 const decisionLabel = computed(() => {
   const decision = mapResult.value?.decision;
   if (decision === "AUTO") return "自动匹配";
@@ -428,8 +448,8 @@ let controller: AbortController | null = null;
 /** 本轮流是否收到 done；连接提前结束且无 done 时不能把半截内容当完成 */
 let doneSeen = false;
 let authExpired = false;
-/** 上一次轮询未返回时跳过本次 tick，避免慢响应下并发分析、重复生成讲解 */
-let pollBusy = false;
+/** 换图让上一轮上传、轮询和自动匹配的在途结果失效。 */
+let uploadSeq = 0;
 
 const stopPolling = () => {
   if (pollTimer !== null) {
@@ -438,11 +458,12 @@ const stopPolling = () => {
   }
 };
 
-const pollTask = (taskId: string) => {
+const pollTask = (taskId: string, seq: number) => {
   let attempts = 0;
+  let pollBusy = false;
   stopPolling();
   pollTimer = window.setInterval(async () => {
-    if (pollBusy) return;
+    if (seq !== uploadSeq || pollBusy) return;
     pollBusy = true;
     attempts += 1;
     if (attempts > 30) {
@@ -454,16 +475,23 @@ const pollTask = (taskId: string) => {
     }
     try {
       const task = await getOcrTask(taskId);
+      if (seq !== uploadSeq) return;
       if (task.status === "SUCCESS") {
         stopPolling();
         parsing.value = false;
         const text = task.fields?.stem || task.fields?.rawText || "";
-        lowConfidence.value = (task.confidence ?? 0) < LOW_CONFIDENCE_THRESHOLD;
+        const lines = task.fields?.lines;
+        const weakLine = Array.isArray(lines) && lines.some(
+          line => typeof line?.score === "number" && line.score < LOW_CONFIDENCE_THRESHOLD
+        );
+        lowConfidence.value = (task.confidence ?? 0) < LOW_CONFIDENCE_THRESHOLD || weakLine;
         answerKeyDetected.value = isAnswerKeyText(text);
         if (!text) {
           ocrFollowUp.value = "未识别到题干，请手动输入后匹配知识点";
           return;
         }
+        // 新图即使需要先核对，也不能沿用上一题的候选或讲解。
+        resetDiagnosis();
         questionText.value = text;
         if (answerKeyDetected.value) {
           ocrFollowUp.value = "识别到答案页/答案区，请上传题干页或手动输入题干";
@@ -475,16 +503,27 @@ const pollTask = (taskId: string) => {
         }
         ocrFollowUp.value = "识别完成，正在自动匹配知识点…";
         await analyze();
+        if (seq !== uploadSeq || questionText.value !== text) return;
         if (errorMsg.value) {
           ocrFollowUp.value = "自动匹配未完成，请调整题干后重试";
           return;
         }
         if (mapResult.value?.decision === "AUTO" && selectedKpId.value) {
-          ocrFollowUp.value = `已自动确认 ${selectedKpId.value}，正在生成讲解…`;
+          const chosen = selectedKpId.value;
+          ocrFollowUp.value = "正在核对关联题目…";
           await nextTick();
           // 等待唯一题目关联完成，不能让 ensureRecord 抢先落一条缺 qId 的错题。
           await loadLinkedQuestions();
+          if (seq !== uploadSeq || questionText.value !== text || selectedKpId.value !== chosen) return;
+          const linked = linkedQuestions.value.find(q => q.qId === linkedQId.value);
+          // 片段匹配只辅助选题，整条题干一致才允许自动写入。
+          if (!linkedQId.value || linked?.questionText?.trim() !== text.trim()) {
+            ocrFollowUp.value = "题干未能完整匹配唯一题目，请核对题干和知识点后再生成讲解";
+            return;
+          }
+          ocrFollowUp.value = "已关联题库题目，正在生成讲解…";
           await startExplain();
+          if (seq !== uploadSeq) return;
           ocrFollowUp.value = explainText.value
             ? "讲解已生成，可继续查看或开始分层练习"
             : "自动生成未完成，请检查提示后重试";
@@ -499,6 +538,7 @@ const pollTask = (taskId: string) => {
         ocrError.value = task.errorMessage || "OCR 识别失败，请手动录入题干";
       }
     } catch {
+      if (seq !== uploadSeq) return;
       stopPolling();
       parsing.value = false;
       ocrError.value = "识别状态查询失败，请手动录入题干";
@@ -509,6 +549,8 @@ const pollTask = (taskId: string) => {
 };
 
 const handleUpload = async (options: UploadRequestOptions) => {
+  const seq = ++uploadSeq;
+  matching.value = false;
   stopPolling();
   parsing.value = false;
   lowConfidence.value = false;
@@ -528,8 +570,9 @@ const handleUpload = async (options: UploadRequestOptions) => {
   parsing.value = true;
   try {
     const data = await uploadOcrImage(file);
-    pollTask(data.taskId);
+    if (seq === uploadSeq) pollTask(data.taskId, seq);
   } catch {
+    if (seq !== uploadSeq) return;
     parsing.value = false;
     ocrError.value = "上传失败，请手动录入题干";
   }
@@ -543,9 +586,9 @@ const shortText = (text?: string | null) => {
   const value = (text ?? "").replace(/\s+/g, " ").trim();
   return value.length > 24 ? `${value.slice(0, 24)}…` : value || "（无题干）";
 };
-/** 题干归一化：去空白/标点后比较，降低 OCR 空格与标点差异对自动匹配的影响 */
+/** 辅助关联兼容全半角与空白，保留 SQL 比较符、引号及大小写。 */
 const normalizeQuestionText = (text?: string | null) =>
-  (text ?? "").replace(/\s+/g, "").replace(/[^\w\u4e00-\u9fa5]/g, "").toLowerCase();
+  (text ?? "").normalize("NFKC").replace(/\s+/g, "");
 
 let linkedSeq = 0;
 /** 选定知识点后拉该点题库题目；高置信唯一匹配时自动选中，失败只清空候选 */
@@ -615,15 +658,7 @@ const resetExplainState = () => {
   authExpired = false;
 };
 
-const analyze = async () => {
-  if (!questionText.value.trim()) {
-    ElMessage.warning("请先输入题干");
-    return;
-  }
-  if (answerKeyDetected.value) {
-    ElMessage.warning("识别到答案页，请先换成题干页或手动输入题干");
-    return;
-  }
+const resetDiagnosis = () => {
   // 先中止在途讲解流，避免旧流继续写入已清空的 explainText（竞态）
   controller?.abort();
   controller = null;
@@ -633,9 +668,24 @@ const analyze = async () => {
   draftLogId.value = "";
   mapResult.value = null;
   selectedKpId.value = "";
+};
+
+const analyze = async () => {
+  if (!questionText.value.trim()) {
+    ElMessage.warning("请先输入题干");
+    return;
+  }
+  if (answerKeyDetected.value) {
+    ElMessage.warning("识别到答案页，请先换成题干页或手动输入题干");
+    return;
+  }
+  resetDiagnosis();
+  const seq = uploadSeq;
+  const text = questionText.value;
   matching.value = true;
   try {
-    const data = await mapKnowledgePoint(questionText.value);
+    const data = await mapKnowledgePoint(text);
+    if (seq !== uploadSeq || text !== questionText.value) return;
     mapResult.value = data;
     // 从错题本“去诊断”带入 kpId 时优先选中该知识点，避免用户重新找一遍
     const preferredKp = typeof route.query.kpId === "string" ? route.query.kpId : "";
@@ -650,9 +700,10 @@ const analyze = async () => {
       ElMessage.warning("未匹配到可靠知识点，请手动选择或改写题干");
     }
   } catch (error) {
+    if (seq !== uploadSeq) return;
     errorMsg.value = error instanceof Error ? error.message : "知识点映射失败";
   } finally {
-    matching.value = false;
+    if (seq === uploadSeq) matching.value = false;
   }
 };
 
@@ -971,6 +1022,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  uploadSeq += 1;
   controller?.abort();
   stopPolling();
 });

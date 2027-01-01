@@ -45,7 +45,7 @@ export interface OcrTask {
   status: "PENDING" | "RUNNING" | "SUCCESS" | "FAILED";
   ocrText?: string | null;
   confidence?: number | null;
-  fields?: { stem?: string; rawText?: string } | null;
+  fields?: { stem?: string; rawText?: string; lines?: { score?: number }[] } | null;
   errorCode?: number | null;
   errorMessage?: string | null;
 }
