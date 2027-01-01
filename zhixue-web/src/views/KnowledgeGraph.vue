@@ -283,6 +283,7 @@
 </template>
 
 <script setup lang="ts">
+import { useDetailQuery } from "../composables/useDetailQuery";
 import { GRAPH_HEIGHT, GRAPH_WIDTH, graphLines, graphPoints, layoutChapters, neighbors } from "../utils/graphLayout";
 import { useGraphViewport } from "../composables/useGraphViewport";
 import { chapterIndex } from "../utils/studySummary";
@@ -300,8 +301,7 @@ import {
   listCourses,
   type Chapter,
   type GraphEdge,
-  type GraphNode,
-  type KnowledgePointDetail
+  type GraphNode
 } from "../api/course";
 import { getPortrait, type WeakestKp } from "../api/portrait";
 import { prerequisitePath } from "../utils/prerequisitePath";
@@ -318,10 +318,9 @@ const edges = ref<GraphEdge[]>([]);
 const weakEvidence = ref<WeakestKp[]>([]);
 const weakIds = computed(() => new Set(weakEvidence.value.map(item => item.kpId).filter((id): id is string => !!id)));
 const nodeNames = computed(() => new Map(nodes.value.map(node => [node.id, node.name])));
-const drawerVisible = ref(false);
-const detailLoading = ref(false);
-const detailError = ref("");
-const detail = ref<KnowledgePointDetail | null>(null);
+const { drawerVisible, detailLoading, detailError, detail, openDetail } = useDetailQuery(
+  getKnowledgePoint, "知识点详情加载失败"
+);
 const practiceVisible = ref(false);
 const practiceLoading = ref(false);
 const practiceQId = ref("");
@@ -391,26 +390,10 @@ const load = async () => {
   }
 };
 
-let detailSeq = 0;
-
-const openNode = async (id?: string) => {
+const openNode = (id?: string) => {
   if (!id) return;
-  const seq = ++detailSeq;
   activeId.value = id;
-  drawerVisible.value = true;
-  detailLoading.value = true;
-  detailError.value = "";
-  detail.value = null;
-  try {
-    const data = await getKnowledgePoint(id);
-    if (seq !== detailSeq) return; // 快速切换节点时丢弃旧响应
-    detail.value = data;
-  } catch (e) {
-    if (seq !== detailSeq) return;
-    detailError.value = (e as Error).message || "知识点详情加载失败";
-  } finally {
-    if (seq === detailSeq) detailLoading.value = false;
-  }
+  return openDetail(id);
 };
 
 const startPractice = async () => {

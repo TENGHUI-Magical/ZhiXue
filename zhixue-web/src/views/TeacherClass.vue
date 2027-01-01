@@ -215,6 +215,7 @@
 </template>
 
 <script setup lang="ts">
+import { useDetailQuery } from "../composables/useDetailQuery";
 import { useCsvExport } from "../composables/useCsvExport";
 import { LIST_PAGE_SIZE, usePagedQuery } from "../composables/usePagedQuery";
 import { duration, pct } from "../utils/format";
@@ -226,7 +227,6 @@ import {
   exportClassLearning,
   getStudentLearningRecords,
   listCourseStudents,
-  type StudentLearningRecord,
   type TeacherStudentItem
 } from "../api/teacherStudent";
 import { ElMessage } from "element-plus";
@@ -246,10 +246,14 @@ const { exporting, onExport } = useCsvExport(
   () => ElMessage.success("已导出班级学情 CSV")
 );
 
-const drawerVisible = ref(false);
-const detailLoading = ref(false);
-const detailError = ref("");
-const detail = ref<StudentLearningRecord | null>(null);
+const {
+  drawerVisible, detailLoading, detailError, detail, openDetail: showStudent, loadDetail: loadStudent
+} = useDetailQuery(
+  (userId: number, page: number) => getStudentLearningRecords(userId, {
+    courseId: DEFAULT_COURSE_ID, page, size: LIST_PAGE_SIZE
+  }),
+  "学习记录加载失败"
+);
 const selectedUserId = ref<number | null>(null);
 const practicePage = ref(1);
 
@@ -291,38 +295,15 @@ const classSub = computed(() => {
 /** 作答字段可能为 null 或空白串，统一按“缺失”展示，避免出现空单元格 */
 const answerText = (value?: string | null) => (value ?? "").trim() || "—";
 
-let detailSeq = 0;
-const loadDetail = async () => {
-  if (selectedUserId.value == null) return;
-  const seq = ++detailSeq;
-  const userId = selectedUserId.value;
-  const pageNo = practicePage.value;
-  detailLoading.value = true;
-  detailError.value = "";
-  try {
-    const data = await getStudentLearningRecords(userId, {
-      courseId: DEFAULT_COURSE_ID,
-      page: pageNo,
-      size: LIST_PAGE_SIZE
-    });
-    // 快速切换学生/翻页时，先发请求可能后返回，只认最新一次
-    if (seq !== detailSeq) return;
-    detail.value = data;
-  } catch (e) {
-    if (seq !== detailSeq) return;
-    detailError.value = (e as Error).message || "学习记录加载失败";
-  } finally {
-    if (seq === detailSeq) detailLoading.value = false;
-  }
+const loadDetail = () => {
+  if (selectedUserId.value != null) return loadStudent(selectedUserId.value, practicePage.value);
 };
 
 const openDetail = (row: TeacherStudentItem) => {
   if (row.userId == null) return;
   selectedUserId.value = row.userId;
   practicePage.value = 1;
-  detail.value = null;
-  drawerVisible.value = true;
-  loadDetail();
+  void showStudent(row.userId, practicePage.value);
 };
 
 onMounted(load);

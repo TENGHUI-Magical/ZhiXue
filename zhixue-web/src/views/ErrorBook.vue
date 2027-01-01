@@ -185,6 +185,7 @@
 </template>
 
 <script setup lang="ts">
+import { useDetailQuery } from "../composables/useDetailQuery";
 import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { onMounted, ref, watch } from "vue";
@@ -218,10 +219,9 @@ const kpOptions = ref<{ kpId: string; name: string }[]>([]);
 const drawerVisible = ref(false);
 const activeQId = ref("");
 const activeKpId = ref("");
-const detailVisible = ref(false);
-const detailLoading = ref(false);
-const detailError = ref("");
-const detail = ref<ErrorRecordItem | null>(null);
+const { drawerVisible: detailVisible, detailLoading, detailError, detail, openDetail } = useDetailQuery(
+  (row: ErrorRecordItem) => getErrorRecord(row.logId), "错题详情加载失败", "错题详情不存在"
+);
 
 const errorTypeLabel = (value: string) => ERROR_LABELS[value] ?? value;
 const statusLabel = (value?: string) =>
@@ -246,30 +246,8 @@ const search = () => {
 const resetFilters = () => {
   kpId.value = "";
   status.value = "";
-  page.value = 1;
-  load();
+  search();
 };
-
-
-let detailSeq = 0;
-const openDetail = async (row: ErrorRecordItem) => {
-  const seq = ++detailSeq;
-  detailVisible.value = true;
-  detailLoading.value = true;
-  detailError.value = "";
-  detail.value = null;
-  try {
-    const data = await getErrorRecord(row.logId);
-    if (seq !== detailSeq) return;
-    if (!data) throw new Error("错题详情不存在");
-    detail.value = data;
-  } catch (e) {
-    if (seq === detailSeq) detailError.value = (e as Error).message || "错题详情加载失败";
-  } finally {
-    if (seq === detailSeq) detailLoading.value = false;
-  }
-};
-
 const openPractice = (row: ErrorRecordItem) => {
   if (!row.qId || !row.kpId) {
     ElMessage.warning("这条错题缺少题目编号，无法直接练习");
