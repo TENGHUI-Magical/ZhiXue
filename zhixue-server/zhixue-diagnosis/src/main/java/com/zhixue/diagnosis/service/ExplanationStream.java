@@ -30,7 +30,7 @@ final class ExplanationStream {
     private static final Logger log = LoggerFactory.getLogger(ExplanationStream.class);
     private static final long HEARTBEAT_SECONDS = 15L;
 
-    private enum End { COMPLETE, FAILURE, ERROR_FRAME, TIMEOUT, DOWNSTREAM_ERROR, DISCONNECT }
+    private enum End { COMPLETE, FAILURE, ERROR_FRAME, BLOCKED, TIMEOUT, DOWNSTREAM_ERROR, DISCONNECT }
 
     /** 异步写日志前冻结正文及用量，避免日志线程读到另一个时刻的状态。 */
     record Result(String content, DegradeOutcome outcome, String version,
@@ -76,7 +76,8 @@ final class ExplanationStream {
         events.meta(META_MODEL);
         events.source(kp);
         Disposable handle = stream.subscribe(this::accept, error -> {
-            log.warn("讲解上游中断 explainId={} type={}", events.explainId, error.getClass().getSimpleName());
+            Throwable cause = error.getCause() == null ? error : error.getCause();
+            log.warn("讲解上游中断 explainId={} type={}", events.explainId, cause.getClass().getSimpleName());
             worker.execute(() -> finish(End.FAILURE, null));
         }, () -> {
             if (needsCard()) worker.execute(() -> finish(End.COMPLETE, null));
@@ -93,7 +94,7 @@ final class ExplanationStream {
     }
 
     private synchronized boolean needsCard() {
-        return !closed && !receivedDone && content.isEmpty();
+        return !closed && !blocked && content.isEmpty();
     }
 
     private void heartbeat() {
@@ -141,11 +142,16 @@ final class ExplanationStream {
                     model = string(data.get("modelUsed"), model);
                     version = string(data.get("promptVersion"), version);
                     degraded |= Boolean.TRUE.equals(data.get("degraded"));
-                    blocked |= Boolean.TRUE.equals(data.get("blocked"));
-                    return;
+                    if (!Boolean.TRUE.equals(data.get("blocked"))) return;
+                    blocked = true;
+                    send = null;
                 }
                 default -> { return; }
             }
+        }
+        if (send == null) {
+            finish(End.BLOCKED, null);
+            return;
         }
         // 慢客户端可能阻塞发送。仅对帧排序，绝不能持有状态锁等待网络。
         synchronized (events.emitter) {
@@ -180,13 +186,14 @@ final class ExplanationStream {
         } catch (RuntimeException e) {
             log.warn("取消讲解订阅失败 explainId={}", events.explainId, e);
         }
-        boolean broken = !receivedDone || (end != End.COMPLETE && end != End.DISCONNECT);
+        boolean broken = !receivedDone || content.isEmpty() || (end != End.COMPLETE && end != End.DISCONNECT);
         boolean emitDone = end == End.COMPLETE || end == End.FAILURE;
         if (end == End.ERROR_FRAME) {
             blocked |= count(events.decode(errorFrame).get("code")) == ErrorCode.CONTENT_BLOCKED.getCode();
         }
         // 合规拦截优先于重试和学习卡，不能用本地内容绕过上游判定。
-        boolean card = emitDone && !blocked && broken && content.isEmpty();
+        if (blocked) content.setLength(0);
+        boolean card = emitDone && !blocked && content.isEmpty();
         if (card) {
             log.warn("讲解降级 level=L3 reason=empty_upstream explainId={}", events.explainId);
             level = LEVEL_L3;
@@ -198,18 +205,20 @@ final class ExplanationStream {
             String text = card ? localCard.get() : content.toString();
             result = new Result(text, outcome, version, promptTokens, tokens, blocked);
             if (end == End.DISCONNECT || end == End.DOWNSTREAM_ERROR) return;
-            if (emitDone) {
-                if (!blocked && broken && !signaled) {
+            if (end == End.ERROR_FRAME) {
+                events.sendRaw("error", errorFrame);
+            } else if (blocked) {
+                events.error(ErrorCode.CONTENT_BLOCKED.getCode(), ErrorCode.CONTENT_BLOCKED.getMsg(), false);
+            } else if (emitDone) {
+                if (broken && !signaled) {
                     events.send("degraded", Map.of("level", outcome.level(),
                             "reason", card ? "AI 服务不可用，已切换本地学习卡" : "上游流中断，已返回部分内容"));
                 }
                 if (card) events.delta(text);
-                if (!broken && !blocked && !degraded && !text.isEmpty() && PROMPT_VERSION.equals(version)) {
+                if (!broken && !degraded && PROMPT_VERSION.equals(version)) {
                     save.accept(result);
                 }
                 events.done(end == End.FAILURE ? 0 : tokens, false, text, kp);
-            } else if (end == End.ERROR_FRAME) {
-                events.sendRaw("error", errorFrame);
             } else {
                 events.error(ErrorCode.AI_TIMEOUT.getCode(), "讲解超时，请重试", true);
             }

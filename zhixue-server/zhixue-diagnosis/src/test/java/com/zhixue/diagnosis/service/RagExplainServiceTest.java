@@ -16,6 +16,7 @@ import com.zhixue.diagnosis.entity.StudentErrorRecord;
 import com.zhixue.diagnosis.mapper.AiGenerationLogMapper;
 import com.zhixue.diagnosis.mapper.PracticeRecordMapper;
 import com.sun.net.httpserver.HttpServer;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -29,12 +30,9 @@ import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import tools.jackson.databind.ObjectMapper;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.InetAddress;
-import java.net.ServerSocket;
-import java.net.Socket;
+import java.net.InetSocketAddress;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -630,54 +628,42 @@ class RagExplainServiceTest {
         return log.getValue();
     }
 
-    /**
-     * 极简 SSE 假上游：手写 HTTP/1.1 chunked 响应，保证帧立即 flush 到 socket，
-     * 可模拟“中途断流（无 done 直接结束）”与“超时截断（写完后长时间无新帧）”。
-     */
+    /** 消费完整请求再响应，由 JDK 生成分块边界，避免未读正文导致连接重置。 */
     private static final class FakeSseServer implements AutoCloseable {
-
-        private final ServerSocket serverSocket;
+        private final HttpServer server;
+        private final CountDownLatch closing = new CountDownLatch(1);
 
         FakeSseServer(String frames, long stallMillis) throws Exception {
-            this.serverSocket = new ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"));
-            byte[] body = frames.getBytes(StandardCharsets.UTF_8);
-            Thread acceptor = new Thread(() -> {
-                try (Socket socket = serverSocket.accept()) {
-                    BufferedReader reader = new BufferedReader(
-                            new InputStreamReader(socket.getInputStream(), StandardCharsets.ISO_8859_1));
-                    String line;
-                    while ((line = reader.readLine()) != null && !line.isEmpty()) {
-                        // 只消费请求头；请求体未读不影响响应
-                    }
-                    OutputStream out = socket.getOutputStream();
-                    out.write(("HTTP/1.1 200 OK\r\n"
-                            + "Content-Type: text/event-stream; charset=utf-8\r\n"
-                            + "Transfer-Encoding: chunked\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
-                    out.write((Integer.toHexString(body.length) + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
-                    out.write(body);
-                    out.write("\r\n".getBytes(StandardCharsets.ISO_8859_1));
-                    out.flush();
-                    if (stallMillis > 0) {
-                        Thread.sleep(stallMillis);
-                    }
-                    out.write("0\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
-                    out.flush();
-                } catch (Exception ignored) {
-                    // 客户端先断开（超时后 dispose）属预期
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/api/rag/explain", exchange -> {
+                try (exchange) {
+                    exchange.getRequestBody().readAllBytes();
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                    exchange.sendResponseHeaders(200, 0);
+                    exchange.getResponseBody().write(frames.getBytes(StandardCharsets.UTF_8));
+                    exchange.getResponseBody().flush();
+                    if (stallMillis > 0) closing.await(stallMillis, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
                 }
-            }, "fake-sse-server");
-            acceptor.setDaemon(true);
-            acceptor.start();
+            });
+            server.start();
         }
 
         int port() {
-            return serverSocket.getLocalPort();
+            return server.getAddress().getPort();
         }
 
         @Override
-        public void close() throws Exception {
-            serverSocket.close();
+        public void close() {
+            closing.countDown();
+            server.stop(0);
         }
+    }
+
+    @AfterEach
+    void closePools() {
+        service.shutdownPools();
     }
 
     private MockMvc mvcFor(String baseUrl) {
@@ -686,12 +672,13 @@ class RagExplainServiceTest {
 
     private MockMvc mvcFor(String baseUrl, int timeoutSeconds) {
         AiClientProperties properties = new AiClientProperties(baseUrl, timeoutSeconds, "");
-        RagExplainService upstreamService = new RagExplainService(knowledgePointService, errorRecordService,
+        service.shutdownPools();
+        service = new RagExplainService(knowledgePointService, errorRecordService,
                 questionBankService, properties, new AiWebClientConfig(properties).aiWebClient(), new ObjectMapper(),
                 aiGenerationLogMapper,
                 explainCacheService, practiceRecordMapper, portraitService, 30.0);
         DiagnosisController controller = new DiagnosisController(
-                mock(KpMappingService.class), upstreamService, mock(RecommendationService.class),
+                mock(KpMappingService.class), service, mock(RecommendationService.class),
                 mock(OcrService.class), explainRateLimiter, mock(ExplainQueryService.class));
         return MockMvcBuilders.standaloneSetup(controller).build();
     }

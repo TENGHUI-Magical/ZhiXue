@@ -26,12 +26,14 @@ class ExplanationStreamTest {
     private final List<ExplanationStream.Result> logs = new CopyOnWriteArrayList<>();
     private final CountDownLatch cancelled = new CountDownLatch(1);
     private FluxSink<ServerSentEvent<String>> upstream;
+    private String fallback;
+    private ExplanationEvents events;
 
     private SseEmitter start(ScheduledThreadPoolExecutor timer) {
         timer.setRemoveOnCancelPolicy(true);
-        var events = new ExplanationEvents(new ObjectMapper(), 10000, "test", "trace");
+        events = spy(new ExplanationEvents(new ObjectMapper(), 10000, "test", "trace"));
         var relay = new ExplanationStream(events, new KnowledgePoint(), Runnable::run,
-                () -> fail("断连或拦截不能补学习卡"), result -> fail("不完整的讲解不能缓存"), logs::add);
+                () -> fallback == null ? fail("断连或拦截不能补学习卡") : fallback, result -> fail("不完整的讲解不能缓存"), logs::add);
         relay.start(Flux.create(sink -> upstream = sink.onCancel(cancelled::countDown)), timer);
         return events.emitter;
     }
@@ -95,10 +97,47 @@ class ExplanationStreamTest {
     void blockedStreamNeverEmitsFallbackEvenIfTransportFails() {
         try (var ignored = mockConstruction(SseEmitter.class); var timer = new ScheduledThreadPoolExecutor(1)) {
             var emitter = start(timer);
+            send("chunk", "{\"content\":\"待拦截\"}");
             send("done", "{\"blocked\":true}");
             upstream.error(new IOException("上游中断"));
             assertThat(logs).singleElement().satisfies(log -> assertThat(log.blocked()).isTrue());
+            assertThat(logs.getFirst().content()).isEmpty();
+            verify(events).error(eq(60004), anyString(), eq(false));
+            verify(events, never()).done(anyInt(), anyBoolean(), anyString(), any());
             verify(emitter, never()).completeWithError(any());
+        }
+    }
+
+    @Test
+    void explicitBlockClearsEarlierContentAndForwardsOriginalErrorOnce() {
+        try (var ignored = mockConstruction(SseEmitter.class); var timer = new ScheduledThreadPoolExecutor(1)) {
+            start(timer);
+            String error = "{\"code\":60004,\"message\":\"已拦截\",\"retryable\":false}";
+            send("chunk", "{\"content\":\"待拦截\"}");
+            send("error", error);
+            upstream.complete();
+            assertThat(logs).singleElement().satisfies(log -> {
+                assertThat(log.blocked()).isTrue();
+                assertThat(log.content()).isEmpty();
+            });
+            verify(events).sendRaw("error", error);
+            verify(events, never()).done(anyInt(), anyBoolean(), anyString(), any());
+        }
+    }
+
+    @Test
+    void emptyDoneFallsBackWithoutCaching() {
+        try (var ignored = mockConstruction(SseEmitter.class); var timer = new ScheduledThreadPoolExecutor(1)) {
+            fallback = "【学习卡】核对条件";
+            start(timer);
+            send("done", "{}");
+            upstream.complete();
+            assertThat(logs).singleElement().satisfies(log -> {
+                assertThat(log.outcome().level()).isEqualTo("L3");
+                assertThat(log.content()).isEqualTo(fallback);
+            });
+            verify(events).delta(fallback);
+            verify(events).done(eq(0), eq(false), eq(fallback), any());
         }
     }
 }
