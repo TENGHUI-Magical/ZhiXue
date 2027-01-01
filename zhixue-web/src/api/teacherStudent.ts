@@ -1,69 +1,17 @@
 // 教师查看学生学习记录（契约 C12）
-import { api, downloadCsv } from "./request";
+import { type PageResult, api, downloadCsv } from "./request";
+import type { components } from "./types.generated";
 import { shanghaiDateStamp } from "./filenameDate";
 
-export interface TeacherStudentItem {
-  userId?: number;
-  displayName?: string;
-  practiceCount?: number;
-  correctRate?: number | null;
-  avgCostSeconds?: number | null;
-  avgMastery?: number | null;
-  errorCount?: number;
-  planDone?: number;
-  planTotal?: number;
-  lastActiveAt?: string | null;
-}
-
-export interface TeacherStudentPage {
-  page: number;
-  size: number;
-  total: number;
-  records: TeacherStudentItem[];
-}
-
-export interface StudentPracticeItem {
-  practiceId?: number;
-  qId?: string;
-  questionText?: string | null;
-  kpId?: string;
-  kpName?: string | null;
-  isCorrect?: boolean | null;
-  myAnswer?: string | null;
-  correctAnswer?: string | null;
-  costSeconds?: number | null;
-  errorType?: string | null;
-  source?: "PLAN" | "SELF" | "RECOMMEND";
-  createdAt?: string;
-}
-
-export interface StudentErrorItem {
-  logId?: string;
-  qId?: string | null;
-  kpId?: string;
-  kpName?: string | null;
-  status?: "DRAFT" | "CONFIRMED";
-  errorType?: string | null;
-  ocrConfidence?: number | null;
-  createdAt?: string;
-}
-
-export interface StudentKpMastery {
-  kpId?: string;
-  name?: string | null;
-  mastery?: number;
-  sampleCount?: number;
-  errorCount?: number;
-}
+export type TeacherStudentItem = components["schemas"]["TeacherStudentItem"];
+export type TeacherStudentPage = PageResult<TeacherStudentItem>;
+export type StudentPracticeItem = components["schemas"]["StudentPracticeItem"];
+export type StudentErrorItem = components["schemas"]["StudentErrorItem"];
+export type StudentKpMastery = components["schemas"]["StudentKpMastery"];
 
 export interface StudentLearningRecord {
   summary: TeacherStudentItem;
-  practices: {
-    page: number;
-    size: number;
-    total: number;
-    records: StudentPracticeItem[];
-  };
+  practices: PageResult<StudentPracticeItem>;
   errors: StudentErrorItem[];
   kpMastery: StudentKpMastery[];
 }

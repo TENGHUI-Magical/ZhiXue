@@ -237,6 +237,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePagedQuery } from "../composables/usePagedQuery";
 import { duration, pct } from "../utils/format";
 import { computed, onMounted, ref } from "vue";
 import PageState from "../components/PageState.vue";
@@ -254,13 +255,11 @@ import { useIsMobile } from "../composables/useBreakpoint";
 /** 手机（<768）：详情抽屉改为底部 Sheet，桌面保持右侧抽屉 */
 const isMobile = useIsMobile();
 
-const records = ref<TeacherStudentItem[]>([]);
-const total = ref(0);
-const page = ref(1);
-const size = ref(10);
 const sort = ref("lastActiveDesc");
-const loading = ref(false);
-const error = ref("");
+const { page, records, total, loading, error, load } = usePagedQuery(
+  params => listCourseStudents({ ...params, courseId: DEFAULT_COURSE_ID, sort: sort.value }),
+  "学生列表加载失败"
+);
 const exporting = ref(false);
 
 /** 导出班级学情 CSV（完整结果，非当前分页）；下载由 downloadCsv 触发浏览器保存 */
@@ -320,30 +319,6 @@ const classSub = computed(() => {
 
 /** 作答字段可能为 null 或空白串，统一按“缺失”展示，避免出现空单元格 */
 const answerText = (value?: string | null) => (value ?? "").trim() || "—";
-
-let loadSeq = 0;
-const load = async () => {
-  const seq = ++loadSeq;
-  loading.value = true;
-  error.value = "";
-  try {
-    const data = await listCourseStudents({
-      courseId: DEFAULT_COURSE_ID,
-      page: page.value,
-      size: size.value,
-      sort: sort.value
-    });
-    if (seq !== loadSeq) return;
-    records.value = data.records ?? [];
-    total.value = data.total ?? 0;
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "学生列表加载失败";
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
-};
-
 
 let detailSeq = 0;
 const loadDetail = async () => {

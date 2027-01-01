@@ -1,5 +1,5 @@
 // 错题本列表（契约 GET /api/error/records）：只走 API 层，页面不直写 URL。
-import { api } from "./request";
+import { type PageResult, api } from "./request";
 
 export interface ErrorRecordItem {
   logId: string;
@@ -19,12 +19,7 @@ export interface ErrorRecordItem {
   reviewedAt?: string | null;
 }
 
-export interface ErrorRecordPage {
-  page: number;
-  size: number;
-  total: number;
-  records: ErrorRecordItem[];
-}
+export type ErrorRecordPage = PageResult<ErrorRecordItem>;
 
 export interface ErrorRecordQuery {
   page: number;

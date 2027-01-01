@@ -262,6 +262,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
@@ -276,13 +277,12 @@ import { reportError } from "../utils/telemetry";
 /** 手机（<768）：评阅抽屉改为底部 Sheet，桌面保持右侧全高抽屉 */
 const isMobile = useIsMobile();
 
-const records = ref<ReviewItem[]>([]);
-const total = ref(0);
-const page = ref(1);
-const size = ref(10);
 const statusFilter = ref<"PENDING" | "REVIEWED" | "ALL">("PENDING");
-const loading = ref(false);
-const error = ref("");
+const { page, records, total, loading, error, load } = usePagedQuery(
+  params => listReviews({ ...params, status: statusFilter.value }),
+  "评阅队列加载失败",
+  { backtrack: true }
+);
 const exporting = ref(false);
 /** 导出起止日期（可选）：超限提示要求缩小范围时，老师可在此设置后重试 */
 const exportFrom = ref("");
@@ -390,40 +390,11 @@ const applyTemplate = (text: string) => {
   comment.value = comment.value ? `${comment.value}\n${text}` : text;
 };
 
-let loadSeq = 0;
-
 /** 切换状态筛选必须回到第 1 页，否则会先请求空页再回退 */
 const onStatusChange = () => {
   page.value = 1;
   load();
 };
-
-const load = async () => {
-  const seq = ++loadSeq;
-  loading.value = true;
-  error.value = "";
-  try {
-    const data = await listReviews({
-      page: page.value,
-      size: size.value,
-      status: statusFilter.value
-    });
-    if (seq !== loadSeq) return; // 快速翻页时丢弃旧响应
-    records.value = data.records ?? [];
-    total.value = data.total ?? 0;
-    // 评阅掉最后一页最后一条后，当前页会变空；自动退回上一页，避免分页器被空态一起卸载
-    if (records.value.length === 0 && page.value > 1) {
-      page.value -= 1;
-      await load();
-    }
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "评阅队列加载失败";
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
-};
-
 
 let openReviewSeq = 0;
 const openReview = async (row: ReviewItem) => {

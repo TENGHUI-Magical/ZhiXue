@@ -199,6 +199,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -220,14 +221,12 @@ import {
 
 const router = useRouter();
 const route = useRoute();
-const records = ref<ErrorRecordItem[]>([]);
-const total = ref(0);
-const page = ref(1);
-const size = ref(10);
 const kpId = ref("");
 const status = ref("");
-const loading = ref(false);
-const error = ref("");
+const { page, records, total, loading, error, load } = usePagedQuery(
+  params => listErrorRecords({ ...params, kpId: kpId.value || undefined, status: status.value || undefined }),
+  "错题列表加载失败"
+);
 const kpOptions = ref<{ kpId: string; name: string }[]>([]);
 const drawerVisible = ref(false);
 const activeQId = ref("");
@@ -250,30 +249,6 @@ const syncStatusFromQuery = () => {
   status.value = next;
   page.value = 1;
   return true;
-};
-
-let loadSeq = 0;
-
-const load = async () => {
-  const seq = ++loadSeq;
-  loading.value = true;
-  error.value = "";
-  try {
-    const result = await listErrorRecords({
-      page: page.value,
-      size: size.value,
-      kpId: kpId.value || undefined,
-      status: status.value || undefined
-    });
-    if (seq !== loadSeq) return; // 快速筛选/翻页时丢弃旧响应
-    records.value = result.records ?? [];
-    total.value = result.total ?? 0;
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "错题列表加载失败";
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
 };
 
 const search = () => {

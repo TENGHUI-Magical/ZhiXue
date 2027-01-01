@@ -1,21 +1,13 @@
 // 教师评阅（契约 teacher 组）：页面只经本文件调用。
 import type { components } from "./types.generated";
-import { api, downloadCsv } from "./request";
+import { type PageResult, api, downloadCsv } from "./request";
 import { shanghaiDateStamp } from "./filenameDate";
 
 type QuestionType = components["schemas"]["QuestionType"];
 type EmptyData = components["schemas"]["EmptyData"];
 
-export interface ReviewSource {
-  kpId?: string;
-  textbookPage?: string | null;
-  title?: string | null;
-}
-
-export interface ReviewOption {
-  key?: string;
-  text?: string;
-}
+export type ReviewSource = components["schemas"]["SourceRef"];
+export type ReviewOption = NonNullable<components["schemas"]["ReviewItem"]["options"]>[number];
 
 export interface ReviewItem {
   logPk?: number;
@@ -40,12 +32,7 @@ export interface ReviewItem {
   reviewStatus?: "PENDING" | "REVIEWED";
 }
 
-export interface ReviewPage {
-  page: number;
-  size: number;
-  total: number;
-  records: ReviewItem[];
-}
+export type ReviewPage = PageResult<ReviewItem>;
 
 export interface ReviewQuery {
   page: number;

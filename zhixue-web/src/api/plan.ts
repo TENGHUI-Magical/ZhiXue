@@ -1,22 +1,9 @@
 // 学习计划（契约 /api/plans）：列表、生成、打卡。
+import type { components } from "./types.generated";
 import { api } from "./request";
 
-export interface PlanItem {
-  itemId?: number;
-  qId?: string;
-  kpId?: string;
-  sortNo?: number;
-  isDone?: boolean;
-}
-
-export interface StudyPlan {
-  planId?: number;
-  planDate?: string;
-  planCount?: number;
-  doneCount?: number;
-  status?: "PENDING" | "DONE" | "OVERDUE";
-  items?: PlanItem[];
-}
+export type StudyPlan = components["schemas"]["Plan"];
+export type PlanItem = NonNullable<StudyPlan["items"]>[number];
 
 export const listPlans = (from: string, to: string) =>
   api.get<StudyPlan[]>("/api/plans", { from, to });
