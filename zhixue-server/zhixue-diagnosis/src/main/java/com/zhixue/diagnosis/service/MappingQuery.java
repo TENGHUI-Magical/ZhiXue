@@ -124,7 +124,7 @@ final class MappingQuery {
     private static final Pattern ANALYZE_REQUIREMENTS = pattern("访谈|调查用户|收集.{0,6}需求|业务流程");
     private static final Pattern TABLE_SCHEMA = pattern(keyword("CREATE\\s+TABLE") + "\\s+\\w+\\s*[(（]");
     private static final Pattern LOSSLESS_TASK = pattern(
-            "(?:给出|求出?|进行|完成|实施|执行|写出|构造).{0,24}(?:无损(?:连接)?分解|分解到.{0,8}BCNF)");
+            "(?:给出|求出?|进行|完成|实施|执行|写出|构造).{0,24}(?:无损(?:连接)?(?:的?\\s*BCNF\\s*)?分解|分解到.{0,8}BCNF)");
     private static final Pattern THIRD_TARGET = pattern(
             "分解(?:到|至|为|成)\\s*(?:(?:第二范式|2NF)\\s*[、,，和及]\\s*)?(?:第三范式|3NF)");
     private static final Pattern VIEW_QUERY = pattern(
@@ -144,6 +144,82 @@ final class MappingQuery {
     private static final Pattern INDEPENDENCE = pattern(
             "数据(?:与|和)(?:应用)?程序.{0,8}独立性|(?:应用)?程序(?:与|和)数据.{0,8}独立性");
     private static final Pattern SYSTEM_DIFFERENCE = pattern("(?:根本|本质)(?:差异|区别|不同)");
+
+    private static final Pattern MULTI_ROW_NULL = pattern(
+            "多行子查询.{0,24}\\bNOT\\s+IN\\b.{0,12}(?:空值|NULL)");
+    private static final Pattern DESIGN_STAGES = pattern(
+            "概念结构设计.{0,10}物理设计.{0,15}(?:形成|对应|产生).{0,10}模式");
+    private static final Pattern ANTI_JOIN = pattern(
+            "(?:使用|用|通过|利用)\\s*NOT\\s+EXISTS\\s*(?:来|子查询)?(?:查询|查找|找出|查出)");
+    private static final Pattern DB_PAIR = pattern(
+            "(?<![a-z0-9_])(?:(?:数据库|DB)\\s*[和与及、]\\s*(?:数据库管理系统|DBMS)"
+                    + "|(?:数据库管理系统|DBMS)\\s*[和与及、]\\s*(?:数据库|DB)(?!系统|管理))(?![a-z0-9_])");
+    private static final Pattern DISTINGUISH_DB = pattern("区分|区别|辨析|异同|差别|互换|同一概念");
+    private static final Pattern SYSTEM_CORE = pattern(
+            "数据库系统(?:的|以(?:什么|何种模型|哪种模型|什么模型)为)?(?:核心(?:和|与|及)基础|基础(?:和|与|及)核心)");
+    private static final Pattern OVERVIEW = pattern(
+            "(?:试述|简述|概述|列举|说明|叙述|列出|阐述).{0,10}关系模型.{0,10}完整性(?:约束|规则|限制)"
+                    + "|关系模型.{0,8}完整性(?:约束|规则|限制).{0,8}(?:几类|几种|哪些)");
+    private static final Pattern REFERENCE_VALUE = pattern(
+            "(?:外码|外键).{0,20}(?:为空|非空|空值|取值|为\\s*NULL)");
+    private static final Pattern VIEW_COMPARISON = pattern(
+            "(?:普通)?视图.{0,5}基本表|基本表.{0,5}(?:普通)?视图");
+    private static final Pattern VIEW_STORAGE = pattern("叙述|说法|比较|区别|存储|保存|存放|虚表|描述");
+    private static final Pattern VIEW_OTHER = pattern(
+            "作用|好处|用途|优点|优势|安全|权限|授权|保护|独立性|简化|物化|模式|对应|索引");
+    private static final Pattern BUSINESS_SCOPE = pattern("子系统|业务需求|业务模块|业务流程|业务场景|管理系统");
+    private static final Pattern IDENTIFY_ENTITIES = pattern(
+            "(?:识别|划分|提取|列出|确定|找出).{0,20}实体.{0,20}属性.{0,20}联系");
+    private static final Pattern SPLIT_AXIS = pattern(
+            "(?:垂直|水平)(?:分解|拆分)|按(?:属性列|元组|行|列)(?:拆分|分解|划分)|拆成子表");
+    private static final Pattern SPLIT_OTHER = pattern(
+            "函数依赖|多值依赖|关系代数|分解算法|物理存储|磁盘|分区表|分布式|分片");
+
+    // 同一术语可出现在不同章节。先区分模型的通用规则和在具体系统中执行的操作。
+    private static void compareConcepts(String stem, List<String> intents) {
+        if (stem.contains("不要讨论") || stem.contains("不考虑") || stem.contains("不涉及")
+                || stem.contains("排除") || stem.contains("不讨论")) {
+            return;
+        }
+        if (BCNF.matcher(stem).find() && (stem.contains("定义") || stem.contains("条件"))
+                && (stem.contains("决定因素") || stem.contains("非平凡函数依赖"))
+                && !stem.contains("分解") && !stem.contains("3NF") && !stem.contains("第三范式")
+                && !FOURTH_NORMAL.matcher(stem).find() && !stem.contains("不要")) {
+            intents.add("BCNF 决定因素 包含码 每个决定因素都包含码 非主属性 完全函数依赖 BCNF 条件");
+        }
+        if (MULTI_ROW_NULL.matcher(stem).find()) {
+            intents.add("嵌套查询与相关子查询 带 IN 谓词的子查询 NOT IN 等价于 <> ALL 父查询 空值 UNKNOWN");
+        }
+        if (DB_PAIR.matcher(stem).find() && DISTINGUISH_DB.matcher(stem).find()
+                && !stem.contains("管理员") && !stem.contains("职责") && !stem.contains("权限")) {
+            intents.add("数据库的4个基本概念 数据 数据库 DBMS DBS 数据集合 数据管理软件");
+        }
+        if (SYSTEM_CORE.matcher(stem).find() && !stem.contains("设计") && !stem.contains("管理系统")) {
+            intents.add("数据模型 数据结构 数据操纵 完整性约束 数据库系统");
+        }
+        boolean integrity = OVERVIEW.matcher(stem).find();
+        if (integrity && !COMMAND.matcher(stem).find()) {
+            intents.add("关系模型的完整性约束 关系的两个不变性 实体完整性规则 主属性不可取空值 基本关系");
+        } else if (stem.contains("参照完整性") && REFERENCE_VALUE.matcher(stem).find()
+                && !COMMAND.matcher(stem).find() && !DEFINE_REFERENCE.matcher(stem).find()
+                && !REFERENTIAL_ACTION.matcher(stem).find() && !stem.contains("实体完整性")) {
+            intents.add("参照完整性与外码 参照关系 被参照关系 目标关系 全为空值 非空时等于某个元组主码值");
+        }
+        if (VIEW_COMPARISON.matcher(stem).find() && VIEW_STORAGE.matcher(stem).find()
+                && !VIEW_OTHER.matcher(stem).find() && !COMMAND.matcher(stem).find()) {
+            intents.add("视图的定义 查询与更新 虚表 只存放视图定义 不存放对应数据 视图消解 CREATE VIEW AS");
+        }
+        if (BUSINESS_SCOPE.matcher(stem).find() && IDENTIFY_ENTITIES.matcher(stem).find()
+                && !DEFINITIONS.matcher(stem).find() && !ER_RELATIONSHIP.matcher(stem).find()
+                && !stem.contains("转换") && !stem.contains("关系模式")) {
+            intents.add("实体与属性划分 E-R图集成 属性必须是不可再分的数据项 局部应用 命名冲突 结构冲突");
+        }
+        if ((stem.contains("关系") || stem.contains("逻辑设计"))
+                && SPLIT_AXIS.matcher(stem).find() && !MIXED_FORM.matcher(stem).find()
+                && !SPLIT_OTHER.matcher(stem).find()) {
+            intents.add("数据模型的优化 逻辑设计 关系模式 水平分解 垂直分解 应用处理要求");
+        }
+    }
 
     // 只补充题目明确要求的操作。已有分解的判定、单表否定条件和视图用途不推断为构造任务。
     private static void addTaskIntents(String flat, List<String> intents) {
@@ -172,7 +248,7 @@ final class MappingQuery {
         boolean bcnf = BCNF.matcher(flat).find();
         if (bcnf && LOSSLESS_TASK.matcher(flat).find()
                 && !flat.contains("是否无损") && !flat.contains("判断是否")) {
-            intents.add("无损分解算法 BCNF 无损连接分解 违反依赖 子模式 算法6.5");
+            intents.add("无损分解算法 算法6.5 违反BCNF的函数依赖 递归分解 子模式 无损连接 3NF BCNF 4NF");
         }
         if (THIRD_TARGET.matcher(flat).find() && !bcnf && !FOURTH_NORMAL.matcher(flat).find()
                 && !flat.contains("无损") && !flat.contains("保持")) {
@@ -182,7 +258,11 @@ final class MappingQuery {
                 && !flat.contains("用途") && !flat.contains("好处") && !flat.contains("优点")) {
             intents.add("视图的定义 查询与更新 虚表 建立视图 CREATE VIEW AS 子查询 视图消解");
         }
-        if (SQL.matcher(flat).find() && NO_MATCH.matcher(flat).find() && MULTIPLE_TABLES.matcher(flat).find()
+        if (DESIGN_STAGES.matcher(flat).find()) {
+            intents.add("数据库设计过程中的各级模式 概念模式 逻辑模式 存储模式 内模式");
+        }
+        if ((ANTI_JOIN.matcher(flat).find()
+                || SQL.matcher(flat).find() && NO_MATCH.matcher(flat).find() && MULTIPLE_TABLES.matcher(flat).find())
                 && !JOIN.matcher(flat).find() && !SET_QUERY.matcher(flat).find() && !COMMAND.matcher(flat).find()) {
             intents.add("嵌套查询 相关子查询 NOT EXISTS 父查询 不存在匹配元组");
         }
@@ -195,11 +275,11 @@ final class MappingQuery {
         if (flat.contains("实体") && flat.contains("属性") && flat.contains("联系")
                 && (DEFINITIONS.matcher(flat).find() || ER_RELATIONSHIP.matcher(flat).find())
                 && !flat.contains("集成") && !flat.contains("转换") && !flat.contains("冲突")) {
-            intents.add("概念模型与 E-R 图 实体 属性 联系 信息世界 用户观点");
+            intents.add("概念模型与 E-R 图 信息世界 现实世界 用户观点 数据建模 实体型 实体集 属性 联系");
         }
         if (DEFINE_REFERENCE.matcher(flat).find() && !flat.contains("实体完整性") && !flat.contains("违约") && !flat.contains("级联")
                 && !flat.contains("触发器") && !flat.contains("删除")) {
-            intents.add("参照完整性定义 外码 FOREIGN KEY REFERENCES 参照表 被参照表 主码");
+            intents.add("参照完整性定义 CREATE TABLE FOREIGN KEY 定义外码 REFERENCES 指明参照哪个表的主码");
         }
         // 同时要求列、主外码和取值范围的完整建表任务，不能只按某一个约束排序。
         if (TABLE_SCHEMA.matcher(flat).find() && WRITE.matcher(flat).find()
@@ -212,7 +292,7 @@ final class MappingQuery {
             intents.add("函数依赖的定义 属性组 X 唯一确定 Y 相同的 X 值 决定因素");
         }
         if (ANALYZE_REQUIREMENTS.matcher(flat).find() && flat.contains("数据流图") && flat.contains("阶段")) {
-            intents.add("需求分析 数据流图 数据字典 调查用户需求 数据库设计阶段");
+            intents.add("需求分析 任务与方法 调查组织机构 了解业务活动 明确用户需求 信息要求 处理要求 数据流图 数据字典");
         }
         if (DESIGN_CHOICE.matcher(flat).find()) {
             intents.add("实体与属性划分 E-R图集成 概念结构设计 属性不可再分");
@@ -226,6 +306,7 @@ final class MappingQuery {
         }
         List<String> intents = new java.util.ArrayList<>();
         addTaskIntents(flat, intents);
+        compareConcepts(flat, intents);
         // 用任务和上下文共同区分“按依赖求码”与“码的定义”，不使用章节号或题库编号。
         if (flat.contains("闭包算法") && (flat.contains("判断") || flat.contains("检验"))
                 && !flat.contains("分解") && !flat.contains("最小覆盖")) {

@@ -52,22 +52,26 @@ pwsh -ExecutionPolicy Bypass -File scripts/build-seed-all.ps1
 pwsh -ExecutionPolicy Bypass -File scripts/refresh-demo-dates.ps1
 pwsh -ExecutionPolicy Bypass -File scripts/precheck-demo.ps1
 
-# 2. 后端（JDK 21，Maven；默认 dev profile）
+# 2. 后端（JDK 21，默认 dev，每组命令都从代码仓根目录另开终端）
 cd zhixue-server
-#    Windows 推荐（自动固定 JDK 21）：
-..\scripts\mvn21.ps1 -B -ntp -pl zhixue-bootstrap spring-boot:run
-#    bash：JAVA_HOME=/path/to/jdk-21 mvn -B -ntp -pl zhixue-bootstrap spring-boot:run
-#    口令：$env:DB_PASSWORD="你的口令"（bash：export DB_PASSWORD='你的口令'）
-#    说明：target 里的 jar 是 thin jar（无主清单），java -jar 会报“没有主清单属性”；
-#          统一用上面的 spring-boot:run（已在 8080 实测登录、画像、评阅可用）。
+#    先将 JAVA_HOME 指向 JDK 21，并配置 DB_PASSWORD 等本机环境变量。在父工程完整构建，避免启动时混入旧模块。
+..\scripts\mvn21.ps1 -B -ntp verify
+#    若使用 bash，在 JDK 21 环境执行 mvn -B -ntp verify。
+#    使用当前构建生成的 Spring Boot 可执行包，版本号以 pom.xml 为准。
+$jar = @(Get-ChildItem zhixue-bootstrap/target -Filter 'zhixue-bootstrap-*.jar' -File)
+if ($jar.Count -ne 1) { throw '请确认本次构建生成的唯一启动包' }
+& "$env:JAVA_HOME\bin\java.exe" -jar $jar[0].FullName
 
 # 3. AI 服务（Python 3.12，建议先建 venv）
 cd zhixue-ai
-pip install -r requirements.txt
-#    说明：requirements.txt 含 sentence-transformers（会带 torch，约 2GB）；无 bge 模型时检索自动走 hash-bigram
+#    已有项目虚拟环境时直接激活。新环境先执行 python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+#    说明：requirements.txt 含 sentence-transformers（会带 torch，约 2GB）；教材查询跟随已有索引模式，BGE 索引需要对应模型
 #    需要 OCR 时再装（与上表配套，勿单独升级）：
-#    pip install -r requirements-ocr.txt
-uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+#    python -m pip install -r requirements-ocr.txt
+#    教材检索需核对索引与向量维度，再做实际查询，见 zhixue-ai/README.md。
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 
 # 4. 前端（Node 20+）
 cd zhixue-web

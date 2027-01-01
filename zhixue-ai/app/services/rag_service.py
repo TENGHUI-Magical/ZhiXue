@@ -26,7 +26,7 @@ from app.services.compliance import compliance_check, compliance_detail
 logger = logging.getLogger(__name__)
 
 # Prompt 模板版本：随 _prompt() 结构变更递增，落 ai_generation_log.prompt_version（Git 可回溯）
-PROMPT_VERSION = "v10"
+PROMPT_VERSION = "v13"
 PROMPT_TARGET_TOKENS = 3000
 PROMPT_HARD_LIMIT_TOKENS = 4000
 MAX_OUTPUT_TOKENS = 700
@@ -225,9 +225,16 @@ def _prompt(req: RagExplainRequest, hits: list | None = None) -> list[dict]:
         if retrieval:
             parts.extend(["[检索切片]", *retrieval])
         if evidence_hint.guided(req):
-            parts.extend(["[输出格式]", "只写一个含题干术语的中文自查问题，要求用具体例子核对一个条件。"
-                          "学生的作答可能错误。禁止复述题干、误区、结论或代码。以问号结束。"
-                          "【自查】"])
+            condition = evidence_hint.probe(question, req.myAnswer or "")
+            if condition:
+                parts.extend(["[输出格式]", "你的任务是给学生出一道追问。只写一个带问号的完整问题。"
+                              "只问情境指定的结果，保留题中术语，不新增列名。"
+                              "例如：如果两行记录只有主码不同，去掉主码再投影后还剩几行？"
+                              "不要照搬例子，禁止写答案。", "本题情境：" + condition, "追问："])
+            else:
+                parts.extend(["[输出格式]", "只写一个含题干术语的中文自查问题。学生的作答可能错误。不得把作答当成已知事实，不写页码，不断言学生错因。"
+                              "用一条记录、一个边界值或一步推导来提问。禁止复述题干、误区、结论或代码。以问号结束。"
+                              "【自查】"])
             return [{"role": "system", "content": system}, {"role": "user", "content": "\n".join(parts)}]
         parts.extend([
             "[输出格式]",

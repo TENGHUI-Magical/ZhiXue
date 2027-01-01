@@ -58,6 +58,11 @@ def _profile_vectors(profiles: list[RagMapProfile]) -> tuple[list[list[float]], 
         if key == _PROFILE_CACHE_KEY:
             return _PROFILE_CACHE_VECTORS, _PROFILE_CACHE_MODE
         vectors, mode = vector_index.embed_texts(_profile_text(profile) for profile in profiles)
+        # 仅缓存可用的语义画像。一次降级或畸形响应不能让同一课程长期失去语义排序。
+        if (mode != "bge" or len(vectors) != len(profiles) or not vectors or not vectors[0]
+                or any(len(row) != len(vectors[0]) or not any(row)
+                       or not all(map(math.isfinite, row)) for row in vectors)):
+            return vectors, mode
         _PROFILE_CACHE_KEY = key
         _PROFILE_CACHE_VECTORS = vectors
         _PROFILE_CACHE_MODE = mode
@@ -76,6 +81,7 @@ def _semantic_text(text: str) -> str:
 
 def rank(text: str, profiles: list[RagMapProfile], trace_id: str | None = None) -> dict:
     """返回与输入画像顺序对齐的余弦分；BGE 不可用时标注 hash 模式供 Java 降级。"""
+    global _PROFILE_CACHE_KEY
     if not text.strip() or not profiles:
         return {"mode": "unavailable", "scores": []}
 
@@ -88,11 +94,18 @@ def rank(text: str, profiles: list[RagMapProfile], trace_id: str | None = None) 
         return {"mode": "unavailable", "scores": []}
     if profile_mode != "bge":
         logger.warning("语义映射模型不可用 traceId=%s mode=%s", trace, profile_mode)
-    if not query_vectors or len(profile_vectors) != len(profiles):
+    if not query_vectors or not query_vectors[0] or len(profile_vectors) != len(profiles):
         return {"mode": "unavailable", "scores": []}
 
     query_vector = query_vectors[0]
+    if profile_mode == "bge" and (not any(query_vector) or not all(map(any, profile_vectors))):
+        logger.warning("语义映射返回零向量 traceId=%s", trace)
+        return {"mode": "unavailable", "scores": []}
     if any(len(vector) != len(query_vector) for vector in profile_vectors):
+        # 只失效本次使用的画像，保留其他请求刚换入的有效缓存。
+        with _PROFILE_CACHE_LOCK:
+            if profile_vectors is _PROFILE_CACHE_VECTORS:
+                _PROFILE_CACHE_KEY = None
         logger.warning("语义映射向量维度不一致 traceId=%s", trace)
         return {"mode": "unavailable", "scores": []}
     if any(not math.isfinite(value) for vector in [query_vector, *profile_vectors]

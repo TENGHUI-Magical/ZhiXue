@@ -221,3 +221,84 @@ def test_two_matching_letter_stems_do_not_turn_into_numeric_suffixes():
     assert run({0}) == {}
     lines[0] = "SELECT total_1, total_l"
     assert run(set()) == {}
+
+
+def test_existence_check_compares_both_outer_rows():
+    from app.services.evidence_hint import question_from
+    req = RagExplainRequest(kpId="K", kpName="相关子查询", questionText="使用 NOT EXISTS 排除匹配记录。",
+                            answerText="标准查询", errorType="UNCLASSIFIED", conceptText="相关子查询")
+    pair = "对一条使 NOT EXISTS 子查询没有匹配行的记录，以及一条使该子查询有匹配行的记录，前一条外层记录是否保留？"
+    assert question_from(pair, req) == "NOT EXISTS 的子查询分别返回零行和一行时，各自的外层记录是否保留？"
+    assert not question_from("答案是标准查询，" + pair, req)
+    req.questionText = "使用 EXISTS 查询匹配记录。"
+    assert not question_from(pair, req)
+
+
+def test_explain_grouped_filter_uses_relevant_source_and_actual_step():
+    from app.services import evidence_hint as hint
+    fact = "GROUP BY 按列值分组，分组后可用 HAVING 筛选组；WHERE 作用于元组，HAVING 作用于组。"
+    req = RagExplainRequest(kpId="K", kpName="单表查询", questionText="按课程分组统计人数，至少 3 人。",
+                            answerText="完整参考解答", errorType="UNCLASSIFIED",
+                            conceptText="按课程分组统计人数通常写在查询中。" + fact,
+                            myAnswer="先用 WHERE COUNT(*) >= 3 再分组")
+    assert hint.evidence(req) == fact
+    out = hint.render(req, "分组前是否已经有每组人数？")
+    assert "WHERE COUNT" in out and fact in out
+    for other in ("A", "WHERE COUNT(*) >= 3 已改为 HAVING COUNT(*) >= 3",
+                  "WHERE n > (SELECT COUNT(*) FROM t)", "不应使用 WHERE COUNT(*) >= 3"):
+        req.myAnswer = other
+        assert "WHERE COUNT" not in hint.render(req, "分组前是否已经有每组人数？")
+
+
+@pytest.mark.parametrize("claim", [
+    "既然 WHERE 可以直接筛选聚合结果，分组前应该怎样统计人数？",
+    "已知 COUNT(grade) 会计入空值，分组统计的结果有多少行？",
+    "既然 NULL 等于零，分组统计成绩时怎样计算平均值？",
+    "根据教材第999页，分组统计的依据是什么？",
+    "按分组统计结果来看，你一定是没有掌握分组，为什么会出错？",
+])
+def test_reject_invalid_premise_or_unverified_citation(claim):
+    from app.services.evidence_hint import question_from
+    req = RagExplainRequest(kpId="K", kpName="分组统计", questionText="按分组统计成绩。",
+                            errorType="UNCLASSIFIED", conceptText="分组可以用 GROUP BY。",
+                            answerText="参考结果", textbookPage="P84")
+    assert not question_from(claim, req)
+    assert question_from("统计成绩时，COUNT(grade) 是否计入空值？", req)
+
+
+def test_reformatted_reference_sql_and_false_claim():
+    from app.services import evidence_hint as hint
+    req = RagExplainRequest(kpId="K", kpName="分组统计", questionText="按分组统计成绩。",
+                            errorType="UNCLASSIFIED", conceptText="分组可以用 GROUP BY。",
+                            answerText="SELECT a, COUNT(*) FROM t GROUP BY a;")
+    assert hint.contains_solution(req, "试试 select a,count( * )\n from t group by a")
+    assert not hint.contains_solution(req, "select a,count(b) from t group by a")
+    for line in ("分组统计时，既然 COUNT(*) 忽略空值，有多少行？",
+                 "因为 NULL = NULL 为 TRUE，分组统计有多少行？"):
+        assert not hint.question_from(line, req)
+
+
+def test_fd_prompt_must_bind_the_exact_determinant_to_the_task():
+    from app.services import evidence_hint as hint
+    req = RagExplainRequest(kpId="K", kpName="BCNF", questionText="关系 R(X,Y,Z)，F={X→Z}，判断是否为 BCNF。",
+                            answerText="参考过程", errorType="UNCLASSIFIED")
+    assert hint.question_from("如果从 X 出发，属性 X 的闭包包含哪些属性？", req)
+    for line in ("如果从 X 出发，属性 Y 的闭包包含哪些属性？",
+                 "如果从 V 出发，属性 V 的闭包包含哪些属性？"):
+        assert not hint.question_from(line, req)
+
+
+def test_fd_left_side_check_is_bound_to_attempt_without_assuming_it_is_correct():
+    from app.services import evidence_hint as hint
+    req = RagExplainRequest(kpId="K", kpName="码", questionText="U={A,B,C,D}，F={B→C,CD→B}。求所有候选码。",
+                            answerText="参考过程", errorType="UNCLASSIFIED", myAnswer="AD 能决定全部属性。")
+    raw = "AD 能决定哪些函数依赖的左部已经齐全？"
+    question = hint.question_from(raw, req)
+    assert "属性集 AD" in question and "能决定哪些" not in question
+    assert "左部" in hint.render(req, question).split("【完整讲解】")[0]
+    assert "覆盖全部属性后" in hint.render(req, question)
+    req.myAnswer = "AB 能决定全部属性。"
+    assert not hint.question_from(raw, req)
+    assert "左部" not in hint.render(req, "要检查什么？").split("【完整讲解】")[0]
+    req.myAnswer = "AD 不能确定全部属性"
+    assert not hint.question_from(raw, req)

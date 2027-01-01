@@ -31,6 +31,14 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 #       如需同组联调，临时改 0.0.0.0 后务必在防火墙限制来源
 ```
 
+## 手写题 OCR
+
+在 `zhixue-ai` 目录执行 `python -m tools.prepare_ocr`，从 [RapidAI 模型库](https://www.modelscope.cn/models/RapidAI/RapidOCR) 获取配套的 PP-OCRv6 小型检测与识别权重。已有这两个文件时用 `python -m tools.prepare_ocr --from-dir <本地目录>` 离线安装。文件名和 SHA-256 见 [ocr_models.py](app/services/ocr_models.py)。准备工具不会覆盖校验失败的文件。
+
+默认模型目录为 `data/ocr`，可用 `OCR_MODEL_DIR` 指定独立目录。准备好后重启服务，首次识别时查日志确认加载了本地模型。推理期间无需联网。缺少权重、校验失败或初始化失败会用 RapidOCR 内置模型。要恢复内置模型，可把目录指向一个不存在的路径后重启。权重不随 Git 分发。
+
+手写题按检测框的高度与倾斜度调整行序。对可疑数字、比较符和字段名，局部复读有分歧就保留首读。对 SQL 字段和括号，只处理有语法位置或同页拼写支持的片段。低分行保留供复核。复核时仍要对照原图检查阈值位数、运算符、字段大小写、引号和划改处，原文中的错误写法也要按纸面记录。
+
 ## RAG 索引（新环境必做）
 
 `data/vector_index/` 是本地生成产物，按 `.gitignore` 规则不随代码分发。**新环境克隆代码、重建演示库或更新知识点 `concept_text` 后，必须重建索引**；否则 `/api/rag/retrieve` 会为空或继续使用旧切片，表现为“检索增强失效”。先配置 MySQL DSN 并启动本服务，再执行：
@@ -55,10 +63,11 @@ Java 通过带 `X-Internal-Token` 的内部接口 `POST /api/rag/map-rank` 提�
 
 关闭补词、关闭融合和恢复默认配置的步骤见[部署手册第 3.2 节](../docs/runbook-部署回滚备份.md)。两个开关都在 Java 后端生效。
 
-## 状态（2026-12-23）
+## 检索自检与功能状态
 
 - OCR：RapidOCR 已接；真图识别率待 P0-4 验收
-- RAG：numpy VectorIndex + 混合检索已接；BGE 使用本地固定 revision，缺失时检索退回 hash-bigram
+- 教材检索按已加载索引的模式选择查询编码。已有 `hash-bigram` 索引继续使用词法向量，即使机器后来装有 BGE。已有 `bge` 索引需要能加载建库时固定的模型。查询编码回退为词法模式或向量维度异常时记录警告并返回空结果，避免混用。
+- 切换编码方式或更新教材时，在独立目录按新语料完整建库。核对模型版本、`meta.json`、`chunks.json` 与向量文件，设置 `VECTOR_INDEX_DIR` 后重启 AI 服务。`/health` 的加载状态不验证查询质量，须另做已知原文回查和不同措辞的真实检索。保留原索引以便回退。
 - 知识点映射：BGE + TF-IDF 融合已接入；BGE 不可用时回退 TF-IDF。离线开发集点估计不可替代独立验收
 - LLM：DeepSeek/GLM 双通道 + L1—L4 降级已完成
 - 合规拦截：4 条词表已接；Prompt 注入/灰区二分类待做

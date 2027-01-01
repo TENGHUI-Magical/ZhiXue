@@ -90,7 +90,7 @@ public class RagExplainService {
     private static final String MODEL_UNKNOWN = "unknown";
 
     /** Prompt 模板版本：必须与 zhixue-ai/app/services/rag_service.py 的 PROMPT_VERSION 一致（单测校验）。 */
-    static final String PROMPT_VERSION = "v10";
+    static final String PROMPT_VERSION = "v13";
     private static final int PREREQ_MIN_SAMPLES = 3;
     private static final Pattern SECTION_PATTERN = Pattern.compile(
             "\\A\\s*【错因定位】\\s*(.*?)\\s*【完整讲解】\\s*(.*?)\\s*【自查】\\s*(.*?)\\s*\\z",

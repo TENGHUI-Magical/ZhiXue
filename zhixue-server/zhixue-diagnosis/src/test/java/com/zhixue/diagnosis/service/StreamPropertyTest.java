@@ -88,31 +88,18 @@ class StreamPropertyTest {
     }
 
     @Test
-    void unavailableUpstreamYieldsOneLocalCardEvenForUnlinkedOrBlankReferences() throws Exception {
-        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.createContext("/api/rag/explain", exchange -> {
-            try (exchange) {
-                exchange.getRequestBody().readAllBytes();
-                exchange.sendResponseHeaders(503, -1);
+    void unlinkedOrBlankReferenceNeverCallsRemoteOrReadsModelCache() throws Exception {
+        var mvc = mvc(1);
+        for (String id : new String[]{null, "", "Q"}) {
+            for (String answer : new String[]{null, "", " ", "\n"}) {
+                record.setQId(id);
+                question.setAnswerText(answer);
+                var body = explain(mvc, () -> {});
+                assertThat(body).containsSubsequence("event:degraded", "缺少标准答案", "event:delta", "等于", "event:done");
+                assertThat(body).doesNotContain("AI 服务不可用");
             }
-        });
-        server.start();
-        try {
-            var mvc = mvc(server.getAddress().getPort());
-            for (String id : new String[]{null, "", "Q"}) {
-                for (String answer : new String[]{null, "", " ", "\n"}) {
-                    record.setQId(id);
-                    question.setAnswerText(answer);
-                    var body = explain(mvc, () -> {});
-                    assertThat(body).containsSubsequence("event:degraded", "L3", "event:delta",
-                            "【学习卡】", "关系模型", "P34", "event:done").doesNotContain("event:error");
-                    assertEquals(1, body.lines().filter("event:done"::equals).count(), body);
-                    assertEquals(1, body.lines().filter("event:delta"::equals).count(), body);
-                }
-            }
-        } finally {
-            server.stop(0);
         }
+        verifyNoInteractions(cache);
     }
 
     @Test

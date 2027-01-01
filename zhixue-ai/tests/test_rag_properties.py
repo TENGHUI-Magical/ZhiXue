@@ -36,7 +36,8 @@ def test_prompt_budget_preserves_evidence_and_excludes_reference():
         messages = rag._prompt(req, hits)
         assert sum(len(m["content"]) + 8 for m in messages) <= 4000, n
         user = messages[1]["content"]
-        assert "我的作答"*75 in user and "绝不传入模型的参考答案" not in str(messages), n
+        assert req.answerText is not None, n
+        assert "我的作答"*75 in user and req.answerText not in str(messages), n
         assert "教材页码：" + (page[:50] or "未提供") + "\n" in user, n
         for ch, cap in (("号", 40), ("名", 100), ("错", 40), ("题", 1000)):
             assert ch*(cap + 1) not in user, (n, ch)
@@ -52,6 +53,17 @@ def test_retrieval_does_not_repeat_visible_concept_or_drop_distinct_evidence():
                 for i, text in enumerate(chunks)]
         user = rag._prompt(request(conceptText=concept), hits)[1]["content"]
         assert user.count("甲") == size and user.count("独立证据") == 1
+
+
+def test_prompt_only_deduplicates_visible_prefix():
+    for count, gap in product(range(1, 6), [0, 1, 50, 600]):
+        req = request(conceptText="甲"*600 + "乙"*gap + "末尾证据")
+        chunks = ["甲"*400]*count + ["末尾证据", "末尾证据", "第二条", "第三条"]
+        hits = [vi.Hit(vi.Chunk(str(i), "KP01", "", 1, 1, "", text), 1, 1, 1)
+                for i, text in enumerate(chunks)]
+        user = rag._prompt(req, hits)[1]["content"]
+        assert user.count("末尾证据") == user.count("第二条") == 1
+        assert "第三条" not in user and user.count("甲") == 600
 
 
 def test_reference_field_cannot_be_omitted_or_misspelled():

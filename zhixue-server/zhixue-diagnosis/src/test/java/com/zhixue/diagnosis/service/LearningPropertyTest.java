@@ -64,39 +64,34 @@ class LearningPropertyTest {
     }
 
     @Test
-    void repeatedAttemptsTakePrecedenceOverDifficultyAndElapsedDays() {
-        // 5f4ac09 / f616ae9：第三次仍答错时，难度和上次练习时间都不能盖过重复作答规则。
+    void attemptsAloneCannotSupplyMissingEvidence() {
+        // 旧的第三次阈值已被证据规则替代。改变次数、时隔或难度不得制造新错因。
         for (String type : List.of("单选", "判断", "多选")) {
             var q = question(type, type.equals("多选") ? "AB" : "B");
-            for (int n : new int[]{2, 3, 9, 1000}) {
-                for (Integer days : new Integer[]{null, 0, 1, 29, 30, 180}) {
-                    for (int difficulty : new int[]{1, 2, 3}) {
-                        q.setDifficulty(difficulty);
-                        assertEquals("METHOD_MISSING", ErrorTypeClassifier.classify(q, "A", false,
-                                "CALCULATION_ERROR", n, days), type + "/" + n + "/" + days);
-                        assertNull(ErrorTypeClassifier.classify(q, "B", true, null, n, days));
-                    }
+            for (int n : new int[]{0, 1, 2, 3, 9, 1000}) {
+                for (Integer days : new Integer[]{null, 0, 1, 30, 180}) {
+                    q.setDifficulty(n % 3 + 1);
+                    assertEquals("UNCLASSIFIED", ErrorTypeClassifier.classify(q, "A", false,
+                            "CALCULATION_ERROR", n, days), type + "/" + n + "/" + days);
+                    assertEquals("METHOD_MISSING", ErrorTypeClassifier.classify(q, " ", false, null, n, days));
+                    assertNull(ErrorTypeClassifier.classify(q, "B", true, null, n, days));
                 }
             }
         }
     }
 
     @Test
-    void firstTwoAttemptsRespectPartialChoiceAndDistractorBoundaries() {
-        for (int attempts : new int[]{0, 1}) {
-            for (Integer days : new Integer[]{null, 0, 29, 30, 31, 365}) {
-                for (int difficulty : new int[]{1, 2, 3}) {
-                    var q = question("多选", "AB");
-                    q.setDifficulty(difficulty);
-                    String partial = days != null && days >= 30 ? "CONCEPT_CONFUSION" : "STEP_OMISSION";
-                    String distractor = attempts == 0 && difficulty == 3 ? "BOUNDARY_ERROR" : "CONCEPT_CONFUSION";
-                    for (String answer : List.of("A", "b", "B,B")) {
-                        assertEquals(partial, ErrorTypeClassifier.classify(q, answer, false, null, attempts, days));
-                    }
-                    for (String answer : List.of("C", "AC", "CBA")) {
-                        assertEquals(distractor, ErrorTypeClassifier.classify(q, answer, false, null, attempts, days));
-                    }
-                    assertEquals("METHOD_MISSING", ErrorTypeClassifier.classify(q, " ", false, null, attempts, days));
+    void onlyASingleMatchingEndpointInTheStemIsEvidence() {
+        var q = question("单选", "B");
+        for (int limit : new int[]{1, 10, 18, 99, 1000, 99999999}) {
+            for (String op : List.of("至少", "至多", "不超过", "大于")) {
+                String stem = "数量" + op + limit + "件，恰好" + limit;
+                q.setQuestionText(stem + "件是否保留？");
+                assertEquals("BOUNDARY_ERROR", ErrorTypeClassifier.classify(q, "A", false, null), stem);
+                for (String ambiguous : List.of(stem + "元", "下列哪项正确？ A. " + stem + "件",
+                        stem + "件或超过20件", "不要求" + stem + "件", stem + "0件")) {
+                    q.setQuestionText(ambiguous);
+                    assertEquals("UNCLASSIFIED", ErrorTypeClassifier.classify(q, "A", false, null), ambiguous);
                 }
             }
         }
@@ -113,12 +108,10 @@ class LearningPropertyTest {
                 }
             }
         }
-        for (String operation : List.of("建立普通索引", "创建唯一索引", "创建索引")) {
-            String task = "请写出按日期" + operation + "的 SQL。";
-            assertEquals("数据定义 索引 CREATE INDEX " + task, MappingQuery.expand(task));
-            for (String suffix : List.of(" A. 创建视图 B. 主码", " A、SELECT B、UPDATE", " 并建立视图")) {
-                assertEquals(task + suffix, MappingQuery.expand(task + suffix));
-            }
+        for (String suffix : List.of("", " A. 创建视图 B. 主码", " A、SELECT B、UPDATE")) {
+            String stem = "收费表的车牌号必须来自车辆表的主码，属于哪种完整性？" + suffix;
+            assertTrue(MappingQuery.expand(stem).startsWith("参照完整性 外码"), stem);
+            assertTrue(MappingQuery.expand(stem).endsWith(stem));
         }
         for (int n = 2990; n <= 3000; n++) {
             String text = "请写出按日期建立普通索引的 SQL。";
