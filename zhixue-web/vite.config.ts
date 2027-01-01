@@ -25,7 +25,11 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id: string) {
-          if (!id.includes('node_modules')) return
+          if (!id.includes('node_modules')) {
+            // 只合并业务页共用的小工具，保留各页面和组件的懒加载边界。
+            const shared = /\/src\/(constants\/course|utils\/(format|errorLabels|telemetry)|composables\/(useStudyData|useDetailQuery))\.ts$/
+            return shared.test(id) ? 'view-common' : undefined
+          }
           // 注意：不要分组 element-plus——unplugin 已按组件懒加载拆分，
           // 强制合并会把整个 EP 打成 eager 大 chunk，反而暴涨总体积。
           if (id.includes('/vue-router/') || id.includes('/@vue/') || id.includes('/vue/')) return 'vue-vendor'
