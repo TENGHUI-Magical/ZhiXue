@@ -40,6 +40,7 @@ declare module 'vue' {
     ElTag: typeof import('element-plus/es')['ElTag']
     ElTooltip: typeof import('element-plus/es')['ElTooltip']
     ElUpload: typeof import('element-plus/es')['ElUpload']
+    ListPager: typeof import('./../components/ListPager.vue')['default']
     MetricBar: typeof import('./../components/MetricBar.vue')['default']
     PageState: typeof import('./../components/PageState.vue')['default']
     PracticeReflection: typeof import('./../components/PracticeReflection.vue')['default']

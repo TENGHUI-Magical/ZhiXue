@@ -107,14 +107,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </el-card>
 
       <div class="mobile-only mobile-list">
@@ -161,14 +154,7 @@
             </el-button>
           </div>
         </el-card>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </div>
     </PageState>
 
@@ -204,6 +190,7 @@ import { ERROR_LABELS } from "../utils/errorLabels";
 import { onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
+import ListPager from "../components/ListPager.vue";
 import PageState from "../components/PageState.vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import ReviewStatus from "../components/ReviewStatus.vue";
@@ -405,11 +392,6 @@ watch(
 .table-card :deep(.el-table th.el-table__cell) {
   background: var(--app-surface-muted);
 }
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 14px;
-}
 .pager :deep(.el-pager li),
 .pager :deep(.btn-prev),
 .pager :deep(.btn-next) {
@@ -429,11 +411,6 @@ watch(
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
-.mobile-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
 /* C 层子卡：18 外层里的 16 圆角，组内行距统一 12 */
 .page .mobile-card {
   width: 100%;
@@ -446,13 +423,6 @@ watch(
   flex-direction: column;
   gap: 12px;
   padding: 14px;
-}
-.mobile-head,
-.mobile-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 .mobile-id {
   font-weight: 600;
@@ -490,12 +460,6 @@ watch(
 .page .mobile-card :deep(.review-status) {
   margin-top: 0;
 }
-.desktop-only {
-  display: block;
-}
-.mobile-only {
-  display: none;
-}
 @media (max-width: 1024px) {
   .error-record-link {
     min-height: 44px;
@@ -505,12 +469,6 @@ watch(
   }
   .filter {
     width: 100%;
-  }
-  .desktop-only {
-    display: none;
-  }
-  .mobile-only {
-    display: flex;
   }
 }
 @media (max-width: 768px) {

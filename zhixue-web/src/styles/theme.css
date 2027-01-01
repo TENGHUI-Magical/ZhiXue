@@ -530,3 +530,43 @@ a {
     height: 44px;
   }
 }
+
+/* 错题本、班级学情和评阅队列共用相同断点，抽屉中的明细表也要同步切换。 */
+.desktop-only {
+  display: block;
+}
+.mobile-only {
+  display: none;
+}
+.mobile-list {
+  flex-direction: column;
+  gap: 12px;
+}
+.mobile-list .mobile-head,
+.mobile-list .mobile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.report-page .mobile-list .mobile-card {
+  border-radius: var(--app-radius-lg);
+  border-color: var(--app-hairline);
+  background: var(--app-surface);
+  box-shadow: var(--app-shadow-sm);
+}
+.teacher-grabber {
+  width: 40px;
+  height: 4px;
+  margin: -4px auto 14px;
+  border-radius: var(--app-radius-full);
+  background: var(--app-border-strong);
+}
+@media (max-width: 1024px) {
+  .desktop-only {
+    display: none;
+  }
+  .mobile-only {
+    display: flex;
+  }
+}

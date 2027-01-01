@@ -85,14 +85,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </el-card>
 
       <div class="mobile-only mobile-list">
@@ -110,14 +103,7 @@
             <el-button type="primary" size="small" @click="openReview(row as ReviewItem)">评阅</el-button>
           </div>
         </el-card>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </div>
     </PageState>
 
@@ -130,7 +116,7 @@
       append-to-body
       @closed="onReviewClosed"
     >
-      <div v-if="isMobile" class="sheet-grabber" aria-hidden="true"></div>
+      <div v-if="isMobile" class="sheet-grabber teacher-grabber" aria-hidden="true"></div>
       <template v-if="selected">
         <div class="review-meta">
           <el-tag size="small">{{ selected.userName || "学生" }}</el-tag>
@@ -266,6 +252,7 @@ import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
+import ListPager from "../components/ListPager.vue";
 import PageState from "../components/PageState.vue";
 import { ApiError } from "../api/request";
 import { describeError, isGloballyNotified } from "../api/errors";
@@ -681,32 +668,8 @@ onMounted(load);
   color: var(--app-text-secondary);
   font-size: var(--app-fs-xs);
 }
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 14px;
-}
-.mobile-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
 .mobile-card {
   width: 100%;
-}
-/* C 层数据卡：手机列表 16px 圆角 + 发丝边 + 轻阴影，不再叠模糊 */
-.mobile-list .mobile-card {
-  border-radius: var(--app-radius-lg);
-  border-color: var(--app-hairline);
-  background: var(--app-surface);
-  box-shadow: var(--app-shadow-sm);
-}
-.mobile-head,
-.mobile-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 .mobile-meta {
   margin-top: 6px;
@@ -809,30 +772,10 @@ onMounted(load);
   gap: 10px;
   margin-top: 18px;
 }
-.desktop-only {
-  display: block;
-}
-.mobile-only {
-  display: none;
-}
-/* 底部 Sheet 抓手：仅手机渲染，纯装饰 */
-.sheet-grabber {
-  width: 40px;
-  height: 4px;
-  margin: -4px auto 14px;
-  border-radius: var(--app-radius-full);
-  background: var(--app-border-strong);
-}
 @media (max-width: 1024px) {
   .brief-stats {
     gap: 18px;
     justify-content: space-between;
-  }
-  .desktop-only {
-    display: none;
-  }
-  .mobile-only {
-    display: flex;
   }
 }
 @media (max-width: 768px) {

@@ -75,14 +75,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </el-card>
 
       <div class="mobile-only mobile-list">
@@ -105,14 +98,7 @@
             <el-button type="primary" size="small" @click="openDetail(row)">学习记录</el-button>
           </div>
         </el-card>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </div>
     </PageState>
 
@@ -124,7 +110,7 @@
       :class="['student-drawer', { 'glass-sheet': isMobile }]"
       append-to-body
     >
-      <div v-if="isMobile" class="sheet-grabber" aria-hidden="true"></div>
+      <div v-if="isMobile" class="sheet-grabber teacher-grabber" aria-hidden="true"></div>
       <PageState
         :loading="detailLoading"
         :error="detailError"
@@ -198,15 +184,7 @@
               </div>
             </div>
           </div>
-          <div class="pager">
-            <el-pagination
-              v-model:current-page="practicePage"
-              :page-size="10"
-              :total="detail.practices.total"
-              layout="total, prev, pager, next"
-              @current-change="loadDetail"
-            />
-          </div>
+          <ListPager v-model:page="practicePage" :total="detail.practices.total" @change="loadDetail" />
 
           <div class="section-label">知识点掌握度</div>
           <div v-if="detail.kpMastery.length" class="kp-list">
@@ -240,6 +218,7 @@
 import { usePagedQuery } from "../composables/usePagedQuery";
 import { duration, pct } from "../utils/format";
 import { computed, onMounted, ref } from "vue";
+import ListPager from "../components/ListPager.vue";
 import PageState from "../components/PageState.vue";
 import { DEFAULT_COURSE_ID } from "../api/diagnosis";
 import {
@@ -378,8 +357,6 @@ onMounted(load);
   border-bottom: 1px solid var(--app-hairline);
 }
 .pager {
-  display: flex;
-  justify-content: flex-end;
   padding-top: 12px;
 }
 .section-label {
@@ -440,12 +417,6 @@ onMounted(load);
   color: var(--app-text-muted);
   font-size: var(--app-fs-xs);
 }
-.mobile-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
 .mobile-meta {
   display: flex;
   flex-wrap: wrap;
@@ -460,27 +431,8 @@ onMounted(load);
   font-size: var(--app-fs-xs);
 }
 .mobile-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  gap: 0;
   margin-top: 8px;
-}
-.desktop-only {
-  display: block;
-}
-.mobile-only {
-  display: none;
-}
-.mobile-list {
-  flex-direction: column;
-  gap: 12px;
-}
-/* C 层数据卡：手机 16px 圆角 + 发丝边 + 轻阴影，标签与值同行 */
-.mobile-list .mobile-card {
-  border-radius: var(--app-radius-lg);
-  border-color: var(--app-hairline);
-  background: var(--app-surface);
-  box-shadow: var(--app-shadow-sm);
 }
 /* 详情抽屉内：手机把作答明细表格换成卡片 */
 .practice-cards {
@@ -515,22 +467,6 @@ onMounted(load);
   color: var(--app-text-secondary);
   font-size: var(--app-fs-sm);
   overflow-wrap: anywhere;
-}
-/* 底部 Sheet 抓手：仅手机渲染，纯装饰 */
-.sheet-grabber {
-  width: 40px;
-  height: 4px;
-  margin: -4px auto 14px;
-  border-radius: var(--app-radius-full);
-  background: var(--app-border-strong);
-}
-@media (max-width: 1024px) {
-  .desktop-only {
-    display: none;
-  }
-  .mobile-only {
-    display: flex;
-  }
 }
 @media (max-width: 768px) {
   .page-head {
