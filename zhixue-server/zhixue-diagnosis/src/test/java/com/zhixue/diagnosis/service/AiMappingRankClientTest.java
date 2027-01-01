@@ -115,7 +115,7 @@ class AiMappingRankClientTest {
                 + "{\"kpId\":\"KP0201\",\"score\":0.72}]}";
         List<KpMatchProfile> twoProfiles = List.of(
                 profiles().getFirst(),
-                new KpMatchProfile("KP0202", "实体联系图", 2L, "实体联系图描述实体与联系。", "", List.of()));
+                new KpMatchProfile("KP0202", "实体联系图", 2L, "实体联系图描述实体与联系。", ""));
 
         assertTrue(client().rank("关系模型题干文本", twoProfiles, true).isEmpty());
     }
@@ -142,6 +142,6 @@ class AiMappingRankClientTest {
 
     private List<KpMatchProfile> profiles() {
         return List.of(new KpMatchProfile(
-                "KP0201", "关系模型", 2L, "关系模型使用二维表描述数据。", "", List.of()));
+                "KP0201", "关系模型", 2L, "关系模型使用二维表描述数据。", ""));
     }
 }

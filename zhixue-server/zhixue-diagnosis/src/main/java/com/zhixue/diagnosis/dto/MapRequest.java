@@ -18,7 +18,7 @@ public class MapRequest {
     @NotNull(message = "courseId 不能为空")
     private Long courseId;
 
-    /** 章节 ID，可选；当前竖切不按章节过滤 */
+    /** 章节主键，可选。仅缩小候选范围，不改变课程语料统计。 */
     private Long chapterId;
 
     public String getText() { return text; }

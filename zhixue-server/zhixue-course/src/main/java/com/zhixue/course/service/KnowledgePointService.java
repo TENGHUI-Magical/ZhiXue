@@ -6,22 +6,19 @@ import com.zhixue.common.exception.BizException;
 import com.zhixue.course.dto.KnowledgePointView;
 import com.zhixue.course.dto.KpMatchProfile;
 import com.zhixue.course.entity.KnowledgePoint;
-import com.zhixue.course.entity.KpKeyword;
 import com.zhixue.course.entity.KnowledgePrereq;
 import com.zhixue.course.mapper.KnowledgePointMapper;
 import com.zhixue.course.mapper.KnowledgePrereqMapper;
-import com.zhixue.course.mapper.KpKeywordMapper;
 import org.springframework.stereotype.Service;
 
 import java.util.Collection;
-import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
 /**
- * 知识点只读查询服务：按编号取实体/契约视图、课程级映射画像（概念+误区+关键词）、
+ * 知识点只读查询服务：按编号取实体/契约视图、课程级映射画像（概念与误区）、
  * 先修边关系（1 跳先修/后继、批量边供 PRP 的 1—2 跳 BFS）。
  * <p>
  * 边界：不做知识点写入/导入（内容经 SQL 种子维护），不做章节与课程查询（CourseService），
@@ -32,14 +29,11 @@ import java.util.stream.Collectors;
 public class KnowledgePointService {
 
     private final KnowledgePointMapper knowledgePointMapper;
-    private final KpKeywordMapper kpKeywordMapper;
     private final KnowledgePrereqMapper knowledgePrereqMapper;
 
     public KnowledgePointService(KnowledgePointMapper knowledgePointMapper,
-                                 KpKeywordMapper kpKeywordMapper,
                                  KnowledgePrereqMapper knowledgePrereqMapper) {
         this.knowledgePointMapper = knowledgePointMapper;
-        this.kpKeywordMapper = kpKeywordMapper;
         this.knowledgePrereqMapper = knowledgePrereqMapper;
     }
 
@@ -121,33 +115,11 @@ public class KnowledgePointService {
     }
 
     /**
-     * 取某课程下全部启用知识点的映射画像（知识点 + 概念 + 错因 + 关键词）。
-     * diagnosis 模块通过本方法拿数据，不直接访问 course 的表。
-     * <p>
-     * 返回的是课程**全部**启用知识点，不做章节裁剪：章节只影响映射时"参与排序的候选集合"，
-     * 不能让候选范围反过来改变 IDF 的统计范围（否则阈值标尺随章漂移）。
-     *
-     * @param courseId 课程 ID
-     * @return 画像列表；课程无知识点时返回空列表
+     * 只读映射所需的五列。保留整门课的启用知识点，避免按章取数改变 IDF 的统计范围。
+     * 映射候选不输出关键词，排序和模型输入也不使用关键词表。
      */
     public List<KpMatchProfile> listMatchProfiles(Long courseId) {
-        List<KnowledgePoint> kps = knowledgePointMapper.selectList(
-                new LambdaQueryWrapper<KnowledgePoint>()
-                        .eq(KnowledgePoint::getCourseId, courseId)
-                        .eq(KnowledgePoint::getIsActive, 1));
-        if (kps.isEmpty()) {
-            return Collections.emptyList();
-        }
-        List<String> kpIds = kps.stream().map(KnowledgePoint::getKpId).toList();
-        List<KpKeyword> keywords = kpKeywordMapper.selectList(
-                new LambdaQueryWrapper<KpKeyword>().in(KpKeyword::getKpId, kpIds));
-        Map<String, List<KpKeyword>> byKp = keywords.stream()
-                .collect(Collectors.groupingBy(KpKeyword::getKpId));
-        return kps.stream()
-                .map(kp -> new KpMatchProfile(kp.getKpId(), kp.getName(), kp.getChapterId(),
-                        kp.getConceptText(), kp.getMisconception(),
-                        byKp.getOrDefault(kp.getKpId(), Collections.emptyList())))
-                .toList();
+        return knowledgePointMapper.selectMatchProfiles(courseId);
     }
 
     /** 直接先修知识点（1 跳）。 */

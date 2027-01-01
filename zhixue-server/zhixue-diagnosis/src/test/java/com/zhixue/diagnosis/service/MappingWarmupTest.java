@@ -22,8 +22,8 @@ class MappingWarmupTest {
 
     @Test
     void warmsWholeCourseWithoutStudentText() {
-        var docs = List.of(new KpMatchProfile("K1", "码", 1L, "概念", "误区", List.of()),
-                new KpMatchProfile("K2", "表", 2L, "关系", null, List.of()));
+        var docs = List.of(new KpMatchProfile("K1", "码", 1L, "概念", "误区"),
+                new KpMatchProfile("K2", "表", 2L, "关系", null));
         when(courses.listActive()).thenReturn(List.of(course));
         when(points.listMatchProfiles(7L)).thenReturn(docs);
         when(ranker.rank(anyString(), eq(docs), eq(false))).thenReturn(Optional.of(Map.of("K1", 1d, "K2", 0d)));
@@ -41,7 +41,7 @@ class MappingWarmupTest {
 
     @Test
     void coldTimeoutRechecksTheSameProfilesJustOnce() {
-        var docs = List.of(new KpMatchProfile("K1", "码", 1L, "概念", null, List.of()));
+        var docs = List.of(new KpMatchProfile("K1", "码", 1L, "概念", null));
         when(courses.listActive()).thenReturn(List.of(course));
         when(points.listMatchProfiles(7L)).thenReturn(docs);
         when(ranker.rank(anyString(), eq(docs), eq(false))).thenReturn(Optional.empty());

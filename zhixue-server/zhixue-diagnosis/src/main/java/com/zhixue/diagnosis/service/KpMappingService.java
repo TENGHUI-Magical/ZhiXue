@@ -1,7 +1,6 @@
 package com.zhixue.diagnosis.service;
 
 import com.zhixue.course.dto.KpMatchProfile;
-import com.zhixue.course.entity.KpKeyword;
 import com.zhixue.course.service.KnowledgePointService;
 import com.zhixue.diagnosis.dto.MapCandidate;
 import com.zhixue.diagnosis.dto.MapRequest;
@@ -16,57 +15,17 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.function.ToDoubleFunction;
 
 /**
- * 知识点映射（契约 V2：POST /api/diagnosis/map）。
- * <p>
- * 映射优先使用 BGE + TF-IDF 融合分数，AI 服务不可用时回退到字符二元组 TF-IDF 余弦。
- * {@link MappingQuery} 为明确的数据库操作补充检索词，原题面用于解释命中的画像关键词。
- * 排序规则见 docs/05，验收指标见 docs/06 的 DQ-01。
- * <p>
- * 三条硬规则（改动前必须读）：
- * <ol>
- *   <li><b>排序键不使用校准分</b>：语义模式按原始融合余弦排序，TF-IDF 回退模式按原始 TF-IDF 余弦排序；
- *       仅在排序后计算展示/决策分。TF-IDF 分数超过 score-scale 会饱和到 1.0，按它排序会退化为 kpId 字母序。</li>
- *   <li><b>IDF 的 df / N 在全量画像上统计</b>，章过滤只缩小"参与排序的候选集合"，
- *       不能缩小统计范围，否则阈值标尺随章漂移（同一个分在不同章含义不同）。</li>
- *   <li><b>阈值全部读 application.yml 的 mapping.*</b>，代码只给与 yml 同值的默认值。</li>
- * </ol>
- * <p>
- * 关闭 mapping.semantic.expand-query 恢复原文融合。关闭 mapping.semantic.enabled 恢复原文 TF-IDF。
- * BGE 失败时使用原文 TF-IDF 并将 MapResult.degraded 设为 true。
- * <p>
- * 2026-11-05 增量（只改工程与可观测性，<b>排序键、决策标尺、契约响应一律不变</b>）：
- * <ul>
- *   <li>语料统计按内容指纹缓存，避免每次请求重建 81 个 TF-IDF 向量；</li>
- *   <li>输出 hubness（知识点与语料质心的余弦，度量“通用近邻/吸引子”程度）、
- *       候选分数差、查询二元组数三项<b>只读诊断指标</b>，仅写 debug 日志，不参与排序与决策；</li>
- *   <li>chapterId 指向空章时回退全量改为显式 warn，补齐降级原因记录（§3.10）。</li>
- * </ul>
- * 诊断指标用于解释“为什么是这个候选”与定位 hubness 型错分；离线实验见
- * {@code spark-output/prototypes/mapping-boost-20261105/}。
- * <p>
- * 2026-11-06 增量（<b>实验开关，默认关闭，关闭时行为与上一版逐位相同</b>）：
- * <ul>
- *   <li>新增 {@code mapping.hubness-swap-enabled}（默认 false，未写入 application.yml）；
- *       开启后仅当“top1 是语料质心高 hubness 吸引子”且“top1/top2 校准分差 &lt; 0.08”时，
- *       交换候选列表前两位，其余顺序、每个候选的 cos/score 原值、决策标尺都不动；</li>
- *   <li>该路径会改变 top1，并可能产生 {@code top1.score < top2.score}（分数倒挂），
- *       与 docs/05 §1.6 隐含的“分数随排序单调”不变量冲突，<b>须人裁决后方可开启</b>；</li>
- *   <li>阈值 H 由全量 hubness 的 p95 静态推导（81 点 → 升序第 77 个），不引入新的可调超参；
- *       G=0.08 ≤ margin=0.10 保证交换集与 AUTO 集不交（静态不变量，非运行时护栏）。</li>
- * </ul>
- * 依据与全部实跑数据见 {@code spark-output/prototypes/mapping-swap-20261106/}；
- * 该项目只在双口径上各 +3 题、统计不显著，<b>不得当作“指标已提高”的证据</b>。
+ * 知识点映射。排序使用原始余弦或融合余弦，展示分可能饱和，不能拿来排序。
+ * 全课程建立 IDF，章节只限制候选。语义服务不可用时用原始题面回退，避免扩展词污染基线。
+ * 校准和决策阈值见 application.yml 的 mapping 配置，实验交换默认关闭。
  */
 @Service
 public class KpMappingService {
@@ -78,12 +37,6 @@ public class KpMappingService {
 
     /** 知识点名称在语料中重复次数，提高标题词的区分度 */
     private static final int NAME_REPEAT = 3;
-
-    /** 每项最多返回的命中关键词数（仅用于展示） */
-    private static final int MAX_MATCHED_KEYWORDS = 8;
-
-    /** 关键词展示的最小长度，单字噪声太大 */
-    private static final int MIN_KEYWORD_LENGTH = 2;
 
     /**
      * hubness 交换的校准分差上限 G。
@@ -117,7 +70,7 @@ public class KpMappingService {
     private final double semanticConfirmFloor;
     private final double semanticAutoThreshold;
     private final double semanticMargin;
-    /** 是否启用 hubness top1↔top2 交换实验开关；默认 false，见类注释 2026-11-06 增量 */
+    /** 是否启用 hubness top1↔top2 交换实验开关；默认关闭，启用前须复核分数倒挂对决策的影响 */
     private final boolean hubnessSwapEnabled;
 
     /**
@@ -188,8 +141,12 @@ public class KpMappingService {
      * @return 契约 MapResult；无候选时 decision=FAILED、top1=null
      */
     public MapResult match(MapRequest request) {
+        String original = request.getText();
+        if (original == null || original.trim().length() < 5) {
+            return new MapResult("FAILED", null, List.of(), false);
+        }
         List<KpMatchProfile> all = knowledgePointService.listMatchProfiles(request.getCourseId());
-        if (all.isEmpty() || request.getText() == null || request.getText().trim().length() < 5) {
+        if (all.isEmpty()) {
             return new MapResult("FAILED", null, List.of(), false);
         }
 
@@ -215,7 +172,6 @@ public class KpMappingService {
 
         // 3) 优先请求 BGE；AI 服务不可用时保持 TF-IDF 基线并标记降级。
         Map<String, Double> semanticScores = null;
-        String original = request.getText();
         String rankingText = semanticEnabled && expandQuery ? MappingQuery.expand(original) : original;
         if (semanticEnabled) {
             Optional<Map<String, Double>> ranked = aiMappingRankClient.rank(
@@ -233,15 +189,11 @@ public class KpMappingService {
         List<Scored> scored = new ArrayList<>(scope.size());
         for (KpMatchProfile profile : scope) {
             double cosine = stats.cosine(queryVector, profile.kpId());
-            if (useSemantic) {
-                double fused = bgeWeight * semanticScores.get(profile.kpId())
-                        + (1.0 - bgeWeight) * cosine;
-                scored.add(new Scored(profile, fused, calibrateSemantic(fused),
-                        matchedKeywords(profile.keywords(), request.getText())));
-            } else if (cosine > 0) {
-                scored.add(new Scored(profile, cosine, calibrate(cosine),
-                        matchedKeywords(profile.keywords(), request.getText())));
-            }
+            if (!useSemantic && cosine <= 0) continue;
+            double rank = useSemantic
+                    ? bgeWeight * semanticScores.get(profile.kpId()) + (1.0 - bgeWeight) * cosine
+                    : cosine;
+            scored.add(new Scored(profile, rank));
         }
         scored.sort(Comparator.comparingDouble(Scored::rankScore).reversed()
                 .thenComparing(item -> item.profile().kpId()));
@@ -249,7 +201,8 @@ public class KpMappingService {
         List<MapCandidate> candidates = new ArrayList<>(scored.size());
         for (Scored item : scored) {
             candidates.add(new MapCandidate(item.profile().kpId(), item.profile().name(),
-                    item.score(), useSemantic ? "FUSED" : "VECTOR"));
+                    useSemantic ? calibrateSemantic(item.rankScore()) : calibrate(item.rankScore()),
+                    useSemantic ? "FUSED" : "VECTOR"));
         }
         // 实验开关（默认关闭）：关闭时这里什么都不做，candidates 与上一版逐位相同。
         // 注意：开关开启且传了 chapterId 时，candidates 是章过滤后的子集，而阈值 H 仍按
@@ -258,7 +211,9 @@ public class KpMappingService {
             applyHubnessSwapWithLog(candidates, stats);
         }
 
-        String decision = useSemantic ? decideSemantic(candidates) : decide(candidates);
+        String decision = useSemantic
+                ? decide(candidates, semanticConfirmFloor, semanticAutoThreshold, semanticMargin)
+                : decide(candidates, confirmFloor, autoThreshold, margin);
         MapCandidate top1 = candidates.isEmpty() ? null : candidates.get(0);
         // 只读诊断指标：不参与排序与决策、不进响应体，仅用于解释候选与定位 hubness 型错分。
         if (top1 != null && log.isDebugEnabled()) {
@@ -308,7 +263,7 @@ public class KpMappingService {
     }
 
     /**
-     * 指纹只覆盖参与语料构造的字段；keywords 与 chapterId 不参与打分语料。
+     * 指纹只覆盖参与语料构造的字段；章节编号只用于筛选。
      * <p>
      * 隐式假设：**kpId 全局唯一且当前只服务单课程**，因此 courseId 不入指纹。
      * 若未来支持多课程且 kpId 可能跨课程重复，必须把 courseId 纳入指纹，
@@ -348,12 +303,10 @@ public class KpMappingService {
 
     /** 在全量画像上一次性建立 df / N 与每个知识点的 TF-IDF 向量 */
     private CorpusStats buildStats(List<KpMatchProfile> profiles) {
-        List<String> kpIds = new ArrayList<>(profiles.size());
         List<Map<String, Integer>> docTermCounts = new ArrayList<>(profiles.size());
         Map<String, Integer> docFreq = new HashMap<>();
         for (KpMatchProfile profile : profiles) {
             Map<String, Integer> counts = termCounts(corpusOf(profile));
-            kpIds.add(profile.kpId());
             docTermCounts.add(counts);
             for (String gram : counts.keySet()) {
                 docFreq.merge(gram, 1, Integer::sum);
@@ -362,7 +315,7 @@ public class KpMappingService {
         int docCount = profiles.size();
         Map<String, Map<String, Double>> vectors = new HashMap<>(docCount * 2);
         for (int i = 0; i < docCount; i++) {
-            vectors.put(kpIds.get(i), vectorize(docTermCounts.get(i), docFreq, docCount));
+            vectors.put(profiles.get(i).kpId(), vectorize(docTermCounts.get(i), docFreq, docCount));
         }
         return new CorpusStats(docFreq, docCount, vectors, computeHubness(vectors));
     }
@@ -453,14 +406,6 @@ public class KpMappingService {
     }
 
     /** 契约 05-算法 1.4 的决策规则；阈值全部来自构造注入（application.yml） */
-    private String decide(List<MapCandidate> candidates) {
-        return decide(candidates, confirmFloor, autoThreshold, margin);
-    }
-
-    private String decideSemantic(List<MapCandidate> candidates) {
-        return decide(candidates, semanticConfirmFloor, semanticAutoThreshold, semanticMargin);
-    }
-
     private String decide(List<MapCandidate> candidates, double floor,
                           double auto, double minimumMargin) {
         if (candidates.isEmpty() || candidates.get(0).score() < floor) {
@@ -562,33 +507,11 @@ public class KpMappingService {
         return sum;
     }
 
-    /** 关键词只用于展示命中解释，不影响得分 */
-    private List<String> matchedKeywords(List<KpKeyword> keywords, String rawText) {
-        if (rawText == null || keywords == null || keywords.isEmpty()) {
-            return List.of();
-        }
-        String text = rawText.toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
-        List<String> hits = new LinkedList<>();
-        Set<String> seen = new HashSet<>();
-        for (KpKeyword kw : keywords) {
-            String keyword = kw.getKeyword() == null ? "" : kw.getKeyword().toLowerCase(Locale.ROOT).trim();
-            if (keyword.length() >= MIN_KEYWORD_LENGTH && text.contains(keyword) && seen.add(keyword)) {
-                hits.add(kw.getKeyword());
-                if (hits.size() >= MAX_MATCHED_KEYWORDS) {
-                    break;
-                }
-            }
-        }
-        return hits;
-    }
-
     private double round4(double value) {
         return Math.round(value * 10000.0) / 10000.0;
     }
 
-    /** 内部排序载体：保留关键词命中，便于后续扩展 FUSED 通道 */
-    private record Scored(KpMatchProfile profile, double rankScore, double score,
-                          List<String> matchedKeywords) {
+    private record Scored(KpMatchProfile profile, double rankScore) {
     }
 
     /**

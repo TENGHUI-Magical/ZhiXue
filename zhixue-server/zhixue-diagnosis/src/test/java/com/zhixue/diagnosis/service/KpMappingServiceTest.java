@@ -92,6 +92,16 @@ class KpMappingServiceTest {
         service = newService(SCORE_SCALE, CONFIRM_FLOOR, true);
     }
 
+    @Test
+    void mappingReadsOnlyRankingInputsAndSkipsInvalidText() {
+        // 题面无效时不读取整门课，正常映射也不能重新引入不参与打分的关键词表。
+        assertEquals("FAILED", service.match(request(" 短题 ", null)).decision());
+        verifyNoInteractions(knowledgePointService, aiMappingRankClient);
+        assertEquals(List.of("kpId", "name", "chapterId", "conceptText", "misconception"),
+                java.util.Arrays.stream(KpMatchProfile.class.getRecordComponents())
+                        .map(java.lang.reflect.RecordComponent::getName).toList());
+    }
+
     // ---------- 构造 helper ----------
 
     private KpMappingService newService(double scoreScale, double floor, boolean useMisconception) {
@@ -121,7 +131,7 @@ class KpMappingServiceTest {
 
     private KpMatchProfile profile(String kpId, String name, Long chapterId,
                                    String concept, String misconception) {
-        return new KpMatchProfile(kpId, name, chapterId, concept, misconception, List.of());
+        return new KpMatchProfile(kpId, name, chapterId, concept, misconception);
     }
 
     private MapRequest request(String text, Long chapterId) {
@@ -601,10 +611,8 @@ class KpMappingServiceTest {
     @Test
     @DisplayName("UT8 text 为 null 时直接 FAILED，不抛 NPE（画像非空，隔离出空值守卫）")
     void nullTextReturnsFailed() {
-        when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(List.of(
-                profile("KP0203", "候选码", 2L, "候选码是能唯一标识元组的属性组。")));
-
         MapResult result = service.match(request(null, null));
+        verifyNoInteractions(knowledgePointService, aiMappingRankClient);
 
         assertEquals("FAILED", result.decision());
         assertNull(result.top1());
