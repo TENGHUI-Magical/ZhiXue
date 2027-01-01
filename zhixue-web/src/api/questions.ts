@@ -1,5 +1,8 @@
 // 题目详情 / 参考答案（契约 V2.1.0）：先做题，再显式查看答案。
+import type { components } from "./types.generated";
 import { api } from "./request";
+
+type QuestionType = components["schemas"]["QuestionType"];
 
 export interface QuestionOption {
   key: string;
@@ -11,7 +14,7 @@ export interface QuestionDetail {
   courseId?: number;
   kpId?: string;
   kpName?: string | null;
-  questionType?: "单选" | "多选" | "填空" | "简答" | "编程";
+  questionType?: QuestionType;
   questionText?: string;
   options?: QuestionOption[];
   difficulty?: number;

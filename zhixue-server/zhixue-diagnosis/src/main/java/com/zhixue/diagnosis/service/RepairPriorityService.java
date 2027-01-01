@@ -103,19 +103,22 @@ public class RepairPriorityService {
     private final double halfLifeDays;
     /** 冷却天数（recommend.cooldown-days，与推荐/计划/到期复习共用）：firstReason 的“刚练过”判定 */
     private final int cooldownDays;
+    private final int aggregateWindowDays;
 
     public RepairPriorityService(PracticeRecordMapper practiceRecordMapper,
                                  StudentErrorRecordMapper errorRecordMapper,
                                  CourseService courseService,
                                  KnowledgePointService knowledgePointService,
                                  @Value("${mastery.half-life-days:30}") double halfLifeDays,
-                                 @Value("${recommend.cooldown-days:7}") int cooldownDays) {
+                                 @Value("${recommend.cooldown-days:7}") int cooldownDays,
+                                 @Value("${mastery.aggregate-window-days:180}") int aggregateWindowDays) {
         this.practiceRecordMapper = practiceRecordMapper;
         this.errorRecordMapper = errorRecordMapper;
         this.courseService = courseService;
         this.knowledgePointService = knowledgePointService;
         this.halfLifeDays = halfLifeDays <= 0 ? 30.0 : halfLifeDays;
         this.cooldownDays = Math.max(1, cooldownDays);
+        this.aggregateWindowDays = Math.max(1, aggregateWindowDays);
     }
 
     /**
@@ -152,13 +155,14 @@ public class RepairPriorityService {
         List<String> kpIds = kps.stream().map(KnowledgePoint::getKpId).toList();
         Set<String> kpSet = new HashSet<>(kpIds);
 
+        LocalDateTime since = now.minusDays(aggregateWindowDays);
         Map<String, KpPracticeSignal> signalByKp = new HashMap<>();
-        for (KpPracticeSignal signal : practiceRecordMapper.selectKpSignals(userId, courseId)) {
+        for (KpPracticeSignal signal : practiceRecordMapper.selectKpSignals(userId, courseId, since)) {
             if (signal != null && signal.getKpId() != null) {
                 signalByKp.put(signal.getKpId(), signal);
             }
         }
-        mergeConfirmedUploads(userId, kpSet, signalByKp);
+        mergeConfirmedUploads(userId, kpSet, signalByKp, since);
         List<KnowledgePrereq> edges = knowledgePointService.listPrereqEdges(kpIds);
 
         Set<String> anchors = new HashSet<>();
@@ -212,7 +216,7 @@ public class RepairPriorityService {
      */
     public String explain(Priority priority, String fallback) {
         if (priority == null) {
-            return fallback == null || fallback.isBlank() ? "现在练它最划算" : fallback;
+            return fallback == null || fallback.isBlank() ? "用这道题检查理解" : fallback;
         }
         StringBuilder builder = new StringBuilder();
         if (priority.prereqDistance() == 1) {
@@ -220,14 +224,15 @@ public class RepairPriorityService {
         } else if (priority.prereqDistance() == 2) {
             builder.append("它是更基础的知识");
         } else if (priority.prereqDistance() == 0) {
-            builder.append("你刚错的就是这块");
+            builder.append("这里有过错题");
         } else if (priority.successor()) {
-            builder.append("学完这块，下一课就顺");
+            builder.append("可以试试相关的新题");
         } else {
-            builder.append("现在练它最划算");
+            builder.append("用这道题检查理解");
         }
         if (priority.daysSinceLastCorrect() == null) {
-            builder.append("，还没答对过");
+            builder.append(priority.daysSinceLastPractice() == null && priority.lastErrorType() == null
+                    ? "，先试一道题" : "，暂未记录答对");
         } else if (priority.daysSinceLastCorrect() == 0) {
             builder.append("，今天刚答对");
         } else {
@@ -302,31 +307,32 @@ public class RepairPriorityService {
      */
     public String firstReason(String kpName, Priority priority, String fallback) {
         if (priority == null) {
-            return fallback == null || fallback.isBlank() ? "先练它，见效最快" : fallback;
+            return fallback == null || fallback.isBlank() ? "先试这道题" : fallback;
         }
         String name = kpName == null || kpName.isBlank() ? priority.kpId() : kpName;
         StringBuilder builder = new StringBuilder("先练").append(name).append("：");
-        // 冷却边界：N 天前刚练过仍排第一 → “还是错”说明没学会，趁热再练（替代正常收尾）
+        // 最近练习时间不表示该次答错。
         boolean inCooldown = priority.daysSinceLastPractice() != null
                 && priority.daysSinceLastPractice() < cooldownDays;
-        // 因子一：先修关系（无关系时按“最没把握”说，不编造关联）
+        // 仅描述已知关系。
         if (priority.prereqDistance() == 1) {
             builder.append("这道题要用到它");
         } else if (priority.prereqDistance() == 2) {
             builder.append("它是更基础的知识");
         } else if (priority.prereqDistance() == 0) {
-            builder.append("你刚错的就是这块");
+            builder.append("这里有过错题");
         } else if (priority.successor()) {
-            builder.append("学完这块，下一课就顺");
+            builder.append("可以试试相关的新题");
         } else {
-            builder.append("它是你现在最没把握的一块");
+            builder.append("用一道题检验掌握情况");
         }
-        // 因子二：遗忘（从未答对如实说，不虚造天数；冷却时改说“刚练过还是错”）
+        // 有练习才解释练习结果。
         if (inCooldown) {
-            builder.append("，").append(priority.daysSinceLastPractice())
-                    .append(" 天前刚练过还是错，趁热再练一遍最有效");
+            builder.append(priority.daysSinceLastPractice() == 0 ? "，今天已练过" :
+                    "，" + priority.daysSinceLastPractice() + " 天前练过").append("，换一道题自查");
         } else if (priority.daysSinceLastCorrect() == null) {
-            builder.append("，还没答对过");
+            builder.append(priority.daysSinceLastPractice() == null && priority.lastErrorType() == null
+                    ? "，先试一道题" : "，暂未记录答对");
         } else if (priority.daysSinceLastCorrect() == 0) {
             builder.append("，今天刚答对");
         } else {
@@ -338,7 +344,7 @@ public class RepairPriorityService {
             builder.append("，").append(errorStudentPhrase(errorType));
         }
         if (!inCooldown) {
-            builder.append("，先练它见效最快");
+            builder.append("，再练一道检验一下");
         }
         String reason = builder.toString();
         return reason.length() <= MAX_FIRST_REASON_LENGTH ? reason
@@ -350,12 +356,14 @@ public class RepairPriorityService {
      * 同一题目同一自然日只取最后一次确认。上传错题只补“练过/答错”，不伪造正确证据。
      */
     private void mergeConfirmedUploads(long userId, Set<String> kpSet,
-                                       Map<String, KpPracticeSignal> signalByKp) {
+                                       Map<String, KpPracticeSignal> signalByKp, LocalDateTime since) {
         List<StudentErrorRecord> records = errorRecordMapper.selectList(
                 new LambdaQueryWrapper<StudentErrorRecord>()
                         .eq(StudentErrorRecord::getUserId, userId)
                         .eq(StudentErrorRecord::getStatus, STATUS_CONFIRMED)
-                        .in(StudentErrorRecord::getKpId, kpSet)
+                        .and(w -> w.ge(StudentErrorRecord::getConfirmedAt, since)
+                                .or(v -> v.isNull(StudentErrorRecord::getConfirmedAt)
+                                        .ge(StudentErrorRecord::getCreatedAt, since)))
                         .select(StudentErrorRecord::getLogId, StudentErrorRecord::getQId,
                                 StudentErrorRecord::getKpId, StudentErrorRecord::getErrorType,
                                 StudentErrorRecord::getConfirmedAt, StudentErrorRecord::getCreatedAt));
@@ -363,7 +371,7 @@ public class RepairPriorityService {
             return;
         }
         Set<String> practicedQids = new HashSet<>(
-                practiceRecordMapper.selectDistinctQidsByUser(userId));
+                practiceRecordMapper.selectDistinctQidsByUser(userId, since));
         Map<String, StudentErrorRecord> perDay = new HashMap<>();
         for (StudentErrorRecord record : records) {
             if (record.getKpId() == null || !kpSet.contains(record.getKpId())) {
@@ -377,7 +385,7 @@ public class RepairPriorityService {
                     ? "log:" + record.getLogId() : record.getQId())
                     + "|" + eventTime(record).toLocalDate();
             StudentErrorRecord previous = perDay.get(key);
-            if (previous == null || eventTime(previous).isBefore(eventTime(record))) {
+            if (previous == null || MasteryAggregationService.newerUpload(record, previous)) {
                 perDay.put(key, record);
             }
         }

@@ -19,21 +19,36 @@
         <div class="answer-compare">
           <div>
             <span>你的答案</span>
-            <strong>{{ combinedAnswer || "未作答" }}</strong>
+            <strong>{{ firstAnswer || "未作答" }}</strong>
           </div>
           <div>
             <span>正确答案</span>
             <strong>{{ answer?.answerText || "暂无参考答案" }}</strong>
           </div>
         </div>
+        <el-button v-if="!answer" link type="primary" :loading="answerLoading" @click="loadReference">重新获取参考答案</el-button>
         <p class="result-reason">{{ reasonText }}</p>
+        <div v-if="showAnalysis" class="answer-panel explain-text" role="status">
+          <strong>题库解析</strong>
+          <p class="stem">{{ answer?.analysisText || "本题暂无解析，请对照参考答案复习知识点。" }}</p>
+        </div>
+        <PracticeReflection
+          v-if="submissionResult.canReflect && answer && detail && (detail.kpId || props.kpId)"
+          :key="currentQId"
+          :q-id="currentQId"
+          :kp-id="detail.kpId || props.kpId"
+          :question="detail.questionText || ''"
+          :answer="firstAnswer"
+          :standard="answer?.answerText || ''"
+          :type="detail.questionType || ''"
+        />
         <p class="result-progress">{{ progressText }}</p>
         <div class="result-mastery" role="status" aria-live="polite">
-          <template v-if="masteryLoading">正在同步掌握度…</template>
-          <template v-else-if="masteryValue != null">
-            该知识点当前掌握度 <strong>{{ pct(masteryValue) }}</strong>（服务端实时聚合）
+          <template v-if="masteryLoading">正在查询学习记录…</template>
+          <template v-else-if="masteryValue != null && statDate">
+            截至 {{ statDate }}，该知识点的掌握度估计为 {{ pct(masteryValue) }}
           </template>
-          <template v-else>本次作答已计入掌握度，可在学情画像查看最新统计</template>
+          <template v-else>{{ masteryUnavailable ? "暂时无法获取画像，可稍后刷新。" : "本次作答已保存，重复练习按同日同题合并统计。" }}</template>
         </div>
         <el-button class="result-link" link type="primary" @click="goPortrait">
           查看学情画像
@@ -53,6 +68,7 @@
         <el-radio-group
           v-if="(detail.questionType === '单选' || isJudge) && detail.options?.length"
           v-model="selectedOption"
+          :disabled="answerLoading || revealed"
           class="options"
         >
           <el-radio
@@ -69,6 +85,7 @@
         <el-checkbox-group
           v-else-if="detail.questionType === '多选' && detail.options?.length"
           v-model="selectedOptions"
+          :disabled="answerLoading || revealed"
           class="options"
         >
           <el-checkbox
@@ -85,6 +102,7 @@
         <el-radio-group
           v-else-if="isJudge"
           v-model="selectedOption"
+          :disabled="answerLoading || revealed"
           class="options"
         >
           <el-radio value="对" border class="option">对</el-radio>
@@ -94,6 +112,7 @@
         <el-input
           v-else
           v-model="myAnswer"
+          :readonly="answerLoading || revealed"
           type="textarea"
           :rows="6"
           maxlength="3000"
@@ -107,18 +126,21 @@
           type="info"
           :closable="false"
           show-icon
-          title="先独立做一遍，再查看答案。推荐题的目标是掌握题型，不是背答案。"
+          :title="isObjective ? '先核对首答，提交成功后展示参考答案。' : '查看参考答案后锁定首答，请据实自评。'"
         />
 
-        <div v-if="revealed && answer" class="answer-panel">
+        <div v-if="revealed && isObjective" class="answer-panel">
+          <strong>本次首答为 {{ firstAnswer }}</strong>
+          <p>提交后显示判分和参考答案。</p>
+        </div>
+        <div v-else-if="revealed && answer" class="answer-panel">
           <el-divider content-position="left">参考答案</el-divider>
           <div class="answer">{{ answer.answerText || "暂无参考答案" }}</div>
           <div v-if="answer.analysisText" class="analysis">
             <strong>解析：</strong>{{ answer.analysisText }}
           </div>
-          <el-divider content-position="left">{{ isObjective ? "系统判分" : "自评" }}</el-divider>
+          <el-divider content-position="left">自评</el-divider>
           <el-select
-            v-if="!isObjective"
             v-model="selfErrorType"
             class="error-type"
             clearable
@@ -132,9 +154,7 @@
             />
           </el-select>
           <div class="hint">
-            {{ isObjective
-              ? "客观题由服务端按标准答案判分，所选答案提交后不可自行改判。"
-              : "主观题无法自动判分，提交后按自评计入；错因可不选，默认按“未归类”统计。" }}
+            按自评记录，错因可以暂不确定。
           </div>
         </div>
       </template>
@@ -148,7 +168,9 @@
         >
           下一题
         </el-button>
-        <el-button @click="goExplain">查看本题讲解</el-button>
+        <el-button :aria-expanded="showAnalysis" @click="showAnalysis = !showAnalysis">
+          {{ showAnalysis ? "收起本题讲解" : "查看本题讲解" }}
+        </el-button>
         <el-button text @click="visible = false">完成</el-button>
       </div>
       <div v-else-if="detail && !revealed" class="actions drawer-footer-actions">
@@ -158,7 +180,7 @@
           :disabled="!canReveal"
           @click="reveal"
         >
-          查看参考答案
+          {{ isObjective ? "核对首答，提交后查看参考答案" : "查看参考答案" }}
         </el-button>
         <span v-if="!canReveal" class="hint">先作答或写下思路，再查看答案</span>
         <template v-if="mode === 'plan'">
@@ -166,7 +188,7 @@
           <span class="hint">不计正确率、不入可信闭环</span>
         </template>
       </div>
-      <div v-else-if="detail && revealed && answer" class="actions drawer-footer-actions">
+      <div v-else-if="detail && revealed && (isObjective || answer)" class="actions drawer-footer-actions">
         <el-button
           v-if="isObjective"
           type="primary"
@@ -183,6 +205,7 @@
             我答错了（自评）
           </el-button>
         </template>
+        <el-button v-if="isObjective && !submitting && !sent" @click="revealed = false">返回修改</el-button>
       </div>
     </template>
   </el-drawer>
@@ -193,6 +216,8 @@ import { computed, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage, ElMessageBox } from "element-plus";
 import PageState from "./PageState.vue";
+import PracticeReflection from "./PracticeReflection.vue";
+import { ERROR_TYPE_OPTIONS } from "../utils/practiceReflection";
 import {
   getQuestionDetail,
   getQuestionAnswer,
@@ -211,6 +236,7 @@ import { getPortrait } from "../api/portrait";
 import { describeError, isGloballyNotified } from "../api/errors";
 import { notifyStudyDataChanged } from "../composables/useStudyData";
 import { useIsMobile } from "../composables/useBreakpoint";
+import { reportError } from "../utils/telemetry";
 import { pct } from "../utils/format";
 import { checkinPlan } from "../api/plan";
 
@@ -219,32 +245,26 @@ interface Props {
   qId: string;
   kpId: string;
   recommendationId?: number | null;
-  /** practice=推荐/自主练习写入 /api/practices；plan=计划打卡写入 checkin */
   mode?: "practice" | "plan";
   planId?: number | null;
 }
-
 const props = withDefaults(defineProps<Props>(), {
   recommendationId: null,
   mode: "practice",
   planId: null
 });
-
 const router = useRouter();
 /** 手机（<768）：抽屉改为底部上滑 Sheet，方向/尺寸随断点切换 */
 const isMobile = useIsMobile();
-
 const emit = defineEmits<{
   (e: "update:modelValue", value: boolean): void;
   (e: "completed", payload: { isCorrect: boolean; practiceId?: number; verified?: boolean }): void;
   (e: "next"): void;
 }>();
-
 const visible = computed({
   get: () => props.modelValue,
   set: (value: boolean) => emit("update:modelValue", value)
 });
-
 const loading = ref(false);
 const answerLoading = ref(false);
 const submitting = ref(false);
@@ -260,44 +280,29 @@ const selectedOption = ref("");
 const selectedOptions = ref<string[]>([]);
 const myAnswer = ref("");
 const revealed = ref(false);
+const firstAnswer = ref("");
+const sent = ref(false);
+const showAnalysis = ref(false);
+const statDate = ref("");
+const masteryUnavailable = ref(false);
 /** 主观题自评错因；不选时后端落 UNCLASSIFIED，客观题由服务端规则推断 */
 const selfErrorType = ref("");
-const completedResult = ref<{
-  isCorrect: boolean;
-  practiceId?: number;
-  verified?: boolean;
-} | null>(null);
-const submissionResult = ref<{
-  isCorrect: boolean;
-  practiceId?: number;
-  verified?: boolean;
-  message: string;
-  errorType?: string | null;
-  costSeconds: number | null;
-} | null>(null);
-/** 提交后回读的掌握度（契约 /api/practices 不回传 mastery，只能读实时聚合） */
+type Completion = { isCorrect: boolean; practiceId?: number; verified?: boolean };
+const completedResult = ref<Completion | null>(null);
+const submissionResult = ref<(Completion & {
+  message: string; canReflect: boolean; errorType?: string | null; costSeconds: number | null;
+}) | null>(null);
+/** 画像只返回入榜知识点，不能用未入榜推断分数 */
 const masteryValue = ref<number | null>(null);
 const masteryLoading = ref(false);
-
-const ERROR_TYPE_OPTIONS = [
-  { value: "CONCEPT_CONFUSION", label: "概念混淆" },
-  { value: "METHOD_MISSING", label: "方法缺失" },
-  { value: "STEP_OMISSION", label: "步骤遗漏" },
-  { value: "CALCULATION_ERROR", label: "计算错误" },
-  { value: "BOUNDARY_ERROR", label: "边界条件" },
-  { value: "UNCLASSIFIED", label: "暂不确定（未归类）" }
-];
-
 const isJudge = computed(() =>
   ["判断", "判断题"].includes(detail.value?.questionType ?? ""));
-
 const canReveal = computed(() => {
   if (!detail.value) return false;
   if (detail.value.questionType === "单选" || isJudge.value) return !!selectedOption.value;
   if (detail.value.questionType === "多选") return selectedOptions.value.length > 0;
   return myAnswer.value.trim().length > 0;
 });
-
 const combinedAnswer = computed(() => {
   if (detail.value?.questionType === "单选" || isJudge.value) return selectedOption.value;
   if (detail.value?.questionType === "多选") return selectedOptions.value.join(",");
@@ -307,17 +312,13 @@ const combinedAnswer = computed(() => {
 /** 单选/多选/判断由服务端判分；其余题型保留自评 */
 const isObjective = computed(() =>
   ["单选", "多选", "判断", "判断题"].includes(detail.value?.questionType ?? ""));
-
 const reasonText = computed(() => {
   const result = submissionResult.value;
   if (!result) return "";
-  if (result.isCorrect) return "本次作答正确";
+  if (result.isCorrect) return isObjective.value ? "本次首答正确" : "已记录你的自评结果";
   const reason = ERROR_TYPE_OPTIONS.find((item) => item.value === result.errorType)?.label;
-  // 提交/打卡契约均不回传错因（客观题由服务端推断、主观题未选落 UNCLASSIFIED），
-  // 结果态不渲染内部话术，引导去错题本查看错因。
-  return reason ? `错因：${reason}` : "错因分析详见错题本";
+  return reason ? `错因：${reason}` : "可对照解析复盘，确认后再存入错题本。";
 });
-
 const progressText = computed(() => {
   const result = submissionResult.value;
   if (!result || result.costSeconds == null) {
@@ -325,12 +326,10 @@ const progressText = computed(() => {
   }
   return `本次用时 ${result.costSeconds} 秒（服务端计时）`;
 });
-
 const reset = () => {
   loadSeq += 1;
   clearFields();
 };
-
 const clearFields = () => {
   revealSeq += 1;
   loading.value = false;
@@ -343,6 +342,11 @@ const clearFields = () => {
   selectedOptions.value = [];
   myAnswer.value = "";
   revealed.value = false;
+  firstAnswer.value = "";
+  sent.value = false;
+  showAnalysis.value = false;
+  statDate.value = "";
+  masteryUnavailable.value = false;
   selfErrorType.value = "";
   submissionResult.value = null;
   completedResult.value = null;
@@ -353,13 +357,14 @@ const clearFields = () => {
   timingUnavailable.value = false;
   submitToken = "";
   submitTokenKey = "";
+  progressToken = "";
 };
 
 let loadSeq = 0;
 let revealSeq = 0;
 let submitToken = "";
+let progressToken = "";
 let submitTokenKey = "";
-
 const onClosed = () => {
   // 提交后由学生主动关闭时再通知父页刷新，避免结果与讲解入口被提前卸载。
   if (!visible.value) {
@@ -375,33 +380,20 @@ const onClosed = () => {
     reset();
   }
 };
-
-const goExplain = async () => {
-  const kpId = detail.value?.kpId || props.kpId;
-  if (!currentQId.value || !kpId) return;
-  await router.push({
-    path: "/diagnosis",
-    query: { qId: currentQId.value, kpId, autoExplain: "1" }
-  });
-  visible.value = false;
-};
-
-/**
- * 提交后回读画像：契约 POST /api/practices 只回 practiceId/isCorrect/costSeconds，
- * 没有 mastery 字段，前端不能自己算增量；这里读服务端实时聚合值，
- * 读不到（知识点不在薄弱列表 / 画像为空）就只提示“已计入”，不编造数字。
- */
 const loadMastery = async (kpId: string) => {
+  const seq = loadSeq;
   masteryLoading.value = true;
-  masteryValue.value = null;
   try {
     const portrait = await getPortrait({ silent: true });
-    const hit = portrait?.weakestKps?.find((item) => item.kpId === kpId);
+    if (seq !== loadSeq) return;
+    const hit = portrait?.weakestKps?.find(item => item.kpId === kpId);
+    statDate.value = portrait?.statDate ?? "";
     masteryValue.value = typeof hit?.mastery === "number" ? hit.mastery : null;
-  } catch {
-    masteryValue.value = null;
+  } catch (err) {
+    if (seq === loadSeq) masteryUnavailable.value = true;
+    reportError(err, "practice.portrait");
   } finally {
-    masteryLoading.value = false;
+    if (seq === loadSeq) masteryLoading.value = false;
   }
 };
 
@@ -411,25 +403,25 @@ const notifyFailure = (error: unknown, fallback: string) => {
   if (typeof code === "number" && isGloballyNotified(code)) return;
   ElMessage.error(describeError(error, fallback));
 };
-
 const goPortrait = () => {
   visible.value = false;
   void router.push("/portrait");
 };
-
 const prepareNext = async (kpId: string) => {
   if (props.mode === "plan") return;
+  const seq = loadSeq;
   nextLoading.value = true;
   try {
     const recommendations = await getRecommendations({ kpId, courseId: DEFAULT_COURSE_ID });
+    if (seq !== loadSeq) return;
     nextQuestion.value = recommendations.find((item) => item.qId !== currentQId.value) ?? null;
-  } catch {
-    nextQuestion.value = null;
+  } catch (err) {
+    if (seq === loadSeq) nextQuestion.value = null;
+    reportError(err, "practice.next");
   } finally {
-    nextLoading.value = false;
+    if (seq === loadSeq) nextLoading.value = false;
   }
 };
-
 const goNext = async () => {
   if (props.mode === "plan") {
     emit("next");
@@ -442,7 +434,6 @@ const goNext = async () => {
   reset();
   await load();
 };
-
 const tokenForCurrentQuestion = () => {
   const key = `${currentQId.value}:${currentRecommendationId.value ?? ""}`;
   if (submitTokenKey !== key || !submitToken) {
@@ -451,7 +442,6 @@ const tokenForCurrentQuestion = () => {
   }
   return submitToken;
 };
-
 const load = async () => {
   const seq = ++loadSeq;
   clearFields();
@@ -480,9 +470,14 @@ const load = async () => {
     if (seq === loadSeq) loading.value = false;
   }
 };
-
 const reveal = async () => {
-  if (!canReveal.value) return;
+  if (!canReveal.value || answerLoading.value || revealed.value) return;
+  const original = combinedAnswer.value;
+  if (isObjective.value) {
+    firstAnswer.value = original;
+    revealed.value = true;
+    return;
+  }
   const seq = ++revealSeq;
   const qId = currentQId.value;
   answerLoading.value = true;
@@ -490,6 +485,8 @@ const reveal = async () => {
     const data = await getQuestionAnswer(qId);
     // 快速切题/关闭重开时丢弃旧响应，避免把上一题的答案写回当前抽屉
     if (seq !== revealSeq || qId !== currentQId.value) return;
+    if (!data?.answerText?.trim()) throw new Error("参考答案缺失，本题暂不计分。");
+    firstAnswer.value = original;
     answer.value = data;
     revealed.value = true;
   } catch (e) {
@@ -500,14 +497,28 @@ const reveal = async () => {
   }
 };
 
+// 客观题只有在收到服务端判分后才读答案。取答案失败只重试读取，不再次提交。
+const loadReference = async () => {
+  const seq = loadSeq;
+  answerLoading.value = true;
+  try {
+    const data = await getQuestionAnswer(currentQId.value);
+    if (seq === loadSeq) answer.value = data;
+  } catch (err) {
+    if (seq === loadSeq) notifyFailure(err, "首答已保存，请重试读取参考答案");
+  } finally {
+    if (seq === loadSeq) answerLoading.value = false;
+  }
+};
 const submit = async (isCorrect?: boolean) => {
-  if (!detail.value || submitting.value) return;
+  if (!detail.value || submitting.value || submissionResult.value || !revealed.value || !firstAnswer.value) return;
+  const seq = loadSeq;
   const kpId = detail.value.kpId || props.kpId;
   if (!kpId) {
     ElMessage.error("题目缺少知识点归属，无法提交");
     return;
   }
-  submitting.value = true;
+  submitting.value = sent.value = true;
   // 主观题自评错误时才提交错因；客观题由服务端按规则推断，前端不传
   const errorType = isCorrect === false && !isObjective.value
     ? (selfErrorType.value || null)
@@ -519,12 +530,15 @@ const submit = async (isCorrect?: boolean) => {
         qId: currentQId.value,
         clientToken: tokenForCurrentQuestion(),
         answered: true,
-        myAnswer: combinedAnswer.value,
+        myAnswer: firstAnswer.value,
         isCorrect,
         errorType,
         // 计划打卡无服务端计时（契约不含 startToken），不信任前端自算耗时，置 null
         costSeconds: null
       });
+      if (seq !== loadSeq) return;
+      if (isObjective.value) await loadReference();
+      if (seq !== loadSeq) return;
       submitToken = "";
       const actual = result.isCorrect ?? isCorrect ?? false;
       const mode = result.gradingMode ?? (isObjective.value ? "AUTO" : "SELF");
@@ -532,20 +546,9 @@ const submit = async (isCorrect?: boolean) => {
         ? (actual ? "已打卡：系统判分正确" : "已打卡：系统判分错误")
         : (actual ? "已打卡：自评正确" : "已打卡：自评错误");
       ElMessage.success(message);
-      completedResult.value = {
-        isCorrect: actual,
-        practiceId: result.practiceId ?? undefined,
-        verified: result.verified
-      };
-      submissionResult.value = {
-        isCorrect: actual,
-        practiceId: result.practiceId ?? undefined,
-        verified: result.verified,
-        message,
-        errorType,
-        // 计划打卡契约暂未返回服务端耗时，结果态不展示前端自算值。
-        costSeconds: null
-      };
+      completedResult.value = { isCorrect: actual, practiceId: result.practiceId ?? undefined, verified: result.verified };
+      submissionResult.value = { ...completedResult.value, message, canReflect: (result.isCorrect ?? isCorrect) === false,
+        errorType, costSeconds: null };
       notifyStudyDataChanged({ type: "checkin", kpId, isCorrect: actual });
       void loadMastery(kpId);
       return;
@@ -554,7 +557,7 @@ const submit = async (isCorrect?: boolean) => {
       qId: currentQId.value,
       kpId,
       isCorrect,
-      myAnswer: combinedAnswer.value,
+      myAnswer: firstAnswer.value,
       errorType,
       startToken: tokenForCurrentQuestion(),
       source: currentRecommendationId.value != null ? "RECOMMEND" : "SELF",
@@ -562,6 +565,9 @@ const submit = async (isCorrect?: boolean) => {
       // 同一题复用 token：超时/连点重试不会写出两条作答
       clientToken: tokenForCurrentQuestion()
     });
+    if (seq !== loadSeq) return;
+    if (isObjective.value) await loadReference();
+    if (seq !== loadSeq) return;
     submitToken = "";
     const actual = result.isCorrect ?? isCorrect ?? false;
     const mode = result.gradingMode ?? (isObjective.value ? "AUTO" : "SELF");
@@ -572,21 +578,16 @@ const submit = async (isCorrect?: boolean) => {
         : (actual ? "已记录自评：正确" : "已记录自评：错误"));
     ElMessage.success(message);
     completedResult.value = { isCorrect: actual, practiceId: result.practiceId };
-    submissionResult.value = {
-      isCorrect: actual,
-      practiceId: result.practiceId,
-      message,
-      errorType,
-      costSeconds: result.costSeconds ?? null
-    };
+    submissionResult.value = { ...completedResult.value, message, canReflect: (result.isCorrect ?? isCorrect) === false,
+      errorType, costSeconds: result.costSeconds ?? null };
     // 掌握度 / 错题本 / 今日建议 / 周计划都由服务端聚合，写完广播一次让订阅页重拉
     notifyStudyDataChanged({ type: "practice", kpId, isCorrect: actual });
     void loadMastery(kpId);
     void prepareNext(kpId);
   } catch (e) {
-    notifyFailure(e, "提交失败");
+    if (seq === loadSeq) notifyFailure(e, "提交失败");
   } finally {
-    submitting.value = false;
+    if (seq === loadSeq) submitting.value = false;
   }
 };
 
@@ -594,6 +595,7 @@ const submit = async (isCorrect?: boolean) => {
 const recordOnly = async () => {
   if (submitting.value) return;
   if (props.mode !== "plan" || props.planId == null) return;
+  const seq = loadSeq;
   try {
     await ElMessageBox.confirm(
       "未作答仅记录进度：不计正确率、不计入可信闭环。确认？",
@@ -603,32 +605,34 @@ const recordOnly = async () => {
   } catch {
     return;
   }
+  if (seq !== loadSeq || submitting.value) return;
   submitting.value = true;
   try {
     await checkinPlan(props.planId, {
       qId: currentQId.value,
-      clientToken: newClientToken(),
+      clientToken: progressToken ||= newClientToken(),
       answered: false
     });
+    if (seq !== loadSeq) return;
+    progressToken = "";
     ElMessage.success("已记录进度（未验证）");
     notifyStudyDataChanged({ type: "checkin", kpId: detail.value?.kpId || props.kpId });
     emit("completed", { isCorrect: false, verified: false });
     visible.value = false;
   } catch (e) {
-    notifyFailure(e, "记录失败");
+    if (seq === loadSeq) notifyFailure(e, "记录失败");
   } finally {
-    submitting.value = false;
+    if (seq === loadSeq) submitting.value = false;
   }
 };
 
 watch(
-  () => [props.modelValue, props.qId, props.recommendationId] as const,
+  () => [props.modelValue, props.qId, props.recommendationId, props.planId] as const,
   ([open]) => {
-    if (open) {
-      currentQId.value = props.qId;
-      currentRecommendationId.value = props.recommendationId ?? null;
-      load();
-    }
+    if (!open) { loadSeq += 1; revealSeq += 1; return; }
+    currentQId.value = props.qId;
+    currentRecommendationId.value = props.recommendationId ?? null;
+    void load();
   },
   { immediate: true }
 );
@@ -686,6 +690,7 @@ watch(
   color: var(--app-text-muted);
   font-size: var(--app-fs-xs);
 }
+.submission-result .explain-text { width: 100%; text-align: left; overflow-wrap: anywhere; }
 .submission-result {
   display: grid;
   place-items: center;
@@ -731,13 +736,7 @@ watch(
   font-size: var(--app-fs-sm);
   text-align: center;
 }
-.result-mastery strong {
-  color: var(--app-text);
-  font-variant-numeric: tabular-nums;
-}
-.result-link {
-  margin-top: 2px;
-}
+.result-link { margin-top: 2px; }
 .drawer-footer-actions {
   width: 100%;
   margin-top: 0;
@@ -747,9 +746,7 @@ watch(
   border-top: 1px solid var(--app-border);
   background: var(--app-surface);
 }
-.answer-panel {
-  margin-top: 8px;
-}
+.answer-panel { margin-top: 8px; }
 .answer {
   font-size: var(--app-fs-md);
   line-height: 1.7;
@@ -765,9 +762,7 @@ watch(
   color: var(--app-text-secondary);
   white-space: pre-wrap;
 }
-:deep(.el-drawer) {
-  max-width: 92vw;
-}
+:deep(.el-drawer) { max-width: 92vw; }
 @media (max-width: 767px) {
   :deep(.el-drawer) {
     width: 92vw !important;

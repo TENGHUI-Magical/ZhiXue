@@ -28,7 +28,12 @@ except ImportError:  # 纯 Python 环境（CI / 最小化部署）
 from app.config import settings
 from app.deps import require_internal
 from app.schemas import OcrLine, OcrRecognizeOut
+from app.services.ocr_layout import reading_order, restore_blanks, restore_sql, visible_answers
+from app.services.ocr_models import model_options
+from app.services.ocr_photo import prepare_photo
 from app.services.ocr_quality import aggregate_confidence
+from app.services.ocr_reread import recover_rows, refine_texts
+from app.services.ocr_stems import review_identifiers
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -74,8 +79,72 @@ def _get_engine() -> Any:
     if _engine is None:
         from rapidocr_onnxruntime import RapidOCR
 
-        _engine = RapidOCR()
+        threads = settings.ocr_intra_op_threads
+        options = model_options(settings.ocr_model_dir)
+        if options:
+            try:
+                _engine = RapidOCR(
+                    **options, intra_op_num_threads=threads, inter_op_num_threads=1,
+                    # 暂存弱行供方向复读，recover_rows 执行原有的 0.5 输出过滤。
+                    text_score=0.0, det_limit_type="max",
+                    det_limit_side_len=settings.ocr_det_max_side,
+                    det_box_thresh=settings.ocr_det_box_thresh,
+                    det_unclip_ratio=settings.ocr_det_unclip_ratio,
+                )
+                logger.info("OCR 已加载本地 PP-OCRv6 检测及识别模型")
+            except Exception as exc:
+                logger.warning("OCR L2 初始化失败 type=%s，使用内置模型", type(exc).__name__)
+        if _engine is None:
+            _engine = RapidOCR(intra_op_num_threads=threads, inter_op_num_threads=1)
     return _engine
+
+
+def _read_crop(image: Any, engine: Any, box: Any, variant: str) -> tuple[str, float]:
+    """用检测框在已缩放的原图上取行，避免二次执行整页检测。"""
+    if _np is None or _Image is None or _ImageOps is None:
+        return "", 0.0
+    if variant.startswith("upright"):
+        import cv2 as cv
+
+        patch = engine.get_crop_img_list(_np.asarray(image), [_np.asarray(box, dtype=_np.float32)])[0]
+        if variant == "upright_contrast":
+            patch = _np.array(_ImageOps.autocontrast(_Image.fromarray(patch).convert("L"), cutoff=1).convert("RGB"))
+        elif variant != "upright":
+            width = {"upright_wide": 1.5, "upright_wider": 1.8}.get(variant, 1.1)
+            patch = cv.resize(patch, None, fx=width, fy=1.1)
+        result, _ = engine(patch, use_det=False, use_cls=False)
+        return (str(result[0][0]), float(result[0][1])) if result else ("", 0.0)
+    xs, ys = zip(*box)
+    left, top = max(0, int(min(xs))), max(0, int(min(ys)))
+    right, bottom = min(image.width, int(max(xs))), min(image.height, int(max(ys)))
+    start = {
+        "wide_tail": .33, "middle_tail": .45, "short_tail": .60,
+        "range_left": .42, "range_center": .55, "range_right": .66,
+        "field_left": .36, "field_center": .50,
+    }.get(variant, 0)
+    if variant in ("prefix", "prefix_narrow"):
+        right = left + round((right - left) * .25)
+    if variant == "trim_narrow":
+        trim = round((bottom - top) * .08)
+        top, bottom = top + trim, bottom - trim
+    if variant == "padded_narrow":
+        pad = round((bottom - top) * .07)
+        top, bottom = max(0, top - pad), min(image.height, bottom + pad)
+    left += round((right - left) * start)
+    if right - left < 8 or bottom - top < 8:
+        return "", 0.0
+    crop = image.crop((left, top, right, bottom))
+    if variant == "contrast":
+        crop = _ImageOps.autocontrast(crop.convert("L"), cutoff=1).convert("RGB")
+    elif variant in ("scale_large", "scale_tall"):
+        width = 1.5 if variant == "scale_large" else 1.1
+        crop = crop.resize((round(crop.width * width), round(crop.height * 1.35)))
+    elif variant.startswith("range_"):
+        crop = crop.resize((round(crop.width * 1.3), crop.height))
+    elif variant in ("compact", "narrow", "trim_narrow", "padded_narrow", "prefix_narrow", "field_left", "field_center"):
+        crop = crop.resize((round(crop.width * (.65 if variant == "compact" else .8)), crop.height))
+    result, _ = engine(_np.array(crop), use_det=False, use_cls=False)
+    return (str(result[0][0]), float(result[0][1])) if result else ("", 0.0)
 
 
 def _recognize(data: bytes) -> OcrRecognizeOut:
@@ -86,14 +155,36 @@ def _recognize(data: bytes) -> OcrRecognizeOut:
     # 契约 V2 §4：先按 EXIF 旋转，再压到长边 ≤ 上限（配置化）后识别
     image = _ImageOps.exif_transpose(_Image.open(io.BytesIO(data))).convert("RGB")
     side = settings.ocr_max_side
-    image.thumbnail((side, side), _Image.LANCZOS)
-    result, _ = _get_engine()(_np.array(image))
-    lines: list[OcrLine] = []
-    for item in result or []:
-        # RapidOCR 返回 [box, text, score]
-        text = str(item[1]).strip()
-        if text:
-            lines.append(OcrLine(text=text, score=round(float(item[2]), 4)))
+    image.thumbnail((side, side), _Image.Resampling.LANCZOS)
+    engine = _get_engine()
+    pixels = _np.array(image)
+    try:
+        prepared = prepare_photo(pixels)
+        if prepared is not pixels:
+            image = _Image.fromarray(prepared)
+            pixels = prepared
+    except Exception as exc:
+        logger.warning("OCR 照片校正不可用，保留原图 type=%s", type(exc).__name__)
+    result, _ = engine(pixels)
+    def read(box, variant):
+        return _read_crop(image, engine, box, variant)
+
+    items = reading_order(recover_rows(result or [], read))
+    gray = _np.asarray(image.convert("L")) if items else None
+    if gray is not None:
+        items = visible_answers(items, gray, settings.ocr_confidence_alert)
+    texts = refine_texts(items, read, gray)
+    texts = restore_sql(texts)
+    rows = [(item[0], text, item[2]) for item, text in zip(items, texts, strict=True) if text]
+    if gray is not None:
+        rows = restore_blanks(rows, gray)
+    # 前端逐行判定是否需要复核。先舍入会把略低于告警线的行抬到阈值上。
+    try:
+        verified = review_identifiers(rows, gray)
+    except (ValueError, TypeError, IndexError, AttributeError) as exc:
+        logger.warning("OCR 同页字形无法对齐，保留原读 type=%s", type(exc).__name__)
+        verified = [row[1] for row in rows]
+    lines = [OcrLine(text=text, score=float(row[2])) for text, row in zip(verified, rows, strict=True)]
     text = "\n".join(line.text for line in lines)
     # 置信度升级（docs/05 口径）：字符长度加权均值替代行数算术平均——
     # 每个字符是一次识别试验，长行证据权重更高；契约字段与 0.75 告警阈值不变
@@ -139,9 +230,8 @@ async def recognize(
         try:
             out = await run_in_threadpool(_recognize, data)
         except Exception as exc:  # 图片损坏、引擎异常等
-            # P1-4：异常详情只写服务端日志，422 回显固定泛化文案，避免泄露内部信息
-            logger.warning("OCR 识别失败 traceId=%s fileName=%s：%s",
-                           trace, image.filename or "-", exc)
+            # 文件名和底层异常可能含个人信息，排障只保留追踪号和异常类型。
+            logger.warning("OCR 识别失败 traceId=%s type=%s", trace, type(exc).__name__)
             raise HTTPException(status_code=422, detail=_OCR_ERROR_DETAIL) from exc
     logger.info("OCR 识别完成 traceId=%s confidence=%s elapsedMs=%s",
                 trace, out.confidence, out.elapsedMs)

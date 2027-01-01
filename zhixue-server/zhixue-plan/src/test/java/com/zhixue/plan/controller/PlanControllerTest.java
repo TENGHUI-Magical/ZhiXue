@@ -41,6 +41,19 @@ class PlanControllerTest {
     }
 
     @Test
+    void propertyUnknownFiltersCannotBeSilentlyIgnored() throws Exception {
+        for (String extra : List.of("courseId", "page", "size", "From", "TO", "userId", "from[]", "unused")) {
+            for (String value : List.of("", "0", "2026-01-01")) {
+                mockMvc.perform(get("/api/plans").param("from", "2026-01-01")
+                                .param("to", "2026-01-07").param(extra, value))
+                        .andExpect(status().isOk())
+                        .andExpect(jsonPath("$.code").value(40000));
+            }
+        }
+        org.mockito.Mockito.verifyNoInteractions(planService);
+    }
+
+    @Test
     void unsupportedQueryParamReturnsParamError() throws Exception {
         mockMvc.perform(get("/api/plans").param("courseId", "0"))
                 .andExpect(status().isOk())

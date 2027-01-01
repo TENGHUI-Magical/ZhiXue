@@ -56,8 +56,8 @@ class MasteryAggregationServiceTest {
         UserKpAgg practice = kp("KP01", 4, 1, 3.0, 1.0, NOW.minusDays(10));
         when(practiceRecordMapper.aggregateByUserKp(any(), any(), anyDouble(), any(), any()))
                 .thenReturn(List.of(practice));
-        when(practiceRecordMapper.selectDistinctQidsByUser(2L)).thenReturn(List.of("Q1"));
-        when(practiceRecordMapper.selectDistinctQidsByUsers(any())).thenReturn(List.of());
+        when(practiceRecordMapper.selectDistinctQidsByUser(org.mockito.ArgumentMatchers.eq(2L), any())).thenReturn(List.of("Q1"));
+        when(practiceRecordMapper.selectDistinctQidsByUsers(any(), any())).thenReturn(List.of());
         // CONFIRMED 上传错题（qId 未被练习覆盖）：旧实现只有学生端计入，教师/班级端漏掉 → 两端不一致
         when(errorRecordMapper.selectList(any())).thenReturn(List.of(
                 upload("Q2", "CALCULATION_ERROR", NOW.minusDays(5))));
@@ -85,7 +85,7 @@ class MasteryAggregationServiceTest {
         UserKpAgg laterAgg = kp("KP01", 3, 3, 0.0, 0.75, null);
         when(practiceRecordMapper.aggregateByUserKp(any(), any(), anyDouble(), any(), any()))
                 .thenReturn(List.of(nowAgg), List.of(laterAgg));
-        when(practiceRecordMapper.selectDistinctQidsByUser(2L)).thenReturn(List.of());
+        when(practiceRecordMapper.selectDistinctQidsByUser(org.mockito.ArgumentMatchers.eq(2L), any())).thenReturn(List.of());
         when(errorRecordMapper.selectList(any())).thenReturn(List.of());
 
         MasteryAggregationService.KpMastery atNow =
@@ -104,7 +104,7 @@ class MasteryAggregationServiceTest {
         UserKpAgg agg = kp("KP01", 1, 0, 1.0, 0.0, NOW.minusDays(90));
         when(practiceRecordMapper.aggregateByUserKp(any(), any(), anyDouble(), any(), any()))
                 .thenReturn(List.of(agg));
-        when(practiceRecordMapper.selectDistinctQidsByUser(2L)).thenReturn(List.of());
+        when(practiceRecordMapper.selectDistinctQidsByUser(org.mockito.ArgumentMatchers.eq(2L), any())).thenReturn(List.of());
         when(errorRecordMapper.selectList(any())).thenReturn(List.of());
 
         MasteryAggregationService.KpMastery kp =
@@ -117,10 +117,83 @@ class MasteryAggregationServiceTest {
      * 不能靠多次上传把错误事件数量刷上去（上传路径同理必须去重）。
      */
     @Test
+    void propertyRepeatedUploadsUseLastConfirmationPerDayAcrossBothViews() {
+        var rows = new java.util.ArrayList<StudentErrorRecord>();
+        when(errorRecordMapper.selectList(any())).thenReturn(rows);
+        var random = new java.util.Random(0x6484ce4);
+        for (int days : List.of(1, 2, 12)) {
+            rows.clear();
+            for (int i = 1; i <= days; i++) {
+                var date = NOW.minusDays(i);
+                for (String id : List.of("Q1", "Q2")) {
+                    rows.add(upload(id, "METHOD_MISSING", date.withHour(8)));
+                    rows.add(upload(id, "BOUNDARY_ERROR", date.withHour(12)));
+                    rows.add(upload(id, "STEP_OMISSION", date.withHour(23)));
+                }
+            }
+            for (int i = 0; i < 5; i++) {
+                java.util.Collections.shuffle(rows, random);
+                var student = service.studentMastery(2L, NOW, NOW.minusDays(180));
+                var course = service.courseMastery(List.of("Q1", "Q2"), List.of("KP01"),
+                        List.of(2L), NOW, NOW.minusDays(180));
+                assertEquals(days * 2, student.uploadedEvents());
+                assertEquals(days * 2, student.kps().getFirst().events());
+                assertEquals(java.util.Map.of("STEP_OMISSION", days * 2), student.uploadedErrorDist());
+                assertEquals(student.kps(), course.byUser().get(2L));
+            }
+        }
+    }
+
+    @Test
+    void emptyCourseCannotPickUpUnrelatedPracticesButStillCountsItsUploads() {
+        var since = NOW.minusDays(180);
+        var none = service.courseMastery(List.of(), List.of(), List.of(2L), NOW, since);
+        assertTrue(none.byUser().isEmpty());
+        org.mockito.Mockito.verifyNoInteractions(practiceRecordMapper, errorRecordMapper);
+        var own = upload(null, "METHOD_MISSING", NOW);
+        var other = upload("Q2", "BOUNDARY_ERROR", NOW);
+        other.setKpId("KP02");
+        when(errorRecordMapper.selectList(any())).thenReturn(List.of(own, other));
+        var uploaded = service.courseMastery(List.of(), List.of("KP01"), List.of(2L), NOW, since);
+        assertEquals(1, uploaded.byUser().get(2L).size());
+        assertEquals(1, uploaded.byUser().get(2L).getFirst().errorCount());
+        assertEquals(java.util.Map.of("METHOD_MISSING", 1), uploaded.uploadedErrorDist());
+        org.mockito.Mockito.verifyNoInteractions(practiceRecordMapper);
+        assertTrue(service.studentCourseMastery(null, List.of(), 2L, NOW, since).kps().isEmpty());
+        org.mockito.Mockito.verifyNoInteractions(practiceRecordMapper);
+    }
+
+    @Test
+    void propertyBatchingPreservesAllUserQuestionPairsExactlyOnce() {
+        var seen = new java.util.BitSet();
+        when(practiceRecordMapper.aggregateByUserKp(any(), any(), anyDouble(), any(), any()))
+                .thenAnswer(call -> {
+                    List<String> questions = call.getArgument(0);
+                    List<Long> students = call.getArgument(1);
+                    org.junit.jupiter.api.Assertions.assertTrue(questions.size() <= 500 && students.size() <= 500);
+                    for (String question : questions) {
+                        int offset = Integer.parseInt(question) * 1100;
+                        for (Long id : students) {
+                            int pair = offset + id.intValue();
+                            if (seen.get(pair)) org.junit.jupiter.api.Assertions.fail("重复统计 " + pair);
+                            seen.set(pair);
+                        }
+                    }
+                    return List.of();
+                });
+        for (int n : List.of(1, 499, 500, 501, 1001)) {
+            seen.clear();
+            service.courseMastery(java.util.stream.IntStream.range(0, n).mapToObj(Integer::toString).toList(),
+                    List.of(), java.util.stream.LongStream.range(0, n).boxed().toList(), NOW, NOW.minusDays(180));
+            assertEquals(n * n, seen.cardinality(), "批量大小 " + n);
+        }
+    }
+
+    @Test
     void duplicateUploadsSameQuestionSameDayCountOnce() {
         when(practiceRecordMapper.aggregateByUserKp(any(), any(), anyDouble(), any(), any()))
                 .thenReturn(List.of());
-        when(practiceRecordMapper.selectDistinctQidsByUser(2L)).thenReturn(List.of());
+        when(practiceRecordMapper.selectDistinctQidsByUser(org.mockito.ArgumentMatchers.eq(2L), any())).thenReturn(List.of());
         when(errorRecordMapper.selectList(any())).thenReturn(List.of(
                 upload("Q9", "CONCEPT_CONFUSION", NOW.minusDays(1).withHour(9)),
                 upload("Q9", "CALCULATION_ERROR", NOW.minusDays(1).withHour(15))));
@@ -132,6 +205,33 @@ class MasteryAggregationServiceTest {
         assertEquals(1, mastery.kps().get(0).events(), "同日同题只计最优 1 次");
         assertEquals(1, mastery.uploadedEvents());
         assertEquals(1, mastery.uploadedErrorDist().values().stream().mapToInt(Integer::intValue).sum());
+    }
+
+    @Test
+    void equalConfirmationTimesUseStableLogIdRegardlessOfReadOrder() {
+        var a = upload("Q", "METHOD_MISSING", NOW);
+        var b = upload("Q", "BOUNDARY_ERROR", NOW);
+        a.setLogId("A");
+        b.setLogId("B");
+        b.setKpId("KP02");
+        when(errorRecordMapper.selectList(any())).thenReturn(List.of(a, b), List.of(b, a));
+        for (int i = 0; i < 2; i++) {
+            var view = service.studentMastery(2L, NOW, NOW.minusDays(180));
+            assertEquals("KP02", view.kps().getFirst().kpId());
+            assertEquals(java.util.Map.of("BOUNDARY_ERROR", 1), view.uploadedErrorDist());
+        }
+    }
+
+    @Test
+    void confirmedLegacyErrorsWithoutCauseAreIncludedInBothDistributions() {
+        when(errorRecordMapper.selectList(any())).thenReturn(List.of(
+                upload("Q1", null, NOW), upload("Q2", " ", NOW)));
+        var student = service.studentMastery(2L, NOW, NOW.minusDays(180));
+        var course = service.courseMastery(List.of("Q1", "Q2"), List.of("KP01"),
+                List.of(2L), NOW, NOW.minusDays(180));
+        assertEquals(2, student.uploadedErrors());
+        assertEquals(java.util.Map.of("UNCLASSIFIED", 2), student.uploadedErrorDist());
+        assertEquals(student.uploadedErrorDist(), course.uploadedErrorDist());
     }
 
     private UserKpAgg kp(String kpId, int events, int errors, double successWeight,

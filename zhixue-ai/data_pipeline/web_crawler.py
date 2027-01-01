@@ -31,7 +31,7 @@ import urllib.robotparser
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from html import unescape as _html_unescape
+from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urldefrag, urljoin, urlparse
 
@@ -40,7 +40,7 @@ try:
 except ImportError as exc:  # pragma: no cover - 依赖缺失
     raise SystemExit("缺少 httpx：pip install httpx") from exc
 
-try:  # 可选：bs4 缺失时退化为正则剥标签
+try:  # 可选：bs4 缺失时由标准库解析正文
     from bs4 import BeautifulSoup
 except Exception:  # pragma: no cover - 环境分支
     BeautifulSoup = None
@@ -54,29 +54,66 @@ USER_AGENTS = [
     "(KHTML, like Gecko) Version/17.4 Safari/605.1.15",
     "Mozilla/5.0 (X11; Linux x86_64; rv:126.0) Gecko/20100101 Firefox/126.0",
 ]
-_TAG_RE = _re.compile(r"<[^>]+>")
 _WS_RE = _re.compile(r"\s+")
-# 退化路径（无 bs4）只抽 <a href>：属性级别正则足够可靠，保证前沿爬取不因缺 bs4 失效
-_LINK_RE = _re.compile(r"<a\b[^>]*?\bhref\s*=\s*[\"']([^\"']+)[\"']", _re.I | _re.S)
+_NON_CONTENT = {"script", "style", "nav", "footer", "header", "noscript"}
+
+
+class _ContentParser(HTMLParser):
+    """没有 bs4 时也只收集正文和正文内的链接。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.ignored: list[str] = []
+        self.in_title = False
+        self.title: list[str] = []
+        self.text: list[str] = []
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _NON_CONTENT:
+            self.ignored.append(tag)
+        elif not self.ignored:
+            if tag == "title":
+                self.in_title = True
+            elif tag == "a":
+                href = dict(attrs).get("href")
+                if href is not None:
+                    self.links.append(href.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.ignored:
+            if tag == self.ignored[-1]:
+                self.ignored.pop()
+        elif tag == "title":
+            self.in_title = False
+
+    def handle_data(self, data: str) -> None:
+        if self.ignored:
+            return
+        self.text.append(data)
+        if self.in_title:
+            self.title.append(data)
 
 
 def extract_text(html: str) -> tuple[str, str, list[str]]:
-    """HTML → (标题, 正文纯文本, 同站链接列表)。bs4 优先，缺失退化正则。"""
+    """HTML → (标题, 正文纯文本, 同站链接列表)。优先使用 bs4，缺失时用标准库。"""
     links: list[str] = []
     if BeautifulSoup is not None:
         soup = BeautifulSoup(html, "html.parser")
-        for tag in soup(["script", "style", "nav", "footer", "header", "noscript"]):
+        for tag in soup(_NON_CONTENT):
             tag.decompose()
         title = (soup.title.string or "").strip() if soup.title else ""
         for anchor in soup.find_all("a", href=True):
-            links.append(anchor["href"])
+            href = anchor["href"]
+            if isinstance(href, str):
+                links.append(href)
         return title, _WS_RE.sub(" ", soup.get_text(" ", strip=True)), links
-    title_match = _re.search(r"<title[^>]*>(.*?)</title>", html, _re.S | _re.I)
-    title = _WS_RE.sub(" ", title_match.group(1)).strip() if title_match else ""
-    text = _WS_RE.sub(" ", _TAG_RE.sub(" ", html)).strip()
-    # 退化路径用属性级正则抽链接（不做 DOM 解析，但能保证同站顺延可用）
-    links = [_html_unescape(href).strip() for href in _LINK_RE.findall(html)]
-    return title, text, links
+    parser = _ContentParser()
+    parser.feed(html)
+    parser.close()
+    title = _WS_RE.sub(" ", "".join(parser.title)).strip()
+    text = _WS_RE.sub(" ", " ".join(parser.text)).strip()
+    return title, text, parser.links
 
 
 @dataclass

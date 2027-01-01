@@ -45,7 +45,7 @@ export interface OcrTask {
   status: "PENDING" | "RUNNING" | "SUCCESS" | "FAILED";
   ocrText?: string | null;
   confidence?: number | null;
-  fields?: { stem?: string; rawText?: string } | null;
+  fields?: { stem?: string; rawText?: string; lines?: { text?: string; score?: number }[] } | null;
   errorCode?: number | null;
   errorMessage?: string | null;
 }
@@ -121,12 +121,13 @@ export const createErrorRecord = (payload: {
   kpId: string;
   errorType: string;
   correctedText: string;
+  studentNote?: string;
 }) => api.post<ErrorRecord>("/api/error/records", payload);
 
 /** 确认错题（DRAFT → CONFIRMED） */
 export const confirmErrorRecord = (
   logId: string,
-  payload: { kpId: string; errorType: string; correctedText: string }
+  payload: { kpId: string; errorType: string; correctedText: string; studentNote?: string }
 ) => api.put<ErrorRecord>(`/api/error/records/${logId}/confirm`, payload);
 
 /** 三层推荐（契约参数 logId 优先；无记录时才退回 kpId） */
@@ -195,7 +196,7 @@ export const parseSseFrame = (frame: string, onFrame: (event: string, payload: R
     // 坏帧只丢弃当前帧，不能中断整条流
     return;
   }
-  onFrame(event, payload);
+  if (payload && typeof payload === "object" && !Array.isArray(payload)) onFrame(event, payload);
 };
 
 export const getExplain = (explainId: string) =>
@@ -206,8 +207,8 @@ export const getExplain = (explainId: string) =>
  * EventSource 不支持 POST + 自定义 header，必须用 fetch + ReadableStream（避坑 S1）。
  *
  * 裸 fetch 不走 axios 拦截器，所以超时、traceId、业务 code 必须在这里补齐：
- * - 首字节 10s（与服务端 `explain.timeout-seconds` 同口径）→ 60001，可重试；
- * - 流内 30s 无新帧视为断流，主动 cancel，避免界面永久“正在生成”；
+ * - 发起请求到首个有效 meta 最多 10 秒，响应头、心跳和残帧都不重置计时。
+ * - 收到 meta 后，每次等待网络数据最多 30 秒。
  * - 非 2xx / 非 event-stream 的 JSON 信封按 code 抛 ApiError，不再丢成普通 Error。
  */
 export const SSE_FIRST_BYTE_TIMEOUT_MS = 10_000;
@@ -227,53 +228,32 @@ export const streamExplain = async (
   if (signal.aborted) throw new DOMException("Aborted", "AbortError");
 
   const controller = new AbortController();
-  const abortFromCaller = () => controller.abort();
-  signal.addEventListener("abort", abortFromCaller, { once: true });
-
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let traceId: string | undefined;
+  let started = false;
   let timedOut = false;
-  let timer: number | undefined;
-  const arm = (ms: number, onTimeout: () => void) => {
-    window.clearTimeout(timer);
-    timer = window.setTimeout(onTimeout, ms);
+  const cancel = () => {
+    controller.abort();
+    void reader?.cancel().catch(() => undefined);
   };
-  const disarm = () => window.clearTimeout(timer);
-
-  /** 判定一次 fetch/read 失败的原因：用户主动取消 > 超时 > 网络 */
-  const toApiError = (cause: unknown, timeoutMessage: string): unknown => {
-    if (signal.aborted) return cause;
-    if (timedOut) return new ApiError(ErrorCode.AI_TIMEOUT, timeoutMessage);
-    if (cause instanceof ApiError) return cause;
-    return new ApiError(
-      ErrorCode.NETWORK,
-      "网络异常，讲解服务不可达；请检查网络或确认服务已启动"
-    );
+  const timeout = () => {
+    timedOut = true;
+    cancel();
   };
-
+  signal.addEventListener("abort", cancel, { once: true });
+  let timer = window.setTimeout(timeout, SSE_FIRST_BYTE_TIMEOUT_MS);
   try {
-    arm(SSE_FIRST_BYTE_TIMEOUT_MS, () => {
-      timedOut = true;
-      controller.abort();
+    const token = getToken();
+    const response = await fetch("/api/diagnosis/explain", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { satoken: token } : {})
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal
     });
-
-    let response: Response;
-    try {
-      const token = getToken();
-      response = await fetch("/api/diagnosis/explain", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { satoken: token } : {})
-        },
-        body: JSON.stringify(payload),
-        signal: controller.signal
-      });
-    } catch (error) {
-      throw toApiError(error, "讲解生成超时（10 秒未收到响应），请重试");
-    } finally {
-      disarm();
-    }
-
-    const traceId = response.headers.get("x-trace-id") ?? undefined;
+    traceId = response.headers.get("x-trace-id") ?? undefined;
     const jsonBody = async (): Promise<ExplainErrorBody | null> =>
       (await response.json().catch(() => null)) as ExplainErrorBody | null;
 
@@ -297,46 +277,47 @@ export const streamExplain = async (
       );
     }
 
-    const reader = response.body.getReader();
+    reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
-    for (;;) {
-      const { done, value } = await new Promise<ReadableStreamReadResult<Uint8Array>>(
-        (resolve, reject) => {
-          arm(SSE_IDLE_TIMEOUT_MS, () => {
-            timedOut = true;
-            // 超时后主动取消流，避免后台连接一直挂着
-            void reader.cancel().catch(() => undefined);
-            reject(new ApiError(ErrorCode.AI_TIMEOUT, "讲解生成中断（30 秒无新内容），请重试"));
-          });
-          reader.read().then(
-            (result) => {
-              disarm();
-              resolve(result);
-            },
-            (error: unknown) => {
-              disarm();
-              reject(error);
-            }
-          );
-        }
-      ).catch((error: unknown) => {
-        throw toApiError(error, "讲解生成中断（30 秒无新内容），请重试");
-      });
+    const deliver = (frame: string) => {
+      if (controller.signal.aborted) return;
+      try {
+        parseSseFrame(frame, (event, data) => {
+          if (event === "meta" && typeof data.explainId === "string" && data.explainId.trim()) started = true;
+          onFrame(event, data);
+        });
+      } catch {
+        // 消费者异常只影响当前帧，包括没有空行结尾的最后一帧。
+        return;
+      }
+    };
+    while (!controller.signal.aborted) {
+      if (started) {
+        window.clearTimeout(timer);
+        timer = window.setTimeout(timeout, SSE_IDLE_TIMEOUT_MS);
+      }
+      const { done, value } = await reader.read();
       if (done) break;
-      // 修复：归一化 CRLF 帧界（代理/HTTP2 可能发出 \r\n\r\n），与 parseSseFrame 的容错口径一致
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      const frames = buffer.split("\n\n");
+      // CR 和 LF 可能分属两个网络包，必须在拼接后识别完整的空行。
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() ?? "";
-      // 修复：onFrame 异常不中断整条流（坏回调只丢弃当前帧）
-      frames.forEach((frame) => {
-        try { parseSseFrame(frame, onFrame); } catch { /* 单帧异常不断流 */ }
-      });
+      frames.forEach(deliver);
     }
+    // cancel 也可能正常结束 read。拒绝把这个结尾当成已完整送达的尾帧。
+    if (controller.signal.aborted) throw controller.signal.reason;
     buffer += decoder.decode();
-    if (buffer.trim()) parseSseFrame(buffer, onFrame);
+    if (buffer.trim()) deliver(buffer);
+    if (signal.aborted) throw signal.reason;
+  } catch (error) {
+    if (signal.aborted) throw signal.reason;
+    if (timedOut) throw new ApiError(ErrorCode.AI_TIMEOUT, started
+      ? "讲解生成中断（30 秒无新内容），请重试" : "10 秒内未收到讲解信息，请重试", traceId);
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(ErrorCode.NETWORK, "讲解服务不可达，请检查网络或确认服务已启动", traceId);
   } finally {
-    disarm();
-    signal.removeEventListener("abort", abortFromCaller);
+    window.clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
   }
 };

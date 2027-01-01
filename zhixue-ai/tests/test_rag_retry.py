@@ -77,7 +77,7 @@ def test_three_sections_are_generated_by_one_model_call(monkeypatch: pytest.Monk
 
     assert calls["count"] == 1
     assert content == expected
-    assert done["promptVersion"] == "v2"
+    assert done["promptVersion"] == "v13"
 
 
 def test_l3_emits_only_learning_card_with_at_most_three_misconceptions(

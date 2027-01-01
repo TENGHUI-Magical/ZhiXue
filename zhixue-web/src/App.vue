@@ -4,9 +4,6 @@
 
     <el-container v-else class="layout">
       <a class="skip-link" href="#main-content">跳到主要内容</a>
-      <div class="app-wall" aria-hidden="true">
-        <i></i><i></i><i></i><i></i>
-      </div>
       <el-aside
         width="232px"
         class="aside"
@@ -15,7 +12,7 @@
       >
         <div class="brand">
           <div class="brand-id">
-            <BrandMark :size="34" />
+            <BrandMark :size="39" />
             <span class="brand-text">智学领航</span>
           </div>
           <button
@@ -49,9 +46,10 @@
       <el-container class="content" direction="vertical">
         <el-header class="header" :class="{ 'is-scrolled': headerCondensed }">
           <span class="header-title">
+            <BrandMark class="mobile-mark" :size="30" />
             <span v-if="crumbGroup" class="crumb-group">{{ crumbGroup }}</span>
             <ChevronRight v-if="crumbGroup" class="crumb-sep" :size="12" aria-hidden="true" />
-            <span class="title">{{ $route.meta.title }}</span>
+            <span class="title">{{ isMobile ? "智学领航" : $route.meta.title }}</span>
           </span>
           <span class="user">
             <ThemeSwitcher />
@@ -625,12 +623,16 @@ onBeforeUnmount(() => {
   gap: 6px;
   min-width: 0;
 }
+.mobile-mark { display: none; }
+@media (max-width: 767px) {
+  .header-title .mobile-mark { display: block; }
+}
 html[data-theme] .title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--app-text);
-  font-size: var(--app-fs-lg);
+  font-size: var(--app-fs-md);
   font-weight: 600;
   letter-spacing: -0.01em;
   transition: font-size var(--app-dur-base) var(--app-ease-spring),
@@ -646,7 +648,6 @@ html[data-theme] .header.is-scrolled .title {
   color: var(--app-text-muted);
   font-size: var(--app-fs-xs);
   letter-spacing: 0.02em;
-  opacity: 0.8;
 }
 .crumb-sep {
   flex: none;

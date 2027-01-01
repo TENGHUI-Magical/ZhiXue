@@ -37,6 +37,27 @@ class SystemHealthCacheTest {
     private WebClient webClient;
 
     @Test
+    void propertyFailuresAreIsolatedAndCachedHealthStillHonorsDetailPolicy() {
+        when(redisConnectionFactory.getConnection()).thenReturn(redisConnection);
+        when(webClient.get()).thenThrow(new IllegalStateException("offline"));
+        for (boolean db : new boolean[]{false, true}) {
+            for (boolean redis : new boolean[]{false, true}) {
+                when(jdbcTemplate.queryForObject("SELECT 1", Integer.class)).thenReturn(db ? 1 : 0);
+                when(redisConnection.ping()).thenReturn(redis ? "PONG" : "NO");
+                var controller = new SystemController(jdbcTemplate, redisConnectionFactory, webClient);
+                var exposed = new SystemController.Health("DEGRADED", db ? "UP" : "DEGRADED",
+                        redis ? "UP" : "DEGRADED", "DEGRADED");
+                var hidden = new SystemController.Health("DEGRADED", "HIDDEN", "HIDDEN", "HIDDEN");
+                for (boolean details : new boolean[]{true, false, true}) {
+                    org.springframework.test.util.ReflectionTestUtils.setField(controller, "exposeDetails", details);
+                    assertThat(controller.health().getData()).isEqualTo(details ? exposed : hidden);
+                }
+            }
+        }
+        verify(redisConnection, times(4)).ping();
+    }
+
+    @Test
     void repeatedCallsWithinCacheWindowProbeComponentsOnce() {
         when(jdbcTemplate.queryForObject("SELECT 1", Integer.class)).thenReturn(1);
         when(redisConnectionFactory.getConnection()).thenReturn(redisConnection);

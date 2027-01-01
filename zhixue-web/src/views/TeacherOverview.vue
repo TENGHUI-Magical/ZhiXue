@@ -1,9 +1,9 @@
 <template>
-  <div class="page">
+  <div class="page report-page">
     <div class="page-head">
       <div>
         <h2>教学概览</h2>
-        <p class="sub">先看本课程最该讲的知识点和最需要关注的学生，再进入班级学情或评阅队列。</p>
+        <p class="sub">查看班级薄弱点和需要跟进的学生。</p>
       </div>
       <div class="head-actions">
         <el-button :loading="loading" @click="load">刷新</el-button>
@@ -20,10 +20,10 @@
       empty-text="本课程暂无学习数据。学生完成练习或打卡后，这里会出现教学概览。"
       @retry="load"
     >
-      <el-card class="overview-brief" shadow="never">
+      <el-card class="overview-brief course-summary" shadow="never">
         <div class="brief-main">
           <div>
-            <div class="brief-eyebrow">课程结论</div>
+            <div class="brief-eyebrow">本次备课</div>
             <h3 class="brief-title">{{ overviewTitle }}</h3>
             <p class="brief-sub">{{ overviewSub }}</p>
           </div>
@@ -46,9 +46,9 @@
             <p class="stat-hint">AI 讲解待教师抽样</p>
           </div>
           <div class="stat-card">
-            <div class="stat-label">薄弱 Top</div>
+            <div class="stat-label">薄弱知识点</div>
             <div class="stat-value">{{ weakest.length }}</div>
-            <p class="stat-hint">样本 ≥3 且有过错，最多 5 个</p>
+            <p class="stat-hint">至少练习 3 次且有错题，最多 5 项</p>
           </div>
         </div>
       </el-card>
@@ -57,8 +57,8 @@
         <el-card class="section-card" shadow="never">
           <template #header>
             <div class="section-head">
-              <span>本课程最该讲的知识点</span>
-              <span class="section-sub">{{ weakest.length ? `Top ${weakest.length}` : "样本不足" }}</span>
+              <span>建议优先讲解</span>
+              <span class="section-sub">{{ weakest.length ? `共 ${weakest.length} 项` : "样本不足" }}</span>
             </div>
           </template>
           <div v-if="weakest.length" class="kp-list">
@@ -111,7 +111,7 @@
         <template #header>
           <div class="section-head">
             <span>班级错因分布</span>
-            <span class="section-sub">按练习中的错误作答统计</span>
+            <span class="section-sub">同日同题合并，计入没有对应练习的已确认错题</span>
           </div>
         </template>
         <div v-if="errorRows.length" class="error-bars">
@@ -130,6 +130,7 @@
 </template>
 
 <script setup lang="ts">
+import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import PageState from "../components/PageState.vue";
@@ -144,14 +145,6 @@ const error = ref("");
 const classPortrait = ref<ClassPortrait | null>(null);
 const pendingTotal = ref<number | null>(null);
 const students = ref<TeacherStudentItem[]>([]);
-
-const ERROR_LABELS: Record<string, string> = {
-  CONCEPT_CONFUSION: "概念混淆",
-  METHOD_MISSING: "方法缺失",
-  STEP_OMISSION: "步骤遗漏",
-  CALCULATION_ERROR: "计算失误",
-  BOUNDARY_ERROR: "边界条件"
-};
 
 const pct = (value?: number | null) =>
   typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
@@ -168,13 +161,13 @@ const weakestTop = computed(() => weakest.value[0] ?? null);
 const isEmpty = computed(() => (classPortrait.value?.studentCount ?? 0) === 0);
 const overviewTitle = computed(() =>
   weakestTop.value
-    ? `本课程最该讲：${weakestTop.value.name || weakestTop.value.kpId || "未命名知识点"}`
+    ? `优先复习 · ${weakestTop.value.name || weakestTop.value.kpId || "未命名知识点"}`
     : "本课程暂无足够样本"
 );
 const overviewSub = computed(() => {
   const head = weakestTop.value;
   if (!head) {
-    return `当前覆盖 ${classPortrait.value?.studentCount ?? 0} 名学生；样本达到 3 次后会给出薄弱点排名。`;
+    return `当前覆盖 ${classPortrait.value?.studentCount ?? 0} 名学生。每个知识点积累 3 次练习后参与排名。`;
   }
   return `平均掌握度 ${pct(head.avgMastery)} · 错误 ${head.errorCount ?? 0} 次 · 覆盖 ${classPortrait.value?.studentCount ?? 0} 名学生 · 待评阅 ${pendingTotal.value ?? "—"} 条`;
 });
@@ -225,36 +218,11 @@ onMounted(load);
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
-.page-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 /* B 层焦点卡（每屏 1 张）：外层 24px + 近实底 + 高一档阴影。
    父层 .content 已有 backdrop-filter，卡内禁止再写模糊，避免嵌套模糊掉帧。
    外边距留在低优先级规则里，矮视口的紧凑媒体查询仍可覆盖。 */
 .overview-brief {
   margin-bottom: 16px;
-}
-.page .overview-brief {
-  border-radius: var(--app-radius-2xl);
-  border-color: var(--app-hairline);
-  background: var(--app-surface-raised);
-  box-shadow: var(--app-shadow-md);
-}
-.overview-brief :deep(.el-card__body) {
-  padding: var(--app-space-6);
 }
 .stat-row {
   display: grid;

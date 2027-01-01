@@ -23,6 +23,20 @@ class AccountStatusGuardTest {
     private SysUserMapper sysUserMapper;
 
     @Test
+    void propertyRepeatedChecksObserveEveryDisableAndReactivation() {
+        var guard = new AccountStatusGuard(sysUserMapper);
+        for (long id : new long[]{1, 2, 500}) {
+            var account = user(1);
+            account.setUserId(id);
+            when(sysUserMapper.selectById(id)).thenReturn(account);
+            for (Integer active : new Integer[]{1, 0, 1, null, -1, 2, 1}) {
+                account.setIsActive(active);
+                assertThat(guard.isActive(id)).isEqualTo(Integer.valueOf(1).equals(active));
+            }
+        }
+    }
+
+    @Test
     void activeUserPasses() {
         when(sysUserMapper.selectById(1L)).thenReturn(user(1));
         assertThat(new AccountStatusGuard(sysUserMapper).isActive(1L)).isTrue();

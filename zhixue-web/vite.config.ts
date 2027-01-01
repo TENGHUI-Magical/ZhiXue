@@ -1,3 +1,4 @@
+import { Agent } from 'node:http'
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import AutoImport from 'unplugin-auto-import/vite'
@@ -39,6 +40,8 @@ export default defineConfig({
       '/api': {
         // Windows 下 localhost 可能解析为 IPv6（::1），统一用 127.0.0.1
         target: 'http://127.0.0.1:8080',
+        // 同一开发代理复用到本机 Java 的连接，避免首页和评阅页每次并发刷新都重新建连。
+        agent: new Agent({ keepAlive: true, maxFreeSockets: 6 }),
         changeOrigin: true
       }
     }

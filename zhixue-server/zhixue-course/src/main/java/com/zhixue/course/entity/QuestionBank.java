@@ -21,7 +21,7 @@ public class QuestionBank {
     /** 主知识点，用于展示与默认推荐；多知识点见 question_kp */
     private String primaryKpId;
 
-    /** 单选/多选/填空/简答/编程 */
+    /** 单选/多选/判断/填空/简答/综合/编程 */
     private String questionType;
 
     private String questionText;

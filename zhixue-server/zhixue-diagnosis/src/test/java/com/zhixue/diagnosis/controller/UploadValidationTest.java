@@ -50,6 +50,24 @@ class UploadValidationTest {
     }
 
     @Test
+    void propertyMalformedMultipartAndUnsupportedBodiesKeepTheBusinessEnvelope() throws Exception {
+        for (String token : java.util.List.of("", "  ", "x".repeat(65), "x".repeat(256))) {
+            var part = new MockMultipartFile("clientToken", "", "text/plain", token.getBytes(StandardCharsets.UTF_8));
+            for (String name : java.util.List.of("file", "image", "missing")) {
+                var file = new MockMultipartFile(name, "img.png", "image/png", new byte[]{1});
+                var res = mockMvc.perform(multipart("/api/error/upload").file(file).file(part))
+                        .andExpect(status().isOk()).andReturn();
+                assertThat(res.getResponse().getContentAsString()).contains("\"code\":40000");
+            }
+        }
+        for (String type : java.util.List.of("text/plain", "text/csv", "application/octet-stream")) {
+            var res = mockMvc.perform(post("/api/diagnosis/map").contentType(type).content("x"))
+                    .andExpect(status().isOk()).andReturn();
+            assertThat(res.getResponse().getContentAsString()).contains("\"code\":40000");
+        }
+    }
+
+    @Test
     void missingFilePartReturnsParamError() throws Exception {
         // clientToken 为表单字段（契约 §4）；此处只传 clientToken、缺 file
         MockMultipartFile clientTokenPart = new MockMultipartFile(

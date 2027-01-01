@@ -31,14 +31,25 @@ import sys
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 AI_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(AI_ROOT))
 
 import httpx  # noqa: E402
-from sqlalchemy import create_engine, text  # noqa: E402
 
 from app.config import settings  # noqa: E402
+
+
+def internal_headers(base: str, token: str) -> dict[str, str]:
+    """本机批量建索引使用服务已有的鉴权头，防止把凭据带到外部地址。"""
+    if not token:
+        return {}
+    url = urlsplit(base)
+    if (url.scheme not in {"http", "https"} or url.hostname not in {"127.0.0.1", "::1", "localhost"}
+            or url.username is not None or url.password is not None or url.query or url.fragment):
+        raise ValueError("携带内部令牌时请使用本机 AI 服务地址")
+    return {"X-Internal-Token": token}
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -50,6 +61,8 @@ def percentile(values: list[float], p: float) -> float:
 
 
 def load_kps(dsn: str, course_id: int) -> list[dict]:
+    from sqlalchemy import create_engine, text
+
     engine = create_engine(dsn)
     sql = text("""
         SELECT kp_id, name, concept_text, chapter_id, textbook_page
@@ -63,6 +76,8 @@ def load_kps(dsn: str, course_id: int) -> list[dict]:
 
 
 def load_questions(dsn: str, course_id: int) -> list[dict]:
+    from sqlalchemy import create_engine, text
+
     engine = create_engine(dsn)
     sql = text("""
         SELECT q_id, primary_kp_id, question_text
@@ -132,7 +147,8 @@ def main() -> int:
     args = parser.parse_args()
 
     base = args.base_url.rstrip("/")
-    with httpx.Client(timeout=args.timeout) as client:
+    headers = internal_headers(base, settings.internal_token)
+    with httpx.Client(timeout=args.timeout, trust_env=not headers, follow_redirects=False) as client:
         health = client.get(base + "/health")
         health.raise_for_status()
 
@@ -146,7 +162,7 @@ def main() -> int:
         modes: set[str] = set()
         for kp in kps:
             started = time.perf_counter()
-            response = client.post(base + "/api/rag/embed", json={
+            response = client.post(base + "/api/rag/embed", headers=headers, json={
                 "kpId": kp["kp_id"],
                 "text": kp["concept_text"],
                 "kpName": kp["name"],
@@ -193,7 +209,7 @@ def main() -> int:
             category_stats: dict[str, dict[str, int]] = {}
             for item in questions:
                 started = time.perf_counter()
-                response = client.post(base + "/api/rag/retrieve", json={
+                response = client.post(base + "/api/rag/retrieve", headers=headers, json={
                     "text": item["question_text"],
                     "courseId": args.course_id,
                     "topK": args.top_k,

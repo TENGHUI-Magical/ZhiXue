@@ -1,14 +1,14 @@
 <template>
-  <div class="page">
+  <div class="page report-page">
     <div class="page-head">
       <div>
         <h2>学情画像</h2>
         <p class="sub">
-          基于实时聚合的练习与已确认错题数据<span v-if="portrait?.statDate">（截至 {{ portrait.statDate }}）</span>。
+          根据练习和已确认错题，找出需要复习的知识点。
         </p>
       </div>
       <div class="head-actions">
-        <span class="sample-chip">样本量 {{ portrait?.totalPractice ?? 0 }}</span>
+        <span class="sample-chip">已练习 {{ portrait?.totalPractice ?? 0 }} 次</span>
         <el-button :loading="loading" @click="load()">刷新</el-button>
         <el-button @click="router.push('/diagnosis')">进入诊断</el-button>
       </div>
@@ -34,7 +34,7 @@
                 <el-tooltip placement="bottom-start" trigger="click" :show-after="0">
                   <template #content>
                     <div class="caveat-pop">
-                      综合掌握取五维均值；正确率为前端估算（1 − 已确认错题 / 总练习），非后端口径，不用于结项/答辩；样本充分度按 20 次展示参考，非算法阈值。
+                      综合掌握度取已有维度的平均值。同日同题只计一次，包含主观题自评和未重复的确认错题。
                     </div>
                   </template>
                   <button type="button" class="caveat-btn" aria-label="查看口径说明">
@@ -66,27 +66,26 @@
           <div class="baseline-grid">
             <MetricBar
               class="baseline-row"
-              label="作答正确率（估算）"
+              label="有效记录正确占比"
               :value="hasSamples ? accuracyPct : null"
               :target="60"
               :danger-below="45"
-              :caption="'口径：1 − 已确认错题 / 总练习'"
+              :caption="hasSamples ? '含自评与确认错题，同一天同一道题答对优先' : '完成练习后显示'"
             />
           </div>
 
           <div class="confidence">
-            <div class="confidence-title">数据可信度 <span>（不是分数）</span></div>
+            <div class="confidence-title">练习记录</div>
             <MetricBar
               class="baseline-row"
-              label="样本充分度"
+              label="练习进度"
               :value="samplePct"
               tone="neutral"
               :display-value="`${portrait?.totalPractice ?? 0} / 20 次`"
-              :caption="samplePct >= 100 ? '样本充足，薄弱点排名可参考' : '样本积累中，结论仅供参考'"
+              :caption="samplePct >= 100 ? '已积累 20 条有效记录' : '先积累 20 条记录，观察薄弱点变化'"
             />
           </div>
           <div class="hero-stats">
-            <span>训练样本 {{ portrait?.totalPractice ?? 0 }} 次</span>
             <span>已确认错误 {{ portrait?.totalError ?? 0 }} 条</span>
             <span>薄弱知识点 {{ weakest.length }} 项</span>
             <span>截至 {{ portrait?.statDate || "—" }}</span>
@@ -193,7 +192,7 @@
             </button>
           </div>
           <div class="advice-foot">
-            <span>数据口径：{{ portrait?.totalPractice ?? 0 }} 次训练样本 · {{ portrait?.totalError ?? 0 }} 条已确认错误</span>
+            <span>数据口径：{{ portrait?.totalPractice ?? 0 }} 条有效记录 · {{ portrait?.totalError ?? 0 }} 条错误记录</span>
             <el-button v-if="adviceItems.length" link type="primary" @click="router.push('/diagnosis')">查看诊断 →</el-button>
           </div>
         </el-card>
@@ -203,6 +202,7 @@
 </template>
 
 <script setup lang="ts">
+import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
 import { Info } from "@lucide/vue";
@@ -218,14 +218,6 @@ const loading = ref(false);
 const error = ref("");
 const portrait = ref<Portrait | null>(null);
 const dimensionDefs = ref<DimensionDef[]>([]);
-
-const ERROR_LABELS: Record<string, string> = {
-  CONCEPT_CONFUSION: "概念混淆",
-  METHOD_MISSING: "方法缺失",
-  STEP_OMISSION: "步骤遗漏",
-  CALCULATION_ERROR: "计算失误",
-  BOUNDARY_ERROR: "边界条件"
-};
 
 const weakest = computed(() =>
   (portrait.value?.weakestKps ?? [])
@@ -249,7 +241,7 @@ const masteryPct = computed(() => {
   return Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * 100);
 });
 
-/** 仅前端展示的估算：1 - 已确认错题/总练习；非后端口径，结项材料不引用 */
+/** 分母是同日同题去重后的有效事件，包括未重复的上传记录。 */
 const accuracyPct = computed(() => {
   const total = portrait.value?.totalPractice ?? 0;
   const errors = portrait.value?.totalError ?? 0;
@@ -345,32 +337,6 @@ useStudyDataRefresh(() => void load(true));
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
-.page-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 20px;
-}
-.page-head h2 {
-  margin: 6px 0 3px;
-  font-size: var(--app-fs-xl);
-  letter-spacing: -0.01em;
-}
-.sub {
-  margin: 0;
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-}
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
 .sample-chip {
   height: 28px;
   padding: 0 10px;
@@ -401,13 +367,9 @@ useStudyDataRefresh(() => void load(true));
   background: var(--app-surface);
   box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
 }
-/* B 层：全屏唯一主结论卡；光感由渐变与顶部高光表达，不使用嵌套模糊 */
 .page .dash > .hero-card {
-  border-color: color-mix(in srgb, var(--app-primary) 18%, var(--app-hairline));
-  background:
-    radial-gradient(120% 92% at 100% 0%, color-mix(in srgb, var(--app-primary) 12%, transparent), transparent 58%),
-    linear-gradient(160deg, color-mix(in srgb, var(--app-primary) 5%, var(--app-surface)), var(--app-surface) 62%);
-  box-shadow: var(--app-shadow-md), inset 0 1px 0 var(--app-card-hi);
+  background: var(--report-surface);
+  border-radius: var(--app-radius-2xl);
 }
 .hero-card :deep(.el-card__body) {
   display: flex;

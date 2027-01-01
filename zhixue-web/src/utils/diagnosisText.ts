@@ -65,9 +65,15 @@ export function buildMappingText(
         .join("\n");
   if (!extra) return base;
   const compact = normalizeForCompare(base);
-  const missing = extra
-    .split(/\n+/)
-    .map((line) => line.trim())
-    .filter((line) => line && !compact.includes(normalizeForCompare(line)));
+  // 学生已改过的选项按编号保留，原始识别只补缺项。内联和分行统一拆开。
+  const seen = new Set(Array.from(base.matchAll(/(?:^|\s)([A-D])[.．。、]/g), m => m[1]));
+  const missing = extra.split(/\n+|\s+(?=[A-D][.．。、])/)
+    .map(line => line.trim())
+    .filter(line => {
+      const key = line.match(/^([A-D])(?:[.．。、]|\s)/)?.[1];
+      if (!line || (key && seen.has(key)) || compact.includes(normalizeForCompare(line))) return false;
+      if (key) seen.add(key);
+      return true;
+    });
   return missing.length ? `${base}\n${missing.join("\n")}` : base;
 }

@@ -28,16 +28,21 @@ public interface QuestionBankMapper extends BaseMapper<QuestionBank> {
 
     /**
      * 批量版主知识点 + question_kp 关联并集查询（推荐先修/后继池，避免逐 kp N+1）。
-     * kpIds 由先修/后继集合传入，有界；IN 参数逐个 #{} 绑定。
+     * 先修边和历史题目不随停用删除。题目的主点和实际用于匹配的关联点都必须启用。
+     * kpIds 由先修/后继集合传入，有界，IN 参数逐个 #{} 绑定。
      */
     @Select("""
             <script>
             SELECT qb.* FROM question_bank qb
+            JOIN knowledge_point main_kp ON main_kp.kp_id = qb.primary_kp_id
+              AND main_kp.course_id = qb.course_id AND main_kp.is_active = 1
             LEFT JOIN question_kp qk ON qk.q_id = qb.q_id
+            LEFT JOIN knowledge_point linked ON linked.kp_id = qk.kp_id
+              AND linked.course_id = qb.course_id AND linked.is_active = 1
             WHERE qb.course_id = #{courseId} AND qb.is_active = 1
               AND (qb.primary_kp_id IN
                    <foreach collection="kpIds" item="kp" open="(" separator="," close=")">#{kp}</foreach>
-                   OR qk.kp_id IN
+                   OR linked.kp_id IN
                    <foreach collection="kpIds" item="kp" open="(" separator="," close=")">#{kp}</foreach>)
             GROUP BY qb.q_id
             ORDER BY qb.difficulty ASC, qb.q_id ASC

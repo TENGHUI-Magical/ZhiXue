@@ -2,6 +2,7 @@ package com.zhixue.user.controller;
 
 import cn.dev33.satoken.stp.StpUtil;
 import com.zhixue.common.api.ApiResponse;
+import com.zhixue.common.api.EmptyData;
 import com.zhixue.user.entity.SysUser;
 import com.zhixue.user.service.AuthService;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -58,9 +59,9 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public ApiResponse<Void> logout() {
+    public ApiResponse<EmptyData> logout() {
         StpUtil.logout();
-        return ApiResponse.ok();
+        return ApiResponse.ok(new EmptyData());
     }
 
     @GetMapping("/me")

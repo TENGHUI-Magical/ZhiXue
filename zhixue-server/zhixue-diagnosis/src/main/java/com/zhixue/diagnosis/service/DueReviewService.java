@@ -11,6 +11,7 @@ import com.zhixue.diagnosis.dto.KpPracticeSignal;
 import com.zhixue.diagnosis.dto.QuestionPracticeSignal;
 import com.zhixue.diagnosis.dto.UserKpAgg;
 import com.zhixue.diagnosis.mapper.PracticeRecordMapper;
+import com.zhixue.diagnosis.mapper.StudentErrorRecordMapper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -62,6 +63,7 @@ public class DueReviewService {
 
     private final PracticeRecordMapper practiceRecordMapper;
     private final PortraitService portraitService;
+    private final StudentErrorRecordMapper uploads;
     private final CourseService courseService;
     private final QuestionBankService questionBankService;
     private final MasteryCalculator masteryCalculator;
@@ -72,10 +74,12 @@ public class DueReviewService {
                             PortraitService portraitService,
                             CourseService courseService,
                             QuestionBankService questionBankService,
+                            StudentErrorRecordMapper uploads,
                             @Value("${mastery.half-life-days:30}") double halfLifeDays,
                             @Value("${recommend.cooldown-days:7}") int cooldownDays) {
         this.practiceRecordMapper = practiceRecordMapper;
         this.portraitService = portraitService;
+        this.uploads = uploads;
         this.courseService = courseService;
         this.questionBankService = questionBankService;
         this.halfLifeDays = halfLifeDays <= 0 ? 30.0 : halfLifeDays;
@@ -92,7 +96,7 @@ public class DueReviewService {
 
     /**
      * 判定 + 排序 + 选题；now 显式传入便于单测固定遗忘天数。
-     * 固定 4 条 SQL：知识点、kp 信号、题目信号、课程题库；不随知识点数量增长。
+     * 按学生批量读取知识点、作答信号和近期确认错题。
      */
     public List<DueReviewItem> dueReviews(long userId, long courseId, LocalDateTime now) {
         List<KnowledgePoint> kps = courseService.listActiveKnowledgePoints(courseId);
@@ -105,8 +109,11 @@ public class DueReviewService {
         }
 
         List<DueCandidate> candidates = new ArrayList<>();
-        for (KpPracticeSignal signal : practiceRecordMapper.selectKpSignals(userId, courseId)) {
-            if (signal == null || signal.getKpId() == null || !kpById.containsKey(signal.getKpId())) {
+        // 到期允许回看窗口之外的历史答对。当天刚确认错误的点交给补漏排序。
+        Set<String> recent = new HashSet<>(uploads.recentlyConfirmedKps(userId, now.minusDays(cooldownDays)));
+        for (KpPracticeSignal signal : practiceRecordMapper.selectKpSignals(userId, courseId, null)) {
+            if (signal == null || signal.getKpId() == null || !kpById.containsKey(signal.getKpId())
+                    || recent.contains(signal.getKpId())) {
                 continue;
             }
             DueCandidate candidate = toCandidate(signal, now);

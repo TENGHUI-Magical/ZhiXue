@@ -54,7 +54,7 @@ public class StudentErrorRecordService {
     private static final DateTimeFormatter DATE_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final Set<String> ERROR_TYPES = Set.of(
             "CONCEPT_CONFUSION", "METHOD_MISSING", "STEP_OMISSION",
-            "CALCULATION_ERROR", "BOUNDARY_ERROR");
+            "CALCULATION_ERROR", "BOUNDARY_ERROR", "UNCLASSIFIED");
     /** A3：深分页上限，避免 OFFSET 无界放大（size≤50，1000 页覆盖 5 万条，足够单用户错题本） */
     private static final int MAX_PAGE = 1000;
 
@@ -74,6 +74,13 @@ public class StudentErrorRecordService {
         this.knowledgePointService = knowledgePointService;
         this.questionBankService = questionBankService;
         this.courseService = courseService;
+    }
+
+    /** 由推荐写入事务调用，锁定当前学生的单条已确认错题。 */
+    void lockForRecommendation(String logId, long userId) {
+        if (mapper.lockConfirmed(logId, userId) == null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "找不到已确认的错题");
+        }
     }
 
     /**
@@ -164,7 +171,7 @@ public class StudentErrorRecordService {
             throw new BizException(ErrorCode.DUPLICATE_SUBMIT, "错题记录已确认: " + logId);
         }
         if (!ERROR_TYPES.contains(request.getErrorType())) {
-            throw new BizException(ErrorCode.PARAM_ERROR, "errorType 必须为契约五类错因之一");
+            throw new BizException(ErrorCode.PARAM_ERROR, "errorType 必须为约定错因或 UNCLASSIFIED");
         }
         KnowledgePoint kp = knowledgePointService.getById(request.getKpId());
         // A2：getById 不过滤 is_active，停用知识点会漏过；显式拒绝（fail-closed）

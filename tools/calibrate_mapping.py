@@ -54,7 +54,7 @@ def sweep_floor(per_question: list[dict], floor: float) -> dict:
         best, second, hit = q["best"], q["second"], q["hit"]
         if best < floor:
             failed += 1
-        elif best >= em.AUTO_THRESHOLD and (second is None or best - second >= em.MARGIN):
+        elif best >= em.AUTO_THRESHOLD and em.reaches_margin(best, second, em.MARGIN):
             auto += 1
             auto_hits += 1 if hit else 0
         else:
@@ -103,7 +103,7 @@ def sweep_auto(per_question: list[dict], floor: float = 0.30,
                 best, second = q[score_key], q[second_key]
                 if best < floor:
                     continue
-                if best >= at and (second is None or best - second >= margin):
+                if best >= at and em.reaches_margin(best, second, margin):
                     auto += 1
                     auto_hits += 1 if q[hit_key] else 0
             rows.append({

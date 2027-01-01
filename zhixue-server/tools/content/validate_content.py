@@ -31,8 +31,9 @@ KP_HEADER = ["kpId", "chapterNo", "name", "conceptText", "misconception",
 Q_HEADER = ["qId", "primaryKpId", "questionType", "questionText", "optionsJson",
             "answerText", "analysisText", "difficulty", "source", "variantHint"]
 DIMENSIONS = {"concept", "sql", "schema", "transaction", "boundary"}
-Q_TYPES = {"单选", "多选", "判断", "填空", "简答", "综合"}
+PLAIN_ANSWER_TYPES = {"填空", "简答", "综合", "编程"}
 CHOICE_TYPES = {"单选", "多选"}
+Q_TYPES = CHOICE_TYPES | PLAIN_ANSWER_TYPES | {"判断"}
 JUDGMENT_ANSWERS = {"T", "F", "对", "错", "√", "×", "是", "否", "Y", "N"}
 
 # ---- 章节级内容质量规则阈值（比例比较用整数交叉相乘，避免浮点误差；恰好等于阈值视为通过） ----
@@ -199,7 +200,7 @@ def load_questions(path, kp_ids, strict):
                     err(f"{where} answerText={answer_raw} 含选项 key 之外的字符")
             elif answer not in keys:
                 err(f"{where} answerText={answer_raw} 不在选项 key 内")
-        elif qtype in {"填空", "简答", "综合"} and options_loaded and options:
+        elif qtype in PLAIN_ANSWER_TYPES and options_loaded and options:
             err(f"{where} {qtype}题不应提供选项数组（当前 {len(options)} 个选项）")
         analysis = (row.get("analysisText") or "").strip()
         # R4：解析字数按题型分档（简答/综合 >=120，其余 >=50）

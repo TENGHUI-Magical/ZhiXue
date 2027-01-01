@@ -21,7 +21,7 @@ import java.math.BigDecimal;
  * @param ocrText       OCR 原文
  * @param correctedText 学生修正后的题干
  * @param ocrConfidence OCR 置信度
- * @param errorType     五类错因之一
+ * @param errorType     五类错因之一或 UNCLASSIFIED
  * @param studentNote   学生备注
  * @param status        DRAFT / CONFIRMED
  * @param confirmedAt   确认时间（ISO-8601）

@@ -127,12 +127,16 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
                          END
                        ELSE 0 END) AS severitySum,
                    SUM(CASE WHEN pr.is_correct = 0 THEN 1 ELSE 0 END) AS errorCount,
-                   MAX(CASE WHEN pr.is_correct = 1 THEN pr.created_at END) AS lastCorrectAt
+                   MAX(pr.latest_correct) AS lastCorrectAt
             FROM (
               <!-- 同日同题只取最优 1 次：答对优先；同日全错取当天最后一次错误（错因随最后一次），
                    其余重复作答不重复计权，避免同日刷分（docs/05 §2.3） -->
-              SELECT /*+ INDEX(practice_record idx_user_window) */
+              SELECT <if test="userIds != null and userIds.size() > 0">/*+ INDEX(practice_record idx_user_window) */</if>
                      user_id, kp_id, q_id, is_correct, error_type, created_at, practice_id,
+                     <!-- 保留率按窗口内末次答对计时，不能用首个正确代表行的时间替代。 -->
+                     MAX(CASE WHEN is_correct = 1 THEN created_at END) OVER (
+                       PARTITION BY user_id, q_id, DATE(created_at), kp_id
+                     ) AS latest_correct,
                      ROW_NUMBER() OVER (
                        PARTITION BY user_id, q_id, DATE(created_at)
                        <!-- 答对优先；同日多次答对取最早一次正确（重复作答不改变当日衰减权重）；
@@ -204,7 +208,7 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
      * 单学生课程内按知识点的补漏信号（PRP 排序 + 到期复习判定）：总次数、错误数、
      * 最后一次正确作答时间、最后一次任意作答时间、最近一次错误错因。行数受 学生 × 知识点 约束，不拉明细。
      * <p>
-     * lastErrorType 用 GROUP_CONCAT 按 practice_id 倒序取首个（GROUP_CONCAT 忽略 NULL，
+     * lastErrorType 用 GROUP_CONCAT 按作答时间和 practice_id 倒序取首个（GROUP_CONCAT 忽略 NULL，
      * 因此只保留答错记录）；SUBSTRING_INDEX 只取第一段，默认 1024 字节截断只影响尾部。
      * lastCorrectAt 只取 is_correct=1 的最大时间：遗忘紧迫度按“距上次正确作答”衰减——
      * 刚答错的知识点若很久没有正确证据，恰恰是最该补的；用最近任意作答会把这类点误判为不紧迫。
@@ -220,17 +224,19 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
                    MAX(pr.created_at) AS lastPracticedAt,
                    SUBSTRING_INDEX(GROUP_CONCAT(
                          CASE WHEN pr.is_correct = 0 THEN pr.error_type END
-                         ORDER BY pr.practice_id DESC SEPARATOR ','), ',', 1) AS lastErrorType
+                         ORDER BY pr.created_at DESC, pr.practice_id DESC SEPARATOR ','), ',', 1) AS lastErrorType
             FROM practice_record pr
             LEFT JOIN question_bank qb ON qb.q_id = pr.q_id
             WHERE pr.user_id = #{userId}
               AND (qb.course_id = #{courseId} OR qb.q_id IS NULL)
               AND pr.kp_id IS NOT NULL AND pr.kp_id &lt;&gt; ''
+              <if test="since != null">AND pr.created_at &gt;= #{since}</if>
             GROUP BY pr.kp_id
             </script>
             """)
     List<KpPracticeSignal> selectKpSignals(@Param("userId") long userId,
-                                           @Param("courseId") long courseId);
+                                           @Param("courseId") long courseId,
+                                           @Param("since") LocalDateTime since);
 
     /**
      * 单学生课程内按（知识点, 题目）的复习信号：该题最后一次答错时间与最后一次答对时间。
@@ -299,13 +305,17 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
     /**
      * 该生练过的题目编号集合（DISTINCT 投影，不拉明细）。
      * 供学生画像判断“错题记录是否已由练习计入”，行数受该生做过的题目数约束。
-     * 不加时间窗：错题与练习可能分属窗口内外，按 qId 全局去重保持原互斥语义。
+     * 与掌握度和补漏排序窗口对齐。
      */
     @Select("""
+            <script>
             SELECT DISTINCT q_id FROM practice_record
-            WHERE user_id = #{userId} AND q_id IS NOT NULL AND q_id <> ''
+            WHERE user_id = #{userId} AND q_id IS NOT NULL AND q_id &lt;&gt; ''
+              AND kp_id IS NOT NULL AND kp_id &lt;&gt; ''
+              <if test="since != null">AND created_at &gt;= #{since}</if>
+            </script>
             """)
-    List<String> selectDistinctQidsByUser(@Param("userId") long userId);
+    List<String> selectDistinctQidsByUser(@Param("userId") long userId, @Param("since") LocalDateTime since);
 
     /** 批量版：课程聚合一次取回全部学生的已练题目，避免逐学生 N+1。 */
     @Select("""
@@ -314,8 +324,10 @@ public interface PracticeRecordMapper extends BaseMapper<PracticeRecord> {
             WHERE user_id IN
               <foreach collection="userIds" item="u" open="(" separator="," close=")">#{u}</foreach>
               AND q_id IS NOT NULL AND q_id &lt;&gt; ''
+              AND kp_id IS NOT NULL AND kp_id &lt;&gt; ''
+              <if test="since != null">AND created_at &gt;= #{since}</if>
             </script>
             """)
     List<com.zhixue.diagnosis.dto.UserQid> selectDistinctQidsByUsers(
-            @Param("userIds") Collection<Long> userIds);
+            @Param("userIds") Collection<Long> userIds, @Param("since") LocalDateTime since);
 }

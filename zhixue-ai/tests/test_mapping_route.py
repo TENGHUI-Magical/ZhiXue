@@ -180,7 +180,7 @@ def test_mapping_rank_clamps_floating_point_cosine_to_response_range(monkeypatch
 def test_mapping_rank_request_rejects_duplicate_kp_ids():
     profile = {"kpId": "KP0201", "name": "关系模型"}
     try:
-        RagMapRankRequest(text="足够长的题干文本", profiles=[profile, profile])
+        RagMapRankRequest.model_validate({"text": "足够长的题干文本", "profiles": [profile, profile]})
         raise AssertionError("重复知识点编号必须拒绝")
     except ValidationError:
         pass
@@ -196,7 +196,7 @@ def test_mapping_rank_request_rejects_oversized_total_profile_text():
     ]
 
     try:
-        RagMapRankRequest(text="足够长的题干文本", profiles=profiles)
+        RagMapRankRequest.model_validate({"text": "足够长的题干文本", "profiles": profiles})
         raise AssertionError("画像总字符数超过预算时必须拒绝")
     except ValidationError:
         pass
@@ -214,7 +214,7 @@ def test_mapping_rank_request_accepts_exact_profile_text_budget():
     profiles[0]["conceptText"] = "知" * 19_965
     profiles[0]["misconception"] = "错"
 
-    request = RagMapRankRequest(text="足够长的题干文本", profiles=profiles)
+    request = RagMapRankRequest.model_validate({"text": "足够长的题干文本", "profiles": profiles})
 
     assert len(request.profiles) == 10
 
@@ -232,7 +232,7 @@ def test_mapping_rank_request_rejects_profile_text_one_character_over_budget():
     profiles[0]["misconception"] = "错"
 
     with pytest.raises(ValidationError):
-        RagMapRankRequest(text="足够长的题干文本", profiles=profiles)
+        RagMapRankRequest.model_validate({"text": "足够长的题干文本", "profiles": profiles})
 
 
 @pytest.mark.parametrize(
@@ -273,3 +273,15 @@ def test_mapping_rank_sanitizes_trace_id_before_logging(monkeypatch, caplog):
     assert result["mode"] == "hash-bigram"
     assert f"traceId={expected_trace_id}" in caplog.text
     assert "中文" not in caplog.text
+
+
+@pytest.mark.parametrize("broken, mode", [
+    ([[0.2]], "hash-bigram"), ([[float("nan")]], "bge"), ([], "bge"),
+    ([[0.0]], "bge"), ([[1.0, 0.0]], "bge"),
+])
+def test_first_embedding_failure_does_not_poison_next_match(monkeypatch, broken, mode):
+    profiles = [RagMapProfile(kpId="KP01", name="主码", conceptText="唯一")]
+    replies = iter([(broken, mode), ([[1.0]], "bge"), ([[1.0]], "bge"), ([[1.0]], "bge")])
+    monkeypatch.setattr(mapping_service.vector_index, "embed_texts", lambda _: next(replies))
+    assert not mapping_service.rank("第一次匹配", profiles)["scores"]
+    assert mapping_service.rank("第二次匹配", profiles)["scores"] == [{"kpId": "KP01", "score": 1.0}]

@@ -67,3 +67,10 @@ test("空题干或空选项时保持原样", () => {
   assert.equal(buildMappingText("", "A.物理模型"), "");
   assert.equal(buildMappingText("题干", ""), "题干");
 });
+
+test("同行和分行的选项合并时保留学生改正的选项，只补缺项", () => {
+  const block = "A.投影 B.旧选项 C.连接 D.并";
+  assert.equal(buildMappingText("问法\nA.投影\nB.选择", block), "问法\nA.投影\nB.选择\nC.连接\nD.并");
+  assert.equal(buildMappingText("问法 A.投影 B.选择 C.连接 D.并", block), "问法 A.投影 B.选择 C.连接 D.并");
+  assert.equal(buildMappingText("问题 A.甲", [{key:"A",text:"乙"},{key:"B",text:"丙"}]), "问题 A.甲\nB 丙");
+});

@@ -13,7 +13,12 @@ import java.util.List;
 public record ReviewItemView(Long logPk, String explainId, String userName, String kpId,
                              String errorType, String model, boolean degraded, String content,
                              List<SourceRef> sources, String createdAt,
-                             String questionText, String questionType, List<OptionRef> options,
+                             String questionText,
+                             @Schema(
+                                     nullable = true,
+                                     allowableValues = {"单选", "多选", "判断", "填空", "简答", "综合", "编程"},
+                                     description = "规范题型枚举；“判断题”仅为既有数据兼容别名，不纳入题库导入与接口枚举；证据缺失时为 null")
+                             String questionType, List<OptionRef> options,
                              String correctAnswer, String analysisText, String studentNote,
                              long waitingSeconds,
                              @Schema(allowableValues = {"PASS", "RETURN"}) String reviewResult,

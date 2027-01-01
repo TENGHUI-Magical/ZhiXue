@@ -21,6 +21,32 @@ class ContractSchemaComparatorTest {
     private static final Set<String> METHODS = Set.of("get", "post", "put", "delete", "patch");
 
     @Test
+    void propertyNullableEnumPermutationIsHarmlessButMemberAndParameterDriftAreDetected() {
+        for (String method : METHODS) {
+            for (String location : List.of("query", "header")) {
+                var required = parameter("trace", location, true, Map.of("type", "string"));
+                var optional = parameter("trace", location, false, Map.of("type", "string"));
+                Map<String, Object> paths = Map.of("/api/test", Map.of(method, operation(List.of(required))));
+                for (String key : List.of("degradeLevel", "errorType", "gradingMode", "reviewResult")) {
+                    var values = new java.util.ArrayList<>(List.of("A", "B", "C"));
+                    var type = List.of("string", "null");
+                    var frozen = document(paths, Map.of(key, Map.of("type", type, "enum",
+                            java.util.Arrays.asList("A", null, "C", "B"))));
+                    for (int i = 0; i < 3; i++) {
+                        java.util.Collections.rotate(values, 1);
+                        Map<String, Object> valid = Map.of(key, Map.of("type", type, "enum", List.copyOf(values)));
+                        assertThat(ContractSchemaComparator.compare(frozen, document(paths, valid))).isEmpty();
+                        var missing = document(paths, Map.of(key, Map.of("type", type, "enum", values.subList(0, 2))));
+                        assertThat(ContractSchemaComparator.compare(frozen, missing)).isNotEmpty();
+                        var drift = document(Map.of("/api/test", Map.of(method, operation(List.of(optional)))), valid);
+                        assertThat(ContractSchemaComparator.compare(frozen, drift)).isNotEmpty();
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     void cleanContractHasNoIssues() {
         Map<String, Object> frozen = document(
                 Map.of("/api/test/{id}", Map.of("get", operation(

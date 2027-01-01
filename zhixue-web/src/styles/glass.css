@@ -1,250 +1,56 @@
-/* ============================================================
-   D · 液态玻璃主题（glass / glass-dark）
-   只影响外观，不改布局与业务逻辑。
-   原则：玻璃只用于侧栏/工具栏/浮层；内容卡实底 + 发丝边。
-   ============================================================ */
-
-/* ---------- 环境光斑（Ambient Aurora）：给玻璃折射的对象 ---------- */
-.app-wall {
-  display: none;
-}
-html[data-theme="glass"] .app-wall,
-html[data-theme="glass-dark"] .app-wall {
-  display: block;
-  position: fixed;
-  inset: 0;
-  z-index: 0;
-  overflow: hidden;
-  pointer-events: none;
-  background: var(--app-wall-base);
-}
-.app-wall i {
-  position: absolute;
-  display: block;
-  border-radius: 50%;
-  filter: blur(90px);
-  opacity: 0.36;
-  will-change: transform;
-}
-/* 4 个低饱和光斑：天空蓝 / 极光青 / 星河紫 / 暖阳金；只漂移 transform，不动 filter */
-.app-wall i:nth-child(1) {
-  width: 62vw; height: 62vw; left: -14vw; top: -20vw;
-  background: radial-gradient(circle, var(--app-wall-1), transparent 64%);
-  animation: app-aurora-a 86s ease-in-out infinite alternate;
-}
-.app-wall i:nth-child(2) {
-  width: 52vw; height: 52vw; right: -12vw; top: -14vw;
-  background: radial-gradient(circle, var(--app-wall-5), transparent 64%);
-  opacity: 0.3;
-  animation: app-aurora-b 74s ease-in-out infinite alternate;
-}
-.app-wall i:nth-child(3) {
-  width: 64vw; height: 48vw; left: 12vw; bottom: -26vw;
-  background: radial-gradient(circle, var(--app-wall-7), transparent 66%);
-  animation: app-aurora-a 92s ease-in-out infinite alternate-reverse;
-}
-.app-wall i:nth-child(4) {
-  width: 44vw; height: 44vw; right: 0; bottom: -14vw;
-  background: radial-gradient(circle, var(--app-wall-6), transparent 66%);
-  opacity: 0.28;
-  animation: app-aurora-b 80s ease-in-out infinite alternate-reverse;
-}
-@keyframes app-aurora-a {
-  from { transform: translate3d(0, 0, 0) scale(1); }
-  to { transform: translate3d(3.5%, 2.5%, 0) scale(1.04); }
-}
-@keyframes app-aurora-b {
-  from { transform: translate3d(0, 0, 0) scale(1.02); }
-  to { transform: translate3d(-3%, 3.5%, 0) scale(1); }
-}
-.app-wall::after {
-  content: "";
-  position: absolute; inset: 0;
-  opacity: 0.09;
-  mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.42'/%3E%3C/svg%3E");
-}
-html[data-theme="glass-dark"] .app-wall::after {
-  opacity: 0.05;
-  mix-blend-mode: soft-light;
-}
-/* 手机：3 个光斑、更小模糊、关闭漂移（省电 + 防掉帧） */
-@media (max-width: 767px) {
-  .app-wall i {
-    filter: blur(64px);
-    opacity: 0.28;
-    animation: none !important;
-  }
-  .app-wall i:nth-child(4) { display: none; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .app-wall i { animation: none !important; }
-}
-@media (prefers-reduced-transparency: reduce) {
-  .app-wall i {
-    filter: none;
-    opacity: 0.16;
-    animation: none !important;
-  }
-}
-
-/* ---------- 壳层：窗口 + 玻璃功能层 ---------- */
-/* 字体栈统一由 theme.css 提供，此处只保留字距，避免两套栈互相覆盖（裁决 §3.9） */
-html[data-theme="glass"] body,
-html[data-theme="glass-dark"] body {
-  letter-spacing: 0;
-}
-
-html[data-theme="glass"] .layout,
-html[data-theme="glass-dark"] .layout {
+/* 页面与侧栏共享一层浅色底，模糊只放在导航和顶栏。 */
+html[data-theme] .layout {
   position: relative;
-  z-index: 1;
   height: 100vh;
   height: 100dvh;
-  padding: 12px;
-  gap: 12px;
-  background: transparent;
-}
-
-html[data-theme="glass"] .aside,
-html[data-theme="glass-dark"] .aside {
-  width: 236px !important;
-  flex: 0 0 236px;
-  margin: 0;
-  padding: 16px 12px 12px;
-  border: 1px solid var(--app-glass-edge-hi);
-  border-radius: var(--app-radius-2xl);
   background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.55), transparent 44%),
-    var(--app-glass-fill);
-  -webkit-backdrop-filter: blur(28px) saturate(180%);
-  backdrop-filter: blur(28px) saturate(180%);
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.6),
-    0 10px 30px -10px rgba(0, 0, 0, 0.07),
-    0 4px 12px -2px rgba(0, 0, 0, 0.04);
+    radial-gradient(95% 66% at 94% 0, var(--app-primary-soft), transparent 68%),
+    radial-gradient(46% 62% at 2% 100%, var(--app-primary-soft), transparent 75%),
+    var(--app-bg);
 }
-html[data-theme="glass-dark"] .aside {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.06), transparent 46%),
-    var(--app-glass-fill);
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.12),
-    0 18px 44px -16px rgba(0, 0, 0, 0.6),
-    0 6px 18px -6px rgba(0, 0, 0, 0.4);
-}
-
-/* 品牌标视觉（尺寸/渐变/阴影）归 BrandMark.vue 组件自身：
-   这里若继续覆盖 .brand-mark，会压过 :size 属性并把登录页 380px 水印压回 30px。 */
-html[data-theme="glass"] .brand-text,
-html[data-theme="glass-dark"] .brand-text {
-  font-size: var(--app-fs-md);
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-/* 导航项：胶囊高亮 + 左侧 2px 光条，不做整行高饱和填充 */
-html[data-theme="glass"] .menu .el-menu-item,
-html[data-theme="glass-dark"] .menu .el-menu-item {
+html[data-theme] .aside {
   position: relative;
-  height: 38px;
-  line-height: 38px;
-  margin: 2px 0;
+  padding: 16px 14px;
+  background: var(--app-sidebar);
+  backdrop-filter: blur(20px);
+  border-right: 1px solid var(--app-hairline);
+  overflow-y: auto;
+}
+html[data-theme] .menu .el-menu-item {
+  height: 44px;
+  margin: 4px 0;
   border-radius: var(--app-radius-md);
   color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-  font-weight: 500;
+  font-size: var(--app-fs-md);
 }
-html[data-theme="glass"] .menu .el-menu-item:hover,
-html[data-theme="glass-dark"] .menu .el-menu-item:hover {
+html[data-theme] .menu .el-menu-item:hover {
+  color: var(--app-text);
   background: var(--app-surface-muted);
-  color: var(--app-text);
 }
-html[data-theme="glass"] .menu .el-menu-item.is-active,
-html[data-theme="glass-dark"] .menu .el-menu-item.is-active {
-  color: var(--app-text);
-  font-weight: 600;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0.5));
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08), 0 0 0 0.5px rgba(60, 60, 67, 0.08),
-    inset 0 1px 0 rgba(255, 255, 255, 0.9);
-}
-html[data-theme="glass"] .menu .el-menu-item.is-active::before,
-html[data-theme="glass-dark"] .menu .el-menu-item.is-active::before {
-  content: "";
-  position: absolute;
-  left: 5px;
-  top: 50%;
-  width: 2px;
-  height: 16px;
-  margin-top: -8px;
-  border-radius: 2px;
-  background: var(--app-primary);
-  opacity: 0.7;
-}
-html[data-theme="glass-dark"] .menu .el-menu-item.is-active {
-  background: rgba(255, 255, 255, 0.09);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 0 0.5px rgba(255, 255, 255, 0.04);
-}
-html[data-theme="glass"] .aside.is-collapsed .menu .el-menu-item.is-active,
-html[data-theme="glass-dark"] .aside.is-collapsed .menu .el-menu-item.is-active {
-  background: var(--app-primary-soft);
+html[data-theme] .menu .el-menu-item.is-active {
   color: var(--app-primary);
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--app-primary) 22%, transparent);
-}
-html[data-theme="glass"] .aside.is-collapsed .menu .el-menu-item.is-active::before,
-html[data-theme="glass-dark"] .aside.is-collapsed .menu .el-menu-item.is-active::before {
-  display: none;
-}
-
-html[data-theme="glass"] .content,
-html[data-theme="glass-dark"] .content {
-  position: relative;
-  min-width: 0;
-  border-radius: var(--app-radius-2xl);
-  overflow: hidden;
-  background:
-    radial-gradient(120% 60% at 50% 0%, var(--app-window-hi), transparent 58%),
-    var(--app-window);
-  -webkit-backdrop-filter: blur(32px) saturate(160%);
-  backdrop-filter: blur(32px) saturate(160%);
-  box-shadow:
-    inset 0 1px 0 0 var(--app-glass-edge-hi),
-    0 0 0 1px var(--app-glass-edge),
-    0 18px 44px -18px rgba(16, 24, 40, 0.18);
-}
-html[data-theme="glass-dark"] .content {
-  box-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.1),
-    0 0 0 1px rgba(255, 255, 255, 0.06),
-    0 24px 60px -24px rgba(0, 0, 0, 0.8);
-}
-
-html[data-theme="glass"] .header,
-html[data-theme="glass-dark"] .header {
-  height: 52px;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--app-hairline);
-  /* 父层 .content 已有模糊：顶栏不再叠 backdrop-filter（嵌套模糊在手机端必掉帧），
-     改用高不透明度实底 + 顶部高光，滚动内容不会透出可读文字 */
-  background: color-mix(in srgb, var(--app-surface) 88%, transparent);
-  box-shadow: inset 0 1px 0 var(--app-glass-edge-hi);
-}
-html[data-theme="glass"] .title,
-html[data-theme="glass-dark"] .title {
   font-weight: 600;
-  letter-spacing: -0.01em;
+  background: var(--app-primary-soft);
 }
-html[data-theme="glass"] .main,
-html[data-theme="glass-dark"] .main {
+html[data-theme] .content { position: relative; min-width: 0; overflow: hidden; }
+html[data-theme] .header {
+  height: 60px;
+  padding: 0 clamp(20px, 3vw, 52px);
+  border-bottom: 1px solid var(--app-hairline);
+  background: var(--app-header);
+  backdrop-filter: blur(18px);
+}
+html[data-theme] .main {
   background: transparent;
-  padding: 18px;
-}
-html[data-theme="glass"] .main::-webkit-scrollbar,
-html[data-theme="glass-dark"] .main::-webkit-scrollbar {
-  width: 10px;
+  padding: clamp(22px, 2.5vw, 44px) clamp(20px, 3vw, 52px);
 }
 
-@media (max-width: 768px) {
+@media (min-width: 768px) and (max-height: 900px) {
+  html[data-theme] .main { padding-top: 18px; }
+  html[data-theme] .header { height: 54px; }
+}
+
+@media (max-width: 767px) {
   /* 抽屉 teleport 到 body，scoped 的 :deep(.el-drawer) 失效；这里用全局兜底 */
   .el-drawer {
     max-width: 92vw !important;
@@ -252,11 +58,6 @@ html[data-theme="glass-dark"] .main::-webkit-scrollbar {
   /* 底部 Sheet 必须全宽，不受上面的 92vw 兜底限制 */
   .el-drawer.glass-sheet {
     max-width: 100vw !important;
-  }
-  html[data-theme="glass"] .layout,
-  html[data-theme="glass-dark"] .layout {
-    padding: 0;
-    gap: 0;
   }
   html[data-theme="glass"] .aside,
   html[data-theme="glass-dark"] .aside {
@@ -277,28 +78,7 @@ html[data-theme="glass-dark"] .main::-webkit-scrollbar {
   html[data-theme="glass-dark"] .header {
     padding: 0 12px;
   }
-  html[data-theme="glass"] .login-page,
-  html[data-theme="glass-dark"] .login-page {
-    align-items: start;
-    justify-content: center;
-    padding: 20px;
-  }
 }
-
-/* 连续曲率渐进增强：不支持时保持普通圆角，不用 clip-path 伪造（会裁掉阴影与模糊） */
-@supports (corner-shape: squircle) {
-  .glass-panel,
-  .glass-card,
-  .mobile-tabbar,
-  .glass-sheet,
-  html[data-theme="glass"] .aside,
-  html[data-theme="glass-dark"] .aside,
-  html[data-theme="glass"] .content,
-  html[data-theme="glass-dark"] .content {
-    corner-shape: squircle;
-  }
-}
-
 /* ---------- 内容层：实底卡 + 发丝边 ---------- */
 html[data-theme="glass"] .el-card,
 html[data-theme="glass-dark"] .el-card {
@@ -623,105 +403,14 @@ html[data-theme="glass-dark"] .el-message-box {
   box-shadow: var(--app-shell-shadow), 0 0 0 0.5px var(--app-glass-edge);
 }
 
-/* 上传区：收起 Element 默认大图标，改成轻量拖拽区 */
-html[data-theme="glass"] .upload-icon,
-html[data-theme="glass-dark"] .upload-icon {
-  width: 32px !important;
-  height: 32px !important;
-  margin-bottom: 8px;
-  color: var(--app-text-muted);
+html[data-theme] .login-card {
+  border: 1px solid var(--app-glass-edge-hi);
+  border-radius: var(--app-radius-2xl);
+  background: var(--app-glass-2);
+  backdrop-filter: blur(26px);
+  box-shadow: var(--app-shell-shadow);
 }
-html[data-theme="glass"] .ocr-upload .el-upload-dragger,
-html[data-theme="glass-dark"] .ocr-upload .el-upload-dragger {
-  padding: 22px 14px;
-  border: 1.5px dashed var(--app-border-strong);
-  border-radius: var(--app-radius-lg);
-  background: var(--app-surface-muted);
-  transition: border-color 160ms var(--app-ease-standard), background 160ms;
-}
-html[data-theme="glass"] .ocr-upload .el-upload-dragger:hover,
-html[data-theme="glass-dark"] .ocr-upload .el-upload-dragger:hover {
-  border-color: var(--app-primary);
-  background: color-mix(in srgb, var(--app-primary) 4%, var(--app-surface));
-}
-html[data-theme="glass"] .upload-title,
-html[data-theme="glass-dark"] .upload-title {
-  font-size: var(--app-fs-sm);
-  font-weight: 500;
-}
-html[data-theme="glass"] .upload-sub,
-html[data-theme="glass-dark"] .upload-sub {
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-}
-
-/* 登录页 */
-html[data-theme="glass"] .login-page,
-html[data-theme="glass-dark"] .login-page {
-  position: relative;
-  display: grid;
-  place-items: center;
-  min-height: 100vh;
-  /* 移动端浏览器地址栏收放时用动态视口，避免底部被裁 */
-  min-height: 100dvh;
-  padding: clamp(24px, 4vw, 56px);
-  background:
-    radial-gradient(58vw 52vw at 16% 34%, rgba(37, 99, 235, 0.1), transparent 62%),
-    radial-gradient(70vw 60vw at 88% 108%, rgba(37, 99, 235, 0.06), transparent 66%),
-    linear-gradient(165deg, #eef3f9 0%, #f8fafc 54%, #edf3f8 100%);
-}
-html[data-theme="glass-dark"] .login-page {
-  background:
-    radial-gradient(58vw 52vw at 14% 32%, rgba(77, 141, 255, 0.12), transparent 62%),
-    radial-gradient(64vw 52vw at 88% 106%, rgba(77, 141, 255, 0.06), transparent 66%),
-    linear-gradient(180deg, #0a101b, var(--app-wall-base));
-}
-
-html[data-theme="glass"] .login-page::before,
-html[data-theme="glass-dark"] .login-page::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(90% 70% at 50% 38%, transparent 36%, rgba(16, 24, 40, 0.16));
-  pointer-events: none;
-}
-html[data-theme="glass-dark"] .login-page::before {
-  background: radial-gradient(90% 70% at 50% 34%, transparent 34%, rgba(0, 0, 0, 0.42));
-}
-html[data-theme="glass"] .login-card,
-html[data-theme="glass-dark"] .login-card {
-  position: relative;
-  z-index: 1;
-  border: 1px solid var(--app-glass-edge);
-  border-radius: var(--app-radius-lg);
-  background:
-    linear-gradient(180deg, var(--app-window-hi), transparent 46%),
-    var(--app-glass-2);
-  -webkit-backdrop-filter: blur(32px) saturate(150%);
-  backdrop-filter: blur(32px) saturate(150%);
-  box-shadow: var(--app-shell-shadow), inset 0 1px 0 var(--app-glass-hi);
-}
-html[data-theme="glass"] .login-card {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.64));
-  box-shadow: 0 2px 6px rgba(16, 24, 40, 0.06), 0 30px 70px -30px rgba(16, 24, 40, 0.38),
-    inset 0 1px 0 rgba(255, 255, 255, 0.92);
-}
-html[data-theme="glass-dark"] .login-card {
-  background: linear-gradient(180deg, rgba(38, 49, 68, 0.84), rgba(20, 29, 44, 0.72));
-}
-html[data-theme="glass"] .login-btn,
-html[data-theme="glass-dark"] .login-btn {
-  width: 100%;
-  height: 38px;
-}
-
-/* 手机端：A 层模糊收敛到 18–24px，B 层（登录卡）退化为半透明实底（提示词 §3.2/§3.5 手机参数） */
 @media (max-width: 767px) {
-  html[data-theme="glass"] .content,
-  html[data-theme="glass-dark"] .content {
-    -webkit-backdrop-filter: blur(22px) saturate(160%);
-    backdrop-filter: blur(22px) saturate(160%);
-  }
   html[data-theme="glass"] .el-dialog,
   html[data-theme="glass-dark"] .el-dialog,
   html[data-theme="glass"] .el-drawer,
@@ -747,8 +436,6 @@ html[data-theme="glass-dark"] .login-btn {
 @media (prefers-reduced-transparency: reduce) {
   html[data-theme="glass"] .aside,
   html[data-theme="glass-dark"] .aside,
-  html[data-theme="glass"] .content,
-  html[data-theme="glass-dark"] .content,
   html[data-theme="glass"] .header,
   html[data-theme="glass-dark"] .header,
   html[data-theme="glass"] .el-dialog,
@@ -770,4 +457,9 @@ html[data-theme="glass-dark"] .login-btn {
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
+}
+
+/* 顶栏辅助文字已经使用弱化色，避免再次降低对比度。 */
+html[data-theme="glass"] .header .crumb-group {
+  opacity: 1;
 }

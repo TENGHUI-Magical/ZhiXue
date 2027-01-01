@@ -1,9 +1,9 @@
 <template>
-  <div class="page">
+  <div class="page report-page">
     <div class="page-head">
       <div>
         <h2>教师评阅</h2>
-        <p class="sub">对 AI 讲解进行抽样评阅（1—5 分）；每条讲解仅可评阅一次。</p>
+        <p class="sub">核对题干、答案与讲解后提交，每条仅评一次。</p>
       </div>
       <div class="head-actions">
         <el-select v-model="statusFilter" size="small" class="status-select" aria-label="按评阅状态筛选" @change="onStatusChange">
@@ -11,14 +11,14 @@
           <el-option label="已评阅" value="REVIEWED" />
           <el-option label="全部" value="ALL" />
         </el-select>
-        <input type="date" v-model="exportFrom" class="export-date" aria-label="导出起始日期" />
-        <input type="date" v-model="exportTo" class="export-date" aria-label="导出结束日期" />
         <el-button :loading="loading" @click="load">刷新队列</el-button>
         <el-button :loading="exporting" @click="onExport">导出留痕</el-button>
+        <input type="date" v-model="exportFrom" class="export-date" aria-label="导出起始日期" />
+        <input type="date" v-model="exportTo" class="export-date" aria-label="导出结束日期" />
       </div>
     </div>
 
-    <el-card class="review-brief" shadow="never">
+    <el-card class="review-brief course-summary" shadow="never">
       <div class="brief-main">
         <div>
           <div class="brief-eyebrow">{{ queueEyebrow }}</div>
@@ -102,7 +102,7 @@
             <el-tag v-if="row.degraded" size="small" type="warning">降级</el-tag>
           </div>
           <div class="mobile-meta">
-            {{ errorTypeLabel(row.errorType || "") }} · {{ row.model || "—" }} · {{ row.createdAt }}
+            {{ errorTypeLabel(row.errorType || "") }} · {{ row.model || "—" }} · {{ row.createdAt?.replace("T", " ") }}
           </div>
           <div class="mobile-content">{{ row.content || "（空讲解）" }}</div>
           <div class="mobile-foot">
@@ -137,7 +137,7 @@
           <el-tag size="small" type="info">{{ selected.kpId || "—" }}</el-tag>
           <el-tag v-if="selected.degraded" size="small" type="warning">降级</el-tag>
           <el-tag
-            v-if="selected.reviewStatus === 'REVIEWED'"
+            v-if="isReviewed && selected.reviewResult"
             size="small"
             :type="selected.reviewResult === 'RETURN' ? 'danger' : 'success'"
           >
@@ -174,7 +174,7 @@
           type="warning"
           :closable="false"
           show-icon
-          title="证据不完整：缺少题干/参考答案。只能选择“退回”并注明原因，不能通过。"
+          title="证据不完整：缺少题干、参考答案或讲解正文。只能选择“退回”并注明原因，不能通过。"
         />
         <div class="evidence-row">
           <span>错因：{{ errorTypeLabel(selected.errorType || "") || "—" }}</span>
@@ -200,6 +200,7 @@
             :key="n"
             type="button"
             class="score-pill"
+            :disabled="isReviewed"
             :class="{ active: score === n }"
             role="radio"
             :aria-checked="score === n"
@@ -209,14 +210,15 @@
           </button>
         </div>
         <div class="section-label">评阅结论</div>
-        <el-radio-group v-model="result" class="result-group">
+        <span v-if="isReviewed && !selected.reviewResult">结论待核实</span>
+        <el-radio-group v-else v-model="result" class="result-group">
           <el-radio-button value="PASS" :disabled="!hasEvidence || isReviewed">通过</el-radio-button>
           <el-radio-button value="RETURN" :disabled="isReviewed">退回</el-radio-button>
         </el-radio-group>
         <p v-if="!hasEvidence && !isReviewed" class="result-hint">
           证据不完整时只能退回；请在评语里写清缺失项。
         </p>
-        <div class="tpl-row">
+        <div v-if="!isReviewed" class="tpl-row">
           <span class="tpl-label">常用评语</span>
           <button
             v-for="tpl in COMMENT_TEMPLATES"
@@ -260,6 +262,7 @@
 </template>
 
 <script setup lang="ts">
+import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
 import PageState from "../components/PageState.vue";
@@ -314,14 +317,6 @@ const selectedRows = ref<ReviewItem[]>([]);
 const batchRunning = ref(false);
 const batchProgress = ref("");
 
-const ERROR_LABELS: Record<string, string> = {
-  CONCEPT_CONFUSION: "概念混淆",
-  METHOD_MISSING: "方法缺失",
-  STEP_OMISSION: "步骤遗漏",
-  CALCULATION_ERROR: "计算失误",
-  BOUNDARY_ERROR: "边界条件"
-};
-
 const errorTypeLabel = (value: string) => ERROR_LABELS[value] ?? (value || "—");
 
 /** 请求层已统一提示的码（40300/40900/42900/50000/网络）不再重复弹 toast */
@@ -344,11 +339,11 @@ const firstStatLabel = computed(() =>
   statusFilter.value === "ALL" ? "全部" : statusFilter.value === "REVIEWED" ? "已评阅" : "待评阅"
 );
 const queueSub = computed(() => {
-  if (statusFilter.value === "ALL") return "全部评阅记录；切换到“待评阅”处理未评阅队列。";
-  if (statusFilter.value === "REVIEWED") return "评阅结论会同步回写讲解质量，供后续抽样与复盘。";
+  if (statusFilter.value === "ALL") return "切换到“待评阅”继续处理。";
+  if (statusFilter.value === "REVIEWED") return "可查看已提交的结论和评语。";
   if (!records.value.length) return "队列为空时，学生生成的新讲解会自动进入这里。";
   if (oldestWaitingText.value) {
-    return `本页待评阅最长等待 ${oldestWaitingText.value}；建议先处理等待最久的讲解。`;
+    return `本页最长等待 ${oldestWaitingText.value}，建议优先处理。`;
   }
   return "本页暂未读到等待时长。";
 });
@@ -368,13 +363,10 @@ const waitingText = (seconds?: number) => {
   if (s < 86400) return `${Math.floor(s / 3600)} 小时`;
   return `${Math.floor(s / 86400)} 天`;
 };
-// C3：题干与参考答案齐全才算证据完整；缺任一只能退回（不能通过）；已评阅禁止重复提交
-const hasEvidence = computed(
-  () =>
-    !!(selected.value?.questionText ?? "").trim() &&
-    !!(selected.value?.correctAnswer ?? "").trim()
-);
-const isReviewed = computed(() => selected.value?.reviewStatus === "REVIEWED");
+const completeEvidence = (row?: ReviewItem | null) =>
+  !!row?.content?.trim() && !!row.questionText?.trim() && !!row.correctAnswer?.trim();
+const hasEvidence = computed(() => completeEvidence(selected.value));
+const isReviewed = computed(() => selected.value?.reviewStatus === "REVIEWED" || !!selected.value?.reviewResult);
 const canSubmit = computed(
   () =>
     !isReviewed.value &&
@@ -383,7 +375,7 @@ const canSubmit = computed(
     (hasEvidence.value || result.value === "RETURN")
 );
 const sourceText = (row: ReviewItem) =>
-  (row.sources ?? []).map((source) => source.kpId).filter(Boolean).join(" / ") || "无引用";
+  (row.sources ?? []).map((source) => source.textbookPage || source.kpId).filter(Boolean).join(" / ") || "无引用";
 
 /** 评语快捷短语：对应通过、退回、引用存疑三种常见场景 */
 const COMMENT_TEMPLATES = [
@@ -440,16 +432,21 @@ const openReview = async (row: ReviewItem) => {
   score.value = null;
   // 先清空上一条评语，再按当前 explainId 回填，避免串数据
   comment.value = "";
-  // 题干与参考答案齐全才能默认通过；缺任一只能退回
-  const complete = !!(row.questionText ?? "").trim() && !!(row.correctAnswer ?? "").trim();
-  result.value = complete ? "PASS" : "RETURN";
+  // 题干、参考答案和正文齐全才能默认通过；缺任一只能退回
+  const complete = completeEvidence(row);
+  result.value = row.reviewResult ?? (complete ? "PASS" : "RETURN");
   drawerVisible.value = true;
   if (!row.explainId) return;
   try {
     const detail = await getExplain(row.explainId);
     if (seq !== openReviewSeq || selected.value?.logPk !== row.logPk) return;
-    comment.value = detail?.reviewComment ?? "";
-    if (detail?.reviewResult) result.value = detail.reviewResult;
+    if (detail && detail.explainId === row.explainId && detail.reviewResult) {
+      // 其他教师可能已提交。只用已定稿的评阅替换草稿，空响应不能覆盖正在输入的内容。
+      selected.value = { ...row, reviewStatus: "REVIEWED", reviewResult: detail.reviewResult };
+      result.value = detail.reviewResult;
+      comment.value = detail.reviewComment ?? "";
+      score.value = null;
+    }
   } catch (e) {
     if (seq === openReviewSeq) notifyFailure(e, "评阅详情加载失败，请重试");
   }
@@ -486,6 +483,7 @@ const submit = async (advance: boolean) => {
   } catch {
     return;
   }
+  if (!drawerVisible.value || selected.value !== row || !canSubmit.value || submitting.value) return;
   submitting.value = true;
   try {
     await submitReview(logPk, {
@@ -531,7 +529,7 @@ const onSelectionChange = (rows: ReviewItem[]) => {
 
 /** 已评阅的行不参与批量，也避免“重新提交”触发 40900 */
 const canSelectRow = (row: ReviewItem) =>
-  row.reviewStatus === "PENDING" && typeof row.logPk === "number";
+  row.reviewStatus === "PENDING" && !row.reviewResult && typeof row.logPk === "number";
 
 const clearSelection = () => {
   tableRef.value?.clearSelection();
@@ -583,11 +581,11 @@ const runBatch = async (action: BatchAction) => {
   // 逐条评阅里“证据不全不能通过”，批量同样不能绕过
   if (action === "PASS") {
     const incomplete = rows.filter(
-      (row) => !(row.questionText ?? "").trim() || !(row.correctAnswer ?? "").trim()
+      (row) => !completeEvidence(row)
     );
     if (incomplete.length) {
       ElMessage.warning(
-        `所选 ${rows.length} 条中有 ${incomplete.length} 条缺少题干或参考答案，不能批量通过；请改用「批量退回」，或单条打开评阅说明原因。`
+        `所选 ${rows.length} 条中有 ${incomplete.length} 条缺少题干、参考答案或讲解正文，不能批量通过；请改用「批量退回」，或单条打开评阅说明原因。`
       );
       return;
     }
@@ -648,39 +646,9 @@ onMounted(load);
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
 /* B 层焦点卡：队列结论带用外层 24px + 近实底 + 高一档阴影（父层已模糊，卡内不再叠 backdrop-filter） */
 .review-brief {
   margin-bottom: 16px;
-}
-.page .review-brief {
-  border-radius: var(--app-radius-2xl);
-  border-color: var(--app-hairline);
-  background: var(--app-surface-raised);
-  box-shadow: var(--app-shadow-md);
-}
-.review-brief :deep(.el-card__body) {
-  padding: var(--app-space-6);
-}
-.brief-stats {
-  display: flex;
-  gap: var(--app-space-6);
-}
-.brief-stats span {
-  display: block;
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-  white-space: nowrap;
-}
-.brief-stats strong {
-  display: block;
-  margin-top: 4px;
-  font-size: var(--app-fs-xl);
-  font-weight: 600;
-  color: var(--app-text);
-  font-variant-numeric: tabular-nums;
 }
 .table-card :deep(.el-table th.el-table__cell) {
   background: transparent;
@@ -915,12 +883,6 @@ onMounted(load);
     gap: 8px;
   }
 }
-.head-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
 .status-select {
   width: 108px;
 }
@@ -981,5 +943,37 @@ onMounted(load);
   color: var(--app-text-muted);
   font-size: var(--app-fs-xs);
   margin-bottom: 8px;
+}
+.page-head h2 {
+  font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+.review-content, .evidence-v, .evidence-options, .mobile-content {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+@media (max-width: 768px) {
+  .report-page .page-head .head-actions {
+    display: grid;
+    width: 100%;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .head-actions > * {
+    grid-column: span 2;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    min-height: 44px;
+  }
+  .head-actions .export-date { grid-column: span 3; border-radius: 10px; }
+  .head-actions .el-button { padding-inline: 3px; }
+  .status-select :deep(.el-select__wrapper) { min-height: 44px; padding-inline: 8px; }
+  .drawer-actions, .score-row { display: grid; gap: 6px; }
+  .score-row { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .score-row .score-pill { width: 100%; min-width: 0; }
+  .drawer-actions { grid-template-columns: 2fr 3fr; padding-bottom: env(safe-area-inset-bottom); }
+  .drawer-actions .el-button { margin: 0; width: 100%; }
+  .drawer-actions .el-button:last-child { grid-column: 1 / -1; }
+  .pager :deep(.el-pagination) { flex-wrap: wrap; justify-content: center; }
 }
 </style>

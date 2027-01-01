@@ -17,6 +17,7 @@ import com.zhixue.diagnosis.entity.PracticeRecord;
 import com.zhixue.diagnosis.entity.StudentErrorRecord;
 import com.zhixue.diagnosis.mapper.PracticeRecordMapper;
 import com.zhixue.diagnosis.mapper.StudentErrorRecordMapper;
+import com.zhixue.diagnosis.service.LearningRecordQueryService;
 import com.zhixue.diagnosis.service.MasteryAggregationService;
 import com.zhixue.plan.dto.TeacherStudentViews;
 import com.zhixue.plan.dto.UserPlanAgg;
@@ -77,7 +78,7 @@ class TeacherStudentServiceTest {
     @BeforeEach
     void setUp() {
         service = new TeacherStudentService(courseService, questionBankService,
-                knowledgePointService, practiceRecordMapper, errorRecordMapper,
+                knowledgePointService, new LearningRecordQueryService(practiceRecordMapper, errorRecordMapper),
                 studyPlanMapper, userQueryService,
                 new MasteryAggregationService(practiceRecordMapper, errorRecordMapper, 30, 180),
                 3, 180);
@@ -195,6 +196,26 @@ class TeacherStudentServiceTest {
             assertEquals("欧*锋", result.records().get(1).displayName());
             assertEquals(0.667, result.records().get(0).correctRate(), 0.001);
             assertEquals(2, result.records().get(1).errorCount());
+        }
+    }
+
+    @Test
+    void tiedStudentsKeepTheSamePagesWhenTheDatabaseChangesOrder() {
+        var at = LocalDateTime.of(2026, 1, 1, 12, 0);
+        var a = agg(2L, 3, 1, 1, 10, at);
+        var b = agg(10L, 3, 1, 1, 10, at);
+        when(courseService.getActiveById(1L)).thenReturn(courseOwnedBy(2L));
+        when(questionBankService.listQidsByCourse(1L)).thenReturn(List.of("Q"));
+        var turn = new java.util.concurrent.atomic.AtomicInteger();
+        when(practiceRecordMapper.aggregateByUser(anyList(), any(), any()))
+                .thenAnswer(call -> turn.getAndIncrement() % 2 == 0 ? List.of(b, a) : List.of(a, b));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (String sort : List.of("lastActiveDesc", "practiceDesc", "masteryAsc")) {
+                var first = service.page(1L, 1, 1, sort).records().getFirst();
+                var next = service.page(1L, 2, 1, sort).records().getFirst();
+                assertEquals(List.of(2L, 10L), List.of(first.userId(), next.userId()), sort);
+            }
         }
     }
 
@@ -331,6 +352,58 @@ class TeacherStudentServiceTest {
             assertEquals(1, detail.kpMastery().size());
             assertTrue(detail.errors().isEmpty());
             assertNull(detail.practices().records().get(0).errorType());
+        }
+    }
+
+    @Test
+    void propertyProgressIsNeverSwappedAndOffsetsCannotWrapToAnExistingStudent() {
+        when(courseService.getActiveById(1L)).thenReturn(courseOwnedBy(2L));
+        when(questionBankService.listQidsByCourse(1L)).thenReturn(List.of("Q"));
+        when(practiceRecordMapper.aggregateByUser(anyList(), any(), any())).thenReturn(List.of(
+                agg(2L, 5, 2, 1, 10, LocalDateTime.of(2026, 1, 1, 12, 0))));
+        when(practiceRecordMapper.aggregateByUserKp(anyList(), any(), eq(30.0), any(), any()))
+                .thenReturn(List.of(kp(2L, "K", 5, 1.0, 2)));
+        var progress = new UserPlanAgg();
+        progress.setUserId(2L);
+        when(studyPlanMapper.aggregateProgress(any(), any(), any())).thenReturn(List.of(progress));
+        when(userQueryService.findDisplayNames(any())).thenReturn(Map.of(2L, "张三"));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (int total : List.of(1, 3, 7, 20)) {
+                progress.setPlanTotal(total);
+                for (int done = 0; done <= total; done++) {
+                    progress.setPlanDone(done);
+                    var row = service.page(1L, 1, 20, "lastActiveDesc").records().getFirst();
+                    assertEquals(done, row.planDone());
+                    assertEquals(total, row.planTotal());
+                    assertEquals("张*", row.displayName());
+                }
+            }
+            for (int size : List.of(2, 3, 4, 20, 32, 50)) {
+                for (int page : List.of(Integer.MAX_VALUE / size + 2, 1073741825, Integer.MAX_VALUE)) {
+                    var result = service.page(1L, page, size, "lastActiveDesc");
+                    assertEquals(1, result.total());
+                    assertTrue(result.records().isEmpty(), page + "/" + size);
+                }
+            }
+        }
+    }
+
+    @Test
+    void propertyUnassignedOrForeignCourseBlocksAllTeacherViews() {
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            for (Long teacher : new Long[]{null, 1L, 3L, 99999L}) {
+                var course = courseOwnedBy(2L);
+                course.setTeacherId(teacher);
+                when(courseService.getActiveById(1L)).thenReturn(course);
+                assertEquals(ErrorCode.FORBIDDEN, assertThrows(BizException.class,
+                        () -> service.page(1L, 1, 1, "lastActiveDesc")).getErrorCode());
+                assertEquals(ErrorCode.FORBIDDEN, assertThrows(BizException.class,
+                        () -> service.learningRecords(1L, 2L, null, null, 1, 1)).getErrorCode());
+                assertEquals(ErrorCode.FORBIDDEN, assertThrows(BizException.class,
+                        () -> service.exportCsv(1L, "lastActiveDesc")).getErrorCode());
+            }
         }
     }
 

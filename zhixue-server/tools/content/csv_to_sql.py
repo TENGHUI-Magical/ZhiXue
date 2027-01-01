@@ -30,7 +30,8 @@ def sql_str(value):
 
 
 def read_csv(path, header):
-    with open(path, encoding="utf-8-sig", newline="") as f:
+    # 先把多行字段的行尾统一成 LF，避免 Windows 写出 SQL 时将 CRLF 再扩展一次。
+    with open(path, encoding="utf-8-sig", newline=None) as f:
         reader = csv.DictReader(f)
         missing = [h for h in header if h not in (reader.fieldnames or [])]
         if missing:

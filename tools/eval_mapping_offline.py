@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 """映射算法离线评测（不依赖后端/数据库，直接读种子 SQL）。
 
 目的
@@ -53,6 +52,7 @@ import time
 import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,7 +109,7 @@ _KP_PATTERN = re.compile(
     r"'((?:[^']|'')*)'\s*,\s*'((?:[^']|'')*)'\s*,\s*'([^']*)'\s*,\s*'[^']*'\s*,\s*"
     r"'?\d+'?\s*,\s*'?\d+'?\s*"
     r"FROM\s+course_chapter\s+WHERE\s+course_id\s*=\s*1\s+AND\s+chapter_no\s*=\s*(\d+)",
-    re.S,
+    re.DOTALL,
 )
 
 
@@ -187,7 +187,7 @@ def _literal(token: str) -> str:
 
 
 _VALUES_PATTERN = re.compile(r"INSERT\s+INTO\s+question_bank\b.*?VALUES\s*\((.*?)\)\s*ON\s+DUPLICATE",
-                             re.S | re.I)
+                             re.DOTALL | re.IGNORECASE)
 
 
 def load_questions() -> list[Question]:
@@ -348,12 +348,17 @@ def rrf_fuse(rankings: list[list[Hit]], k: int = 60) -> list[Hit]:
 _BINS = ((0.0, 0.4), (0.4, 0.6), (0.6, 0.8), (0.8, 1.01))
 
 
+def reaches_margin(best: float, second: float | None, margin: float) -> bool:
+    """与 Java 一致，按十进制原值比较领先差，不借助容差放宽门槛。"""
+    return Decimal(str(best)) - Decimal(str(second if second is not None else 0)) >= Decimal(str(margin))
+
+
 def decide(ranked: list[Hit], floor: float) -> str:
     """与 Java `KpMappingService.decide` 同规则：floor / auto / margin 全读配置。"""
     if not ranked or ranked[0].score < floor:
         return "FAILED"
-    if ranked[0].score >= AUTO_THRESHOLD and (
-            len(ranked) < 2 or ranked[0].score - ranked[1].score >= MARGIN):
+    second = ranked[1].score if len(ranked) > 1 else None
+    if ranked[0].score >= AUTO_THRESHOLD and reaches_margin(ranked[0].score, second, MARGIN):
         return "AUTO"
     return "CONFIRM"
 
@@ -520,7 +525,6 @@ def _same_precision(actual: float, required: float) -> bool:
     的数学后果，而不是人为下调阈值。精确分数（52/60=86.67%）始终随门禁表一起打印，
     便于人工复核。
     """
-    scale = 10 ** _PERCENT_DECIMALS
     return round(actual * 100, _PERCENT_DECIMALS) >= round(required * 100, _PERCENT_DECIMALS)
 
 
@@ -654,8 +658,8 @@ def main() -> None:
                                 floor=args.floor, use_misconception=True,
                                 note="补充观察集，含选项文本噪声，不作门禁"))
 
-    print("\n### 语料口径 universe=%s，N=%d，floor=%.2f，题库 %d 题"
-          % (args.universe, universe_size, args.floor, len(questions)))
+    print(f"\n### 语料口径 universe={args.universe}，N={universe_size}，"
+          f"floor={args.floor:.2f}，题库 {len(questions)} 题")
     print("\n| 方案 | top-1 | top-3 | AUTO | AUTO 精确率 | CONFIRM | FAILED | 覆盖 |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- |")
     for item in results:
@@ -693,10 +697,9 @@ def main() -> None:
     print(f"\nV2 @floor={args.floor:.2f} 门禁结论：{'PASS' if gate_pass else 'FAIL'}")
 
     if extra:
-        print("\n补充观察集（32 题，不作门禁）：V0 top1=%.1f%% / top3=%.1f%%；"
-              "V2 top1=%.1f%% / top3=%.1f%%"
-              % (results[-2]["top1"] * 100, results[-2]["top3"] * 100,
-                 results[-1]["top1"] * 100, results[-1]["top3"] * 100))
+        print("\n补充观察集（32 题，不作门禁）："
+              f"V0 top1={results[-2]['top1']:.1%} / top3={results[-2]['top3']:.1%}；"
+              f"V2 top1={results[-1]['top1']:.1%} / top3={results[-1]['top3']:.1%}")
 
     if args.json:
         out = Path(args.json)

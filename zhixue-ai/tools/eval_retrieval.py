@@ -1,18 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""RAG 检索离线评测：60 道题作查询，gold 知识点的概念切片作目标。
-
-为什么这样评
-------------
-项目没有“讲解质量”人工标注集，但**有** 60 道带主知识点的题目和逐点概念切片。
-于是用“给定题干，能否把正确知识点的切片排进 top-5”作为检索侧代理指标：
-- 不编造数据，查询与目标都来自仓库种子；
-- 只衡量“检索是否找对知识点”，不代表讲解文风或教学效果；
-- 结果用于在同一数据上对比融合方案，不做对外效果宣称。
+"""评测种子题干检索主知识点的效果，记录前五条切片的命中率、倒数排名均值和首选命中率。
 
 对比方案
 --------
-1. weighted-jaccard：现状 0.7*cos + 0.3*字符二元组 Jaccard；
+1. weighted-jaccard：0.7*cos + 0.3*字符二元组 Jaccard；
 2. cosine：只用哈希向量余弦；
 3. bm25：字符二元组 BM25（k1=1.2, b=0.75）；
 4. bm25-norm：BM25 用查询自评分归一后再与余弦加权（0.7/0.3）；
@@ -178,7 +170,7 @@ def rank_all(scores: list[float]) -> list[int]:
 
 
 def evaluate(chunks, vectors, bm25: Bm25, questions,
-             bm25_raw: Bm25 | None = None) -> dict:
+             bm25_raw: Bm25 | None = None) -> tuple[dict[str, dict[str, float]], dict[str, list[tuple[float, float]]]]:
     gold_of_chunk = [chunk.kp_id for chunk in chunks]
     names = ["weighted-jaccard", "cosine", "bm25", "bm25-norm",
              "hybrid-0.5", "hybrid-0.3", "hybrid-0.15", "rrf"]
@@ -240,8 +232,9 @@ def evaluate(chunks, vectors, bm25: Bm25, questions,
                 row["score_sum"] += scores[name][ranking[0]] if ranking else 0.0
                 values = scores[name]
                 max_any = max(values) if values else 0.0
-                max_gold = max((values[i] for i, kp in enumerate(gold_of_chunk)
-                                if kp == gold), default=0.0)
+                # 只统计实际返回窗口内的命中，窗口外的切片即使过阈也不可见。
+                max_gold = max((values[i] for i in ranking[:TOP_K] if gold_of_chunk[i] == gold),
+                               default=-math.inf)
                 details[name].append((max_any, max_gold))
             else:
                 row["score_sum"] += 0.0
@@ -259,7 +252,7 @@ def evaluate(chunks, vectors, bm25: Bm25, questions,
 
 
 def sweep(details: list[tuple[float, float]], thresholds: list[float]) -> list[dict]:
-    """阈值口径：有切片过阈 vs 其中 gold 也过阈（过阈但 gold 不在 → 注入无关上下文的概率）。"""
+    """覆盖和命中以全部查询为分母，未命中占比以有结果的查询为分母。"""
     n = len(details) or 1
     rows = []
     for threshold in thresholds:
@@ -325,8 +318,8 @@ def main() -> None:
     impl = evaluate_impl(chunks, questions)
     print(f"\n生产实现（{impl['mode']}）：recall@5={impl['recall@5']:.1%} "
           f"MRR@5={impl['mrr@5']:.3f} 知识点top-1={impl['kpTop1']:.1%} "
-          f"默认阈值覆盖={impl['coverage']:.1%} gold过阈={impl['goldPresent']:.1%} "
-          f"错上下文={impl['wrongContextRate']:.1%}")
+          f"默认阈值覆盖={impl['coverage']:.1%} 前五条命中且过阈={impl['goldPresent']:.1%} "
+          f"有结果但未命中占比={impl['wrongContextRate']:.1%}")
     print("\n| 方案 | recall@5 | MRR@5 | 知识点 top-1 | top1 平均分 |")
     print("| --- | --- | --- | --- | --- |")
     for name, cell in result.items():
@@ -338,10 +331,10 @@ def main() -> None:
               for name in ("weighted-jaccard", "hybrid-0.15")}
     for name, rows in sweeps.items():
         print(f"\n阈值扫描（{name}）：")
-        print("| 阈值 | 有切片过阈 | gold 也过阈 | 过阈但 gold 不在 |")
+        print("| 阈值 | 有切片过阈 | 前五条命中且过阈 | 返回结果中未命中占比 |")
         print("| --- | --- | --- | --- |")
         for row in rows:
-            print(f"| {row['threshold']:.2f} | {row['coverage']:.1%} "
+            print(f"| {row['threshold']:g} | {row['coverage']:.1%} "
                   f"| {row['goldAbove']:.1%} | {row['wrongContextRate']:.1%} |")
 
     if args.json:

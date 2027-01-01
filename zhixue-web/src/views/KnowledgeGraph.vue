@@ -1,10 +1,9 @@
 <template>
-  <div class="page">
+  <div class="page report-page">
     <div class="page-head">
       <div>
         <h2>课程知识图谱</h2>
-        <p class="sub">红色标记当前画像中的薄弱知识点。</p>
-        <p class="sub">这张图看的是知识点之间的先后关系，找题请用“找题练习”。</p>
+        <p class="sub">按章节浏览先修关系，选择知识点查看讲解和练习。</p>
       </div>
       <div class="graph-tools">
         <el-select
@@ -22,9 +21,24 @@
             :value="chapter"
           />
         </el-select>
+        <el-select
+          class="graph-search"
+          :model-value="activeId || undefined"
+          filterable
+          aria-label="搜索图中知识点"
+          placeholder="输入名称或编号"
+          no-match-text="当前范围未找到知识点"
+          @change="openNode"
+        >
+          <el-option
+            v-for="node in visibleNodes" :key="node.id"
+            :value="node.id || ''" :disabled="!node.id"
+            :label="node.id + ' · ' + node.name"
+          />
+        </el-select>
         <div class="legend">
           <span class="dot weak" /> 薄弱知识点
-          <span class="dot normal" /> 掌握正常
+          <span class="dot normal" /> 其他知识点
         </div>
       </div>
     </div>
@@ -238,6 +252,19 @@
         <el-button type="primary" class="kp-practice" :loading="practiceLoading" @click="startPractice">
           开始练习
         </el-button>
+        <section v-if="review" class="prereq">
+          <h4>{{ review.evidence ? "建议复习顺序" : "直接先修" }}</h4>
+          <p v-if="review.evidence">
+            {{ nodeNames.get(review.evidence.kpId) || review.evidence.kpId }}已练
+            {{ review.evidence.sampleCount }} 次，掌握度 {{ Math.round(review.evidence.mastery * 100) }}%。
+          </p>
+          <ol>
+            <li v-for="id in review.ids" :key="id">
+              <span v-if="id === activeId" aria-current="step">{{ nodeNames.get(id) || id }}（当前）</span>
+              <button v-else type="button" @click="openNode(id)">{{ nodeNames.get(id) || id }}</button>
+            </li>
+          </ol>
+        </section>
         <p class="kp-text">{{ detail.conceptText || "暂无概念切片" }}</p>
         <p v-if="misconceptionText" class="kp-text muted">
           <strong>常见误区：</strong>{{ misconceptionText }}
@@ -273,7 +300,8 @@ import {
   type GraphNode,
   type KnowledgePointDetail
 } from "../api/course";
-import { getPortrait } from "../api/portrait";
+import { getPortrait, type WeakestKp } from "../api/portrait";
+import { prerequisitePath } from "../utils/prerequisitePath";
 import { normalizeLineBreaks } from "../utils/text";
 import { useIsMobile } from "../composables/useBreakpoint";
 
@@ -284,7 +312,9 @@ const loading = ref(false);
 const error = ref("");
 const nodes = ref<GraphNode[]>([]);
 const edges = ref<GraphEdge[]>([]);
-const weakIds = ref<Set<string>>(new Set());
+const weakEvidence = ref<WeakestKp[]>([]);
+const weakIds = computed(() => new Set(weakEvidence.value.map(item => item.kpId).filter(Boolean)));
+const nodeNames = computed(() => new Map(nodes.value.map(node => [node.id, node.name])));
 const drawerVisible = ref(false);
 const detailLoading = ref(false);
 const detailError = ref("");
@@ -300,6 +330,7 @@ const scale = ref(1);
 const tx = ref(0);
 const ty = ref(0);
 const activeId = ref("");
+const review = computed(() => prerequisitePath(activeId.value, nodes.value, edges.value, weakEvidence.value));
 const dragging = ref(false);
 
 const chapters = ref<Chapter[]>([]);
@@ -632,11 +663,7 @@ const load = async () => {
     chapters.value = chapterList;
     nodes.value = data.nodes ?? [];
     edges.value = data.edges ?? [];
-    weakIds.value = new Set(
-      (portrait?.weakestKps ?? [])
-        .map((item) => item.kpId)
-        .filter((id): id is string => !!id)
-    );
+    weakEvidence.value = portrait?.weakestKps ?? [];
     await applyQuery();
   } catch (e) {
     error.value = (e as Error).message || "知识图谱加载失败";
@@ -715,21 +742,7 @@ onMounted(load);
   /* 图谱卡下方保留一档留白：滚轮在缩放边界交还页面时，页面本身必须有可滚动余量 */
   padding-bottom: var(--app-space-6);
 }
-.page-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.page-head h2 {
-  margin: 0;
-}
-.sub {
-  margin: 6px 0 0;
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-}
+.graph-search { width: 192px; }
 .graph-tools {
   display: flex;
   align-items: center;
@@ -824,7 +837,7 @@ onMounted(load);
   aspect-ratio: 1200 / 620;
   height: auto;
   background:
-    radial-gradient(120% 88% at 50% 0%, color-mix(in srgb, var(--app-surface) 62%, transparent), transparent 62%),
+    radial-gradient(circle at 1px 1px, var(--app-hairline) 1px, transparent 1px) 0 0 / 20px 20px,
     var(--app-surface-muted);
   border-radius: var(--app-radius-inner);
   box-shadow: inset 0 0 0 1px var(--app-hairline);
@@ -973,6 +986,32 @@ onMounted(load);
   outline: 2px solid var(--app-primary);
   outline-offset: 2px;
 }
+.prereq {
+  margin: 16px 0;
+  padding: 14px 16px;
+  background: color-mix(in srgb, var(--app-primary) 5%, var(--app-surface));
+  border: 1px solid var(--app-hairline);
+  border-radius: 14px;
+  color: var(--app-text);
+  font-size: var(--app-fs-sm);
+  overflow-wrap: anywhere;
+}
+.prereq h4, .prereq p { margin: 0 0 6px; }
+.prereq p { color: var(--app-text-secondary); line-height: 1.6; }
+.prereq ol { margin: 0; padding-left: 1.5em; line-height: 2; }
+.prereq button {
+  padding: 4px 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.prereq button:focus-visible { outline: 2px solid var(--app-primary); outline-offset: 2px; }
 .kp-title {
   margin: 0 0 10px;
   font-size: var(--app-fs-lg);
@@ -1020,15 +1059,15 @@ onMounted(load);
   .graph-tools {
     width: 100%;
   }
-  .chapter-select {
+  .chapter-select, .graph-search {
     width: 100%;
   }
   /* iOS 聚焦自动放大：输入字号 ≥16px，筛选控件保持 44 高 */
-  .chapter-select :deep(.el-select__wrapper) {
+  .graph-tools :deep(.el-select__wrapper) {
     min-height: 44px;
     font-size: 16px;
   }
-  .chapter-select :deep(.el-select__input) {
+  .graph-tools :deep(.el-select__input) {
     font-size: 16px;
   }
   .graph-svg {

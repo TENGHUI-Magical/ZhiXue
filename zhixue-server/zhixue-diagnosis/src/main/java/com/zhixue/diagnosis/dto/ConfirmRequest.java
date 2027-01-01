@@ -15,11 +15,11 @@ public class ConfirmRequest {
 
     @NotBlank(message = "errorType 不能为空")
     @Pattern(regexp = "CONCEPT_CONFUSION|METHOD_MISSING|STEP_OMISSION"
-            + "|CALCULATION_ERROR|BOUNDARY_ERROR",
+            + "|CALCULATION_ERROR|BOUNDARY_ERROR|UNCLASSIFIED",
             message = "errorType 必须是契约枚举之一")
     @Schema(allowableValues = {"CONCEPT_CONFUSION", "METHOD_MISSING", "STEP_OMISSION",
-            "CALCULATION_ERROR", "BOUNDARY_ERROR"},
-            description = "五类标准错因枚举（契约）")
+            "CALCULATION_ERROR", "BOUNDARY_ERROR", "UNCLASSIFIED"},
+            description = "五类错因或暂不确定（UNCLASSIFIED）")
     private String errorType;
 
     @Size(max = 2000, message = "correctedText 最长 2000 字")
