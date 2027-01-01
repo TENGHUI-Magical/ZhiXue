@@ -88,3 +88,18 @@ test("鼠标点击节点不拖动，双指忽略第三指，松开一指后接�
   v.onPointerUp(touch(1, 20));
   assert.equal(v.dragging.value, false);
 });
+
+test("鼠标平移期间的独立触摸事件不接管拖动或触发缩放", () => {
+  const v = viewport();
+  const mouse = { pointerId: 1, pointerType: "mouse", button: 0, clientX: 100, clientY: 100, currentTarget: v.svgRef.value };
+  const touch = { ...mouse, pointerId: 99, pointerType: "touch", clientX: 135 };
+  v.onPointerDown(mouse);
+  v.onPointerMove({ ...mouse, clientX: 130 });
+  const before = v.viewportTransform.value;
+  v.onPointerDown(touch);
+  v.onPointerMove({ ...touch, clientX: 200 });
+  assert.equal(v.viewportTransform.value, before);
+  v.onPointerUp(touch);
+  v.onPointerMove({ ...mouse, clientX: 150 });
+  assert.equal(v.viewportTransform.value, "translate(100 0) scale(1)");
+});

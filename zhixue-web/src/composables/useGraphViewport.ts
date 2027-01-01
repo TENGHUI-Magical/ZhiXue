@@ -56,6 +56,7 @@ export function useGraphViewport(width: number, height: number) {
   };
 
   const pointers = new Map<number, PointerPoint>();
+  let pointerType = "";
   let panStart = { x: 0, y: 0, tx: 0, ty: 0 };
   function startPan(anchor: PointerPoint | null) {
     dragging.value = !!anchor;
@@ -68,10 +69,12 @@ export function useGraphViewport(width: number, height: number) {
     const target = event.target as Element | null;
     // 鼠标/触控笔首指落在节点上视为点击；触摸必须始终记录，才能识别落在节点上的双指缩放
     if (pointers.size === 0 && event.pointerType !== "touch" && target?.closest(".graph-node, .chapter-node")) return;
-    if (event.button !== 0) return;
+    // 鼠标或笔正在拖动时，另一种设备的触点不能加入本次手势。
+    if (event.button !== 0 || (pointers.size && event.pointerType !== pointerType)) return;
     if (pointers.size >= 2) return; // 最多两指；第三指忽略
     const anchor = clientToViewBox(event.clientX, event.clientY);
     if (!anchor) return;
+    pointerType = event.pointerType;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     (event.currentTarget as SVGSVGElement).setPointerCapture?.(event.pointerId);
     if (pointers.size === 1) {

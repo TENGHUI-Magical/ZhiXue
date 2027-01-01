@@ -246,7 +246,7 @@ async function checkBatchReview(teacher, open, check, json, reviewsPage) {
 
 /** 推荐比知识点详情返回得晚，不能把用户拉回上一个知识点。 */
 async function checkGraphPractice(student, open, check, json) {
-  for (const change of ['切到先修点', '关闭详情']) {
+  for (const change of ['切到先修点', '关闭详情', '关闭动画中']) {
     const page = await student.newPage()
     let release
     const pending = new Promise(resolve => { release = resolve })
@@ -265,12 +265,13 @@ async function checkGraphPractice(student, open, check, json) {
         await drawer.locator('.kp-title').filter({ hasText: 'KP0006' }).waitFor()
       } else {
         await page.keyboard.press('Escape')
-        await drawer.waitFor({ state: 'hidden' })
+        if (change === '关闭详情') await drawer.waitFor({ state: 'hidden' })
       }
       const response = page.waitForResponse('**/api/recommendations?*')
       release()
       await (await response).finished()
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      if (change === '关闭动画中') await drawer.waitFor({ state: 'hidden' })
       const switched = change === '切到先修点'
       check('图谱旧推荐失效 ' + change, !await page.locator('.practice-drawer.open').isVisible() &&
         await drawer.isVisible() === switched && (!switched || await drawer.locator('.kp-practice').isEnabled()))

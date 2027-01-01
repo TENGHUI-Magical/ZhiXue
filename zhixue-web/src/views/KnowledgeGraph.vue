@@ -239,6 +239,7 @@
       class="kp-drawer"
       :class="{ 'glass-sheet': isMobile }"
       append-to-body
+      @close="invalidatePractice"
       @closed="activeId = ''"
     >
       <el-skeleton v-if="detailLoading" :rows="5" animated />
@@ -332,9 +333,7 @@ const chapterLayouts = computed(() => layoutChapters(nodes.value, chapterMeta.va
 const chapterNoLabel = (id: number) => `第 ${chapterMeta.value.get(id)?.chapterNo ?? id} 章`;
 
 const visibleNodes = computed(() =>
-  chapterFilter.value == null
-    ? nodes.value
-    : nodes.value.filter((node) => node.chapterId === chapterFilter.value)
+  chapterFilter.value == null ? nodes.value : nodes.value.filter(node => node.chapterId === chapterFilter.value)
 );
 
 const nodePoints = computed(() => graphPoints(chapterLayouts.value, chapterFilter.value, weakIds.value));
@@ -390,10 +389,11 @@ const openNode = (id?: string) => {
 // 详情关闭或切换后，上一条推荐不能再打开练习或结束新请求的加载状态。
 const practiceLoading = ref(false);
 let practiceSeq = 0;
-watch([activeId, drawerVisible], () => {
+function invalidatePractice() {
   practiceSeq++;
   practiceLoading.value = false;
-});
+}
+watch(activeId, invalidatePractice);
 
 const startPractice = async () => {
   const kpId = activeId.value || detail.value?.kpId || "";
