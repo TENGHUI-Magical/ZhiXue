@@ -46,3 +46,25 @@ test("合规拦截撤下正文，下一轮的普通错误不沿用拦截状态",
   assert.equal(error.value, "缺少教材依据");
   assert.equal(stream.blocked.value, false);
 });
+
+test("讲解终态只消费一次，拦截后拒绝迟到的来源、正文和完成回调", () => {
+  for (const end of ["done", "blocked", "failed"]) {
+    const done = [];
+    const stream = useExplainStream(ref(""), id => done.push(id));
+    stream.handleFrame("meta", { explainId: "E1" });
+    stream.handleFrame("source", { kpId: "K1" });
+    stream.handleFrame("delta", { text: "第一段" });
+    if (end === "done") stream.handleFrame("done", {});
+    else stream.handleFrame("error", { code: end === "blocked" ? 60004 : 60001 });
+    stream.handleFrame("delta", { text: "迟到" });
+    stream.handleFrame("source", { kpId: "K2" });
+    stream.handleFrame("done", { explainId: "E2" });
+    assert.deepEqual(done, end === "done" ? ["E1"] : []);
+    assert.equal(stream.completed.value, end === "done");
+    assert.equal(stream.explainText.value, end === "blocked" ? "" : "第一段");
+    assert.equal(stream.sources.value.length, end === "blocked" ? 0 : 1);
+    stream.resetStream();
+    stream.handleFrame("delta", { text: "下一轮" });
+    assert.equal(stream.explainText.value, "下一轮");
+  }
+});

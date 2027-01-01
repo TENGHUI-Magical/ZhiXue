@@ -15,6 +15,7 @@ export function useExplainStream(errorMsg: Ref<string>, onDone: (id: string) => 
   const explainId = ref("");
   /** 仅收到 SSE done 才置 true：用户主动停止/中断不显示“已完成” */
   const completed = ref(false);
+  let ended = false;
 
   // 降级标签用学生话术，不暴露 L2/L3 内部词；标签保留可读文本，释义放 tooltip。
   // L3=本地教材知识卡（未调用大模型）；L2=备用模型完整产出或远程流中断仅返回部分正文，
@@ -38,6 +39,7 @@ export function useExplainStream(errorMsg: Ref<string>, onDone: (id: string) => 
   };
 
   const resetStream = () => {
+    ended = false;
     clearContent();
     degraded.value = false;
     degradeLevel.value = "";
@@ -48,6 +50,8 @@ export function useExplainStream(errorMsg: Ref<string>, onDone: (id: string) => 
 
   /** SSE 事件分发：delta/source/degraded/done/error（error 含 60004 合规拦截） */
   const handleFrame = (event: string, payload: Record<string, unknown>) => {
+    // 同一个网络包可能含多帧。终态后忽略迟到帧，避免再次显示被拦截的内容或重复请求评阅。
+    if (ended) return;
     switch (event) {
       case "meta":
         explainId.value = String(payload.explainId ?? "");
@@ -71,19 +75,20 @@ export function useExplainStream(errorMsg: Ref<string>, onDone: (id: string) => 
         degradeLevel.value = String(payload.level ?? "");
         break;
       case "done":
+        ended = true;
         completed.value = true;
         explainId.value = String(payload.explainId ?? explainId.value);
 
         onDone(explainId.value);
         break;
       case "error":
+        ended = true;
         // 契约 §2：60004 展示学术诚信提示，不展示讲解正文
         if (Number(payload.code) === 60004) {
           blocked.value = true;
-          explainText.value = "";
+          clearContent();
         }
         explainId.value = "";
-
         errorMsg.value = String(payload.message ?? "讲解失败");
         break;
       default:
