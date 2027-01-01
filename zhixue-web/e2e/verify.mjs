@@ -63,7 +63,7 @@ const week = Array.from({ length: 7 }, (_, i) => {
   d.setDate(monday.getDate() + i)
   return fmtDate(d)
 })
-const plans = week.map((d, i) => ({ planId: 100 + i, planDate: d, planCount: 3, doneCount: [3,3,2,1,0,0,0][i], status: i < 3 ? 'DONE' : 'PENDING', items: [1,2,3].map(k => ({ itemId: 1000 + i * 10 + k, qId: 'Q_030' + k, kpId: 'KP000' + k, sortNo: k, isDone: k <= [3,3,2,1,0,0,0][i] })) }))
+const plans = week.map((d, i) => ({ planId: 100 + i, planDate: d, planCount: 3, doneCount: [3,3,2,1,0,0,0][i], status: i < 2 ? 'DONE' : 'PENDING', items: [1,2,3].map(k => ({ itemId: 1000 + i * 10 + k, qId: 'Q_030' + k, kpId: 'KP000' + k, sortNo: k, isDone: k <= [3,3,2,1,0,0,0][i] })) }))
 const recs = [1,2,3].map(i => ({ recommendationId: 900 + i, qId: 'Q_030' + i, layer: ['CONSOLIDATE','VARIANT','ADVANCE'][i-1], reason: '理由', difficulty: i, isAdopted: false, questionText: '题干 ' + i }))
 const reviewsPage = { page: 1, size: 10, total: 4, records: [
   { logPk: 501, explainId: 'EXP501', userName: '张*', kpId: 'KP0012', errorType: 'METHOD_MISSING', model: 'bge', degraded: false, content: '讲解正文……', sources: [{ kpId: 'KP0012', textbookPage: 'P88', title: '连接查询' }], createdAt: '2026-10-29T09:20:00', questionText: '下列连接查询中，能保留左表全部行的是（ ）。', questionType: '单选', options: [{key:'A',text:'INNER JOIN'},{key:'B',text:'LEFT JOIN'},{key:'C',text:'CROSS JOIN'},{key:'D',text:'NATURAL JOIN'}], correctAnswer: 'B', analysisText: 'LEFT JOIN 保留左表全部行。', studentNote: '记错连接类型', waitingSeconds: 5400, reviewStatus: 'PENDING' },
@@ -1220,8 +1220,15 @@ try {
     }
   })
   await checkNext('计划：7 天卡片', async () => (await page.locator('.day-card').count()) === 7)
+  await page.getByRole('button', { name: '定位今天' }).click()
+  check('计划：定位今天移动焦点，不自动打开或提交练习',
+    await page.locator('.day-card[aria-current="date"]:focus').count() === 1 &&
+    !await page.locator('.practice-drawer.open').isVisible() && checkins.length === 0)
   await page.getByRole('button', { name: '上一周' }).click(); await sleep(500)
   await checkNext('计划：非本周使用“该周”文案', async () => (await page.locator('.brief-eyebrow').innerText()).includes('该周'))
+  check('计划：历史周不显示今天的入口和标记',
+    await page.getByRole('button', { name: '定位今天' }).count() === 0 &&
+    await page.locator('.day-card[aria-current="date"]').count() === 0)
   await page.getByRole('button', { name: '本周' }).click(); await sleep(500)
   await page.getByRole('button', { name: '去打卡' }).first().click()
   await checkNext('计划：打卡先打开练习抽屉', async () => await page.locator('.practice-drawer.open').isVisible())
@@ -1629,6 +1636,7 @@ try {
     return (await page.locator('.finder-empty').count()) === 1
       && (await page.locator('.finder-empty').innerText()).includes('换个词试试')
   })
+  check('找题：切换到无结果关键词后清除旧题单', await page.locator('.question-panel').count() === 0)
 
   // 失败态：题单请求 500 时必须给“加载失败 + 重试”，不能伪装成空题库；重试后恢复
   await open(page, '/practice')
@@ -1655,6 +1663,13 @@ try {
 
   await open(page, '/profile')
   await checkNext('个人中心：快捷入口', async () => (await page.locator('.quick-links .el-button').count()) >= 3)
+  const appearance = page.locator('.appearance-card [role="radio"]')
+  await appearance.first().click()
+  await appearance.first().press('ArrowRight')
+  check('个人外观设置支持键盘切换并同步导航', await appearance.nth(1).getAttribute('aria-checked') === 'true' &&
+    await page.locator('html').getAttribute('data-theme') === 'glass-dark' &&
+    await page.locator('.header [role="radio"]').nth(1).getAttribute('aria-checked') === 'true')
+  await appearance.first().click()
 
   await open(page, '/not-exist')
   await checkNext('404：未知路径兜底', async () => (await page.locator('.state-code').innerText()).trim() === '404')
@@ -1663,6 +1678,8 @@ try {
   await checkNext('403：无权访问页', async () => (await page.locator('.state-code').innerText()).trim() === '403')
 
   await open(page, '/diagnosis')
+  check('录题前仅展示可操作步骤', await page.locator('.steps li').count() === 4 &&
+    !await page.locator('.match-card').isVisible() && await page.locator('#question-stem').isEditable())
   await page.locator('textarea').first().fill('给定 F={A→B,B→C}，求 (A)+。')
   await page.getByRole('button', { name: '匹配知识点' }).click()
   const scratch = page.locator('.cause-check')
