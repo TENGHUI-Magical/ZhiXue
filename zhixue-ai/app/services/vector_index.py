@@ -202,20 +202,20 @@ class VectorIndex:
             # 先做完整校验，再改内存，避免校验失败时留下半套索引
             if self._chunks and mode != self.mode:
                 raise ValueError(f"索引模式不一致：已有 {self.mode}，本次 {mode}；请清空索引后重建")
-            target_dim = self._dim
-            for vector in vectors:
-                if target_dim is None:
-                    target_dim = len(vector)
-                elif len(vector) != target_dim:
-                    raise ValueError(
-                        f"向量维度不一致：索引 {target_dim}，本次 {len(vector)}；请清空索引后重建")
             # 写入时替换整组字典。读线程可继续使用旧版本，无需每次查询都复制全库。
             updated = {chunk.kp_id for chunk in chunks}
             current = {cid: c for cid, c in self._chunks.items() if c.kp_id not in updated}
             values = {cid: self._vectors[cid] for cid in current}
-            for chunk, vector in zip(chunks, vectors):
+            target_dim = self._dim
+            for chunk, vector in zip(chunks, vectors, strict=True):
+                # 编码器可能复用输出缓冲区。只复制本批新向量，让查询、矩阵和落盘读取同一份内容。
+                owned = list(vector)
+                if target_dim is None:
+                    target_dim = len(owned)
+                elif len(owned) != target_dim:
+                    raise ValueError(f"向量维度不一致：索引 {target_dim}，本次 {len(owned)}；请清空索引后重建")
                 current[chunk.chunk_id] = chunk
-                values[chunk.chunk_id] = vector
+                values[chunk.chunk_id] = owned
             if len(current) > MAX_INDEX_CHUNKS:
                 logger.warning("索引切片数 %s 超过上限，保留前 %s 条", len(current), MAX_INDEX_CHUNKS)
                 keep = list(current)[:MAX_INDEX_CHUNKS]
