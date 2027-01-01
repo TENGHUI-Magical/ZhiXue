@@ -9,6 +9,7 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
   try {
     await checkListLayouts({ student, teacher, open, check })
     await checkPracticePage(teacher, open, check, json)
+    await checkBatchReview(teacher, open, check, json, reviewsPage)
     const page = await student.newPage()
     const dashboard = await teacher.newPage()
     for (const [p, paths, home] of [[page, ['/teacher', '/teacher/reviews', '/teacher/class'], '/today'],
@@ -192,6 +193,50 @@ async function checkPracticePage(teacher, open, check, json) {
     check('班级详情翻页使用独立页码及固定页长',
       JSON.stringify(calls) === '[[1,10],[2,10]]' && await drawer.locator('.el-table__row').count() === 1,
       JSON.stringify(calls))
+  } finally {
+    await page.close()
+  }
+}
+
+/** 模拟并发评阅冲突和部分失败，不写真实评阅数据。 */
+async function checkBatchReview(teacher, open, check, json, reviewsPage) {
+  const page = await teacher.newPage()
+  const calls = []
+  let busy = 0
+  let maxBusy = 0
+  const rows = Array.from({ length: 6 }, (_, i) => ({
+    ...reviewsPage.records[i === 1 ? 1 : 0], logPk: i + 1, userName: '样本' + (i + 1)
+  }))
+  try {
+    await page.route('**/api/teacher/reviews?*', route =>
+      json(route, { ...reviewsPage, total: rows.length, records: rows }))
+    await page.route('**/api/teacher/reviews/*', async route => {
+      const request = route.request()
+      const id = Number(new URL(request.url()).pathname.split('/').pop())
+      calls.push({ id, ...request.postDataJSON() })
+      maxBusy = Math.max(maxBusy, ++busy)
+      await new Promise(resolve => setTimeout(resolve, 40))
+      busy--
+      const code = id === 1 ? 0 : id === 2 ? 40900 : 40000
+      await route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ code, data: null, message: '模拟反馈' }) })
+    })
+    await open(page, '/teacher/reviews')
+    await page.locator('.el-table__header-wrapper .el-checkbox').first().click()
+    await page.getByRole('button', { name: '批量通过' }).click()
+    await page.locator('.el-message').filter({ hasText: '不能批量通过' }).waitFor()
+    check('批量通过缺证据时整批不写入', !calls.length && !await page.locator('.el-message-box').isVisible())
+    await page.getByRole('button', { name: '批量退回' }).click()
+    const box = page.locator('.el-message-box:visible')
+    await box.locator('textarea').fill('  请重新核对  ')
+    await box.getByRole('button', { name: '下一步' }).click()
+    await box.getByRole('button', { name: '确认提交' }).click()
+    const summary = await page.locator('.el-message').filter({ hasText: '成功 1 条，跳过 1 条，失败 4 条' }).innerText()
+    check('批量退回逐条串行且共用去空格评语', maxBusy === 1 && calls.length === rows.length &&
+      calls.every((c, i) => c.id === i + 1 && c.comment === '请重新核对' && c.score === 5 && c.result === 'RETURN'))
+    check('批量评阅跳过冲突且只列前三个失败样本', ['样本3', '样本4', '样本5'].every(n => summary.includes(n)) &&
+      !summary.includes('样本2') && !summary.includes('样本6'), summary)
+    await page.locator('.batch-bar').waitFor({ state: 'hidden' })
   } finally {
     await page.close()
   }

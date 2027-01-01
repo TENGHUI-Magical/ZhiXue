@@ -7,9 +7,7 @@
       </div>
       <div class="head-actions">
         <el-select v-model="statusFilter" size="small" class="status-select" aria-label="按评阅状态筛选" @change="onStatusChange">
-          <el-option label="待评阅" value="PENDING" />
-          <el-option label="已评阅" value="REVIEWED" />
-          <el-option label="全部" value="ALL" />
+          <el-option v-for="(item, key) in queueLabels" :key="key" :label="item.label" :value="key" />
         </el-select>
         <el-button :loading="loading" @click="load">刷新队列</el-button>
         <el-button :loading="exporting" @click="onExport">导出留痕</el-button>
@@ -21,12 +19,12 @@
     <el-card class="review-brief course-summary" shadow="never">
       <div class="brief-main">
         <div>
-          <div class="brief-eyebrow">{{ queueEyebrow }}</div>
-          <h3 class="brief-title">{{ queueTitle }}</h3>
+          <div class="brief-eyebrow">{{ queue.heading }}</div>
+          <h3 class="brief-title">{{ queue.prefix }} {{ total }} 条</h3>
           <p class="brief-sub">{{ queueSub }}</p>
         </div>
         <div class="brief-stats">
-          <div><span>{{ firstStatLabel }}</span><strong>{{ total }}</strong></div>
+          <div><span>{{ queue.label }}</span><strong>{{ total }}</strong></div>
           <div><span>本页记录</span><strong>{{ records.length }}</strong></div>
           <div><span>评分标准</span><strong>1—5</strong></div>
         </div>
@@ -252,15 +250,14 @@ import { useCsvExport } from "../composables/useCsvExport";
 import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
-import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
+import { ElMessage } from "element-plus";
 import ListPager from "../components/ListPager.vue";
 import PageState from "../components/PageState.vue";
 import { ApiError, notifyFailure } from "../api/request";
-import { describeError } from "../api/errors";
+import { actionLabel, completeEvidence, confirmReview, useReviewBatch } from "../composables/useReviewBatch";
 import { getExplain } from "../api/diagnosis";
 import { exportReviewLog, listReviews, submitReview, type ReviewItem } from "../api/review";
 import { useIsMobile } from "../composables/useBreakpoint";
-import { reportError } from "../utils/telemetry";
 
 /** 手机（<768）：评阅抽屉改为底部 Sheet，桌面保持右侧全高抽屉 */
 const isMobile = useIsMobile();
@@ -290,27 +287,18 @@ const comment = ref("");
 const result = ref<"PASS" | "RETURN">("PASS");
 const submitting = ref(false);
 
-/** 批量评阅：仅桌面表格可勾选，已评阅行由 selectable 排除 */
-const tableRef = ref<TableInstance>();
-const selectedRows = ref<ReviewItem[]>([]);
-const batchRunning = ref(false);
-const batchProgress = ref("");
+const {
+  tableRef, selectedRows, batchRunning, batchProgress, onSelectionChange, canSelectRow, clearSelection, runBatch
+} = useReviewBatch(load);
 
 const errorTypeLabel = (value: string) => ERROR_LABELS[value] ?? (value || "—");
 
-const queueEyebrow = computed(() =>
-  statusFilter.value === "ALL" ? "全部评阅" : statusFilter.value === "REVIEWED" ? "评阅记录" : "评阅队列"
-);
-const queueTitle = computed(() =>
-  statusFilter.value === "ALL"
-    ? `共 ${total.value} 条`
-    : statusFilter.value === "REVIEWED"
-      ? `已评阅 ${total.value} 条`
-      : `待评阅 ${total.value} 条`
-);
-const firstStatLabel = computed(() =>
-  statusFilter.value === "ALL" ? "全部" : statusFilter.value === "REVIEWED" ? "已评阅" : "待评阅"
-);
+const queueLabels = {
+  PENDING: { heading: "评阅队列", label: "待评阅", prefix: "待评阅" },
+  REVIEWED: { heading: "评阅记录", label: "已评阅", prefix: "已评阅" },
+  ALL: { heading: "全部评阅", label: "全部", prefix: "共" }
+};
+const queue = computed(() => queueLabels[statusFilter.value]);
 const queueSub = computed(() => {
   if (statusFilter.value === "ALL") return "切换到“待评阅”继续处理。";
   if (statusFilter.value === "REVIEWED") return "可查看已提交的结论和评语。";
@@ -336,8 +324,6 @@ const waitingText = (seconds?: number) => {
   if (s < 86400) return `${Math.floor(s / 3600)} 小时`;
   return `${Math.floor(s / 86400)} 天`;
 };
-const completeEvidence = (row?: ReviewItem | null) =>
-  !!row?.content?.trim() && !!row.questionText?.trim() && !!row.correctAnswer?.trim();
 const hasEvidence = computed(() => completeEvidence(selected.value));
 const isReviewed = computed(() => selected.value?.reviewStatus === "REVIEWED" || !!selected.value?.reviewResult);
 const canSubmit = computed(
@@ -416,17 +402,12 @@ const submit = async (advance: boolean) => {
   const logPk = row.logPk;
   const scoreValue = score.value as number;
   const resultValue = result.value;
-  const resultLabel = resultValue === "PASS" ? "通过" : "退回";
   // 评阅不可逆：先把后果讲清楚，老师点“再检查一下”就停在原表单
-  try {
-    await ElMessageBox.confirm(
-      `评分 ${scoreValue} 分 · 结论「${resultLabel}」。通过后学生立即可见该讲解的评阅结果；退回后学生需重新生成讲解。提交后不能修改或撤销。`,
-      "确认提交评阅？",
-      { confirmButtonText: "确认提交", cancelButtonText: "再检查一下", type: "warning" }
-    );
-  } catch {
-    return;
-  }
+  const confirmed = await confirmReview(
+    `评分 ${scoreValue} 分 · 结论「${actionLabel(resultValue)}」。通过后学生立即可见该讲解的评阅结果；退回后学生需重新生成讲解。提交后不能修改或撤销。`,
+    "确认提交评阅？"
+  );
+  if (!confirmed) return;
   if (!drawerVisible.value || selected.value !== row || !canSubmit.value || submitting.value) return;
   submitting.value = true;
   try {
@@ -465,125 +446,6 @@ const submit = async (advance: boolean) => {
   } finally {
     submitting.value = false;
   }
-};
-
-const onSelectionChange = (rows: ReviewItem[]) => {
-  selectedRows.value = rows;
-};
-
-/** 已评阅的行不参与批量，也避免“重新提交”触发 40900 */
-const canSelectRow = (row: ReviewItem) =>
-  row.reviewStatus === "PENDING" && !row.reviewResult && typeof row.logPk === "number";
-
-const clearSelection = () => {
-  tableRef.value?.clearSelection();
-  selectedRows.value = [];
-};
-
-type BatchAction = "PASS" | "RETURN";
-/** 批量通过没有逐条打分入口，统一记 5 分并在确认文案里说明 */
-const BATCH_SCORE = 5;
-const BATCH_COMMENT_MAX = 200;
-
-/** 收集共同评语；取消返回 null，方便和“提交失败”区分 */
-const askBatchComment = async (action: BatchAction): Promise<string | null> => {
-  const actionLabel = action === "PASS" ? "通过" : "退回";
-  try {
-    const { value } = await ElMessageBox.prompt(
-      `这 ${selectedRows.value.length} 条讲解会共用一条评语，学生会在评阅结果里看到。`,
-      `批量${actionLabel} · 填写共同评语`,
-      {
-        confirmButtonText: "下一步",
-        cancelButtonText: "取消",
-        inputType: "textarea",
-        inputPlaceholder: "例如：讲解准确，证据充分。",
-        inputValidator: (val: string) => {
-          const text = (val ?? "").trim();
-          if (!text) return "请先填写共同评语";
-          if (text.length > BATCH_COMMENT_MAX) return `评语不能超过 ${BATCH_COMMENT_MAX} 字`;
-          return true;
-        }
-      }
-    );
-    return value.trim();
-  } catch {
-    return null;
-  }
-};
-
-/** 批量评阅：无批量端点，只能逐条串行提交 */
-const runBatch = async (action: BatchAction) => {
-  if (batchRunning.value) return;
-  const rows = selectedRows.value.filter(
-    (row): row is ReviewItem & { logPk: number } => typeof row.logPk === "number"
-  );
-  if (!rows.length) {
-    ElMessage.warning("请先勾选待评阅的讲解");
-    return;
-  }
-  const actionLabel = action === "PASS" ? "通过" : "退回";
-  // 逐条评阅里“证据不全不能通过”，批量同样不能绕过
-  if (action === "PASS") {
-    const incomplete = rows.filter(
-      (row) => !completeEvidence(row)
-    );
-    if (incomplete.length) {
-      ElMessage.warning(
-        `所选 ${rows.length} 条中有 ${incomplete.length} 条缺少题干、参考答案或讲解正文，不能批量通过；请改用「批量退回」，或单条打开评阅说明原因。`
-      );
-      return;
-    }
-  }
-  const sharedComment = await askBatchComment(action);
-  if (sharedComment == null) return;
-  try {
-    await ElMessageBox.confirm(
-      action === "PASS"
-        ? `将逐条提交 ${rows.length} 条「通过」。批量通过统一记 ${BATCH_SCORE} 分，可在单条评阅中调整；通过后学生立即可见结果，提交后不能修改或撤销。`
-        : `将逐条提交 ${rows.length} 条「退回」。退回后学生需重新生成讲解；提交后不能修改或撤销。`,
-      `确认批量${actionLabel}？`,
-      { confirmButtonText: "确认提交", cancelButtonText: "再检查一下", type: "warning" }
-    );
-  } catch {
-    return;
-  }
-
-  let ok = 0;
-  let skipped = 0;
-  let failed = 0;
-  const failureSamples: string[] = [];
-  batchRunning.value = true;
-  try {
-    for (const [index, row] of rows.entries()) {
-      batchProgress.value = `正在提交 ${index + 1}/${rows.length}`;
-      try {
-        await submitReview(row.logPk, {
-          score: BATCH_SCORE,
-          comment: sharedComment,
-          result: action
-        });
-        ok += 1;
-      } catch (e) {
-        if (e instanceof ApiError && e.code === 40900) {
-          // 已被他人评阅：请求层已统一提示，这里只计数，不重复刷屏
-          skipped += 1;
-          continue;
-        }
-        failed += 1;
-        reportError(e, "teacher-reviews.batch");
-        if (failureSamples.length < 3) {
-          failureSamples.push(`${row.userName || "学生"}：${describeError(e, "提交失败")}`);
-        }
-      }
-    }
-  } finally {
-    batchRunning.value = false;
-    batchProgress.value = "";
-  }
-  const summary = `成功 ${ok} 条，跳过 ${skipped} 条，失败 ${failed} 条`;
-  ElMessage.success(failureSamples.length ? `${summary}；失败原因：${failureSamples.join("；")}` : summary);
-  await load();
-  clearSelection();
 };
 
 onMounted(load);
