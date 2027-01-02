@@ -24,6 +24,7 @@ param(
     [string]$DemoUsername = $(if ($env:DEMO_USERNAME) { $env:DEMO_USERNAME } else { 'demo_stu01' }),
     [string]$DemoPassword = $env:DEMO_PASSWORD,
     [string]$DemoTeacherUsername = $(if ($env:DEMO_TEACHER_USERNAME) { $env:DEMO_TEACHER_USERNAME } else { 'demo_teacher01' }),
+    [string]$AiInternalToken = $env:AI_INTERNAL_TOKEN,
     [switch]$SkipAiLive
 )
 
@@ -261,9 +262,11 @@ if ($SkipAiLive) {
             misconception = '把关系等同于二维表'
             errorType    = 'CONCEPT_CONFUSION'
             questionText = '关于关系模型，下列叙述不正确的是（ ）。'
+            answerText   = 'C：关系操作与完整性约束由应用程序自行实现。'
             textbookPage = 'P27'
         } | ConvertTo-Json -Compress
-        $sse = Invoke-WebRequest -Uri "$AiBase/api/rag/explain" -Method Post -ContentType 'application/json' `
+        $aiHeaders = if ($AiInternalToken) { @{ 'X-Internal-Token' = $AiInternalToken } } else { @{} }
+        $sse = Invoke-WebRequest -Uri "$AiBase/api/rag/explain" -Method Post -Headers $aiHeaders -ContentType 'application/json' `
             -Body $aiBody -UseBasicParsing -TimeoutSec 60
         $dataLines = @($sse.Content -split "`n" | Where-Object { $_ -like 'data:*' })
         $done = $null
