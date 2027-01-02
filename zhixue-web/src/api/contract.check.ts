@@ -23,11 +23,10 @@ type ApiPath = keyof paths;
 type DataOf<K extends keyof components["schemas"]> =
   Schema<K> extends { data?: infer D } ? NonNullable<D> : never;
 
-/** 手写类型不允许出现契约里没有的字段（多一个就报出字段名） */
-type NoExtraKeys<Manual, Contract> =
-  [Exclude<keyof Manual, keyof Contract>] extends [never]
-    ? true
-    : Exclude<keyof Manual, keyof Contract>;
+/** 多余字段会以具体字段名报错。读接口可以按页面需要保留可选字段。 */
+type Matches<Manual, Contract> =
+  Exclude<keyof Manual, keyof Contract> extends never ? true : Exclude<keyof Manual, keyof Contract>;
+type AssertAll<Checks extends Record<keyof Checks, true>> = Checks;
 
 /**
  * 前端实际调用的静态端点（参数化端点见下方单独断言）。
@@ -74,18 +73,18 @@ const TEMPLATE_ENDPOINTS = [
   "/api/teacher/students/{userId}/learning-records"
 ] satisfies ApiPath[];
 
-/** 提交作答是写路径：字段名写错不会报错、只会静默丢数据，这里逐个钉住 */
-const _practicePayloadKeys: NoExtraKeys<PracticeSubmitPayload, Schema<"PracticeCreate">> = true;
-const _practiceResultKeys: NoExtraKeys<PracticeSubmitResult, DataOf<"PracticeResponse">> = true;
-
-/** 读路径：手写 interface 可以更宽松（可选字段更多），但不能凭空多出字段 */
-const _recommendationKeys: NoExtraKeys<Recommendation, Schema<"Recommendation">> = true;
-const _portraitKeys: NoExtraKeys<Portrait, Schema<"Portrait">> = true;
-const _reviewKeys: NoExtraKeys<ReviewItem, Schema<"ReviewItem">> = true;
-const _errorRecordKeys: NoExtraKeys<ErrorRecordItem, Schema<"ErrorRecord">> = true;
-const _questionBriefKeys: NoExtraKeys<QuestionBrief, Schema<"QuestionBrief">> = true;
-const _questionDetailKeys: NoExtraKeys<QuestionDetail, Schema<"QuestionDetail">> = true;
-const _planKeys: NoExtraKeys<StudyPlan, Schema<"Plan">> = true;
+/** 编译期校验，避免误拼的作答字段在提交后丢失。 */
+export type ContractFieldCheck = AssertAll<{
+  PracticeSubmitPayload: Matches<PracticeSubmitPayload, Schema<"PracticeCreate">>;
+  PracticeSubmitResult: Matches<PracticeSubmitResult, DataOf<"PracticeResponse">>;
+  Recommendation: Matches<Recommendation, Schema<"Recommendation">>;
+  Portrait: Matches<Portrait, Schema<"Portrait">>;
+  ReviewItem: Matches<ReviewItem, Schema<"ReviewItem">>;
+  ErrorRecordItem: Matches<ErrorRecordItem, Schema<"ErrorRecord">>;
+  QuestionBrief: Matches<QuestionBrief, Schema<"QuestionBrief">>;
+  QuestionDetail: Matches<QuestionDetail, Schema<"QuestionDetail">>;
+  StudyPlan: Matches<StudyPlan, Schema<"Plan">>;
+}>;
 
 // 仅用于让 `satisfies` 断言参与编译；运行时不读取
 export const CONTRACT_ENDPOINT_COUNT =

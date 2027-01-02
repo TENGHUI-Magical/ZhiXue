@@ -12,6 +12,30 @@
 
 规则：Java 不直连大模型，所有 AI 能力经 `zhixue-ai` 暴露；`zhixue-ai` 不对浏览器开放。
 
+## 已验证的工程基线
+
+代码以 Git 提交为准。桌面演示和复测使用 Java 21、Python 3.12、Node.js 20 或更新版本；本次 Windows 验证记录为 JDK 21.0.13.0.3、Maven 3.10.3、Python 3.12.10、Node.js 26.15.1、npm 12.2.3。前端安装使用已提交的 `zhixue-web/package-lock.json` 和 `npm ci`。服务依赖与模型以各自配置文件中的版本和 revision 为准。
+
+Python 的 `requirements*.txt` 当前采用兼容范围，仓库没有提交完整的 Python 依赖锁文件。因此相同提交和固定 Python 版本可复跑本项目门禁，但全新环境解析出的传递依赖仍可能随时间变化。不要把本地虚拟环境当作交付物。配置模型与 API 密钥时只使用本机 `.env` 和环境变量，不把密钥或模型权重提交到 Git。
+
+合并后通过以下本地门禁复核当前提交。集成测试是否执行以实际 Docker 和 Maven 输出为准。
+
+```powershell
+cd zhixue-server
+..\scripts\mvn21.ps1 -B -ntp verify
+
+cd ..\zhixue-ai
+.\.venv\Scripts\python.exe -m ruff check app tests data_pipeline tools
+.\.venv\Scripts\python.exe -m compileall -q app
+.\.venv\Scripts\python.exe -m pytest -q
+
+cd ..\zhixue-web
+npm ci
+npm run test:unit
+npm run build
+npm run e2e
+```
+
 ## 启动
 
 ```bash

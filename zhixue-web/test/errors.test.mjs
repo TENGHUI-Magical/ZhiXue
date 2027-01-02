@@ -8,6 +8,7 @@ import {
   isConflict,
   isGloballyNotified,
   isRateLimited,
+  isUnauthorized,
   messageOf
 } from "../src/api/errors.ts";
 
@@ -52,4 +53,25 @@ test("未知错误码不抛异常，回落到可重试兜底建议", () => {
   const advice = adviceFor(99999);
   assert.equal(advice.retryable, true);
   assert.ok(advice.hint.length > 0);
+});
+
+test("错误处置保持原有重试、刷新和内联显示语义", () => {
+  const retry = [42900, 50000, 60000, 60001, 60002, 60003, -1];
+  const refresh = [40400, 40900];
+  const inline = [60000, 60001, 60002, 60003, 60004];
+  for (const code of Object.values(ErrorCode).filter(code => code !== 0)) {
+    const advice = adviceFor(code);
+    assert.equal(advice.retryable, retry.includes(code), String(code));
+    assert.equal(advice.refresh, refresh.includes(code), String(code));
+    assert.equal(advice.inline, inline.includes(code), String(code));
+  }
+});
+
+test("登录、冲突和限流分支只接受对应数字码", () => {
+  for (const [guard, code] of [[isUnauthorized, 40100], [isConflict, 40900], [isRateLimited, 42900]]) {
+    assert.equal(guard({ code }), true);
+    for (const invalid of [null, undefined, { code: String(code) }, { code: 0 }, new Error()]) {
+      assert.equal(guard(invalid), false);
+    }
+  }
 });

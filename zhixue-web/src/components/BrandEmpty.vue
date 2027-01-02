@@ -1,6 +1,5 @@
 <template>
   <div class="brand-empty" role="status">
-    <BrandMark :size="56" tone="outline" class="be-mark" />
     <p class="be-desc">{{ description }}</p>
     <div v-if="$slots.default" class="be-action">
       <slot />
@@ -9,8 +8,6 @@
 </template>
 
 <script setup lang="ts">
-import BrandMark from "./BrandMark.vue";
-
 withDefaults(
   defineProps<{
     description?: string;
@@ -27,17 +24,14 @@ withDefaults(
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 28px 12px;
+  padding: 18px 12px;
   text-align: center;
 }
-.be-mark {
-  opacity: 0.9;
-}
 .be-desc {
-  margin: 14px 0 0;
+  margin: 0;
   max-width: 420px;
   color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
+  font-size: var(--app-fs-sm);
   line-height: 1.65;
 }
 .be-action {

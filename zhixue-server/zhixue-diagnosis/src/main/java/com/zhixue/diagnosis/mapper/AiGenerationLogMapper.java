@@ -13,6 +13,35 @@ import java.util.List;
  */
 public interface AiGenerationLogMapper extends BaseMapper<AiGenerationLog> {
 
+    /** 计数、分页和导出共享筛选与课程归属条件，只拼接编译期常量，参数仍由 MyBatis 绑定。 */
+    String REVIEW_ROWS = """
+            FROM ai_generation_log l
+            WHERE l.scene = 'RAG'
+              <if test="reviewed != null">
+                <choose>
+                  <when test="reviewed">AND l.reviewed_at IS NOT NULL</when>
+                  <otherwise>AND l.reviewed_at IS NULL</otherwise>
+                </choose>
+              </if>
+              <if test="from != null">AND l.created_at &gt;= #{from}</if>
+              <if test="to != null">AND l.created_at &lt;= #{to}</if>
+              <if test="kpId != null and kpId != ''">
+                AND EXISTS (SELECT 1 FROM student_error_record e
+                            WHERE e.log_id = l.log_id AND e.kp_id = #{kpId})
+              </if>
+              <if test="courseIds != null">
+                AND EXISTS (SELECT 1 FROM student_error_record e
+                            JOIN question_bank q ON q.q_id = e.q_id
+                            WHERE e.log_id = l.log_id AND q.course_id IS NOT NULL)
+                AND NOT EXISTS (SELECT 1 FROM student_error_record e
+                                JOIN question_bank q ON q.q_id = e.q_id
+                                WHERE e.log_id = l.log_id
+                                  AND q.course_id NOT IN
+                                  <foreach collection="courseIds" item="cid"
+                                            open="(" separator="," close=")">#{cid}</foreach>)
+              </if>
+            """;
+
     /**
      * 教师评阅队列计数（C3）。
      *
@@ -38,31 +67,7 @@ public interface AiGenerationLogMapper extends BaseMapper<AiGenerationLog> {
     @Select("""
             <script>
             SELECT COUNT(*)
-            FROM ai_generation_log l
-            WHERE l.scene = 'RAG'
-              <if test="reviewed != null">
-                <choose>
-                  <when test="reviewed">AND l.reviewed_at IS NOT NULL</when>
-                  <otherwise>AND l.reviewed_at IS NULL</otherwise>
-                </choose>
-              </if>
-              <if test="from != null">AND l.created_at &gt;= #{from}</if>
-              <if test="to != null">AND l.created_at &lt;= #{to}</if>
-              <if test="kpId != null and kpId != ''">
-                AND EXISTS (SELECT 1 FROM student_error_record e
-                            WHERE e.log_id = l.log_id AND e.kp_id = #{kpId})
-              </if>
-              <if test="courseIds != null">
-                AND EXISTS (SELECT 1 FROM student_error_record e
-                            JOIN question_bank q ON q.q_id = e.q_id
-                            WHERE e.log_id = l.log_id AND q.course_id IS NOT NULL)
-                AND NOT EXISTS (SELECT 1 FROM student_error_record e
-                                JOIN question_bank q ON q.q_id = e.q_id
-                                WHERE e.log_id = l.log_id
-                                  AND q.course_id NOT IN
-                                  <foreach collection="courseIds" item="cid"
-                                            open="(" separator="," close=")">#{cid}</foreach>)
-              </if>
+            """ + REVIEW_ROWS + """
             </script>
             """)
     long countForReview(@Param("reviewed") Boolean reviewed,
@@ -77,31 +82,7 @@ public interface AiGenerationLogMapper extends BaseMapper<AiGenerationLog> {
     @Select("""
             <script>
             SELECT l.*
-            FROM ai_generation_log l
-            WHERE l.scene = 'RAG'
-              <if test="reviewed != null">
-                <choose>
-                  <when test="reviewed">AND l.reviewed_at IS NOT NULL</when>
-                  <otherwise>AND l.reviewed_at IS NULL</otherwise>
-                </choose>
-              </if>
-              <if test="from != null">AND l.created_at &gt;= #{from}</if>
-              <if test="to != null">AND l.created_at &lt;= #{to}</if>
-              <if test="kpId != null and kpId != ''">
-                AND EXISTS (SELECT 1 FROM student_error_record e
-                            WHERE e.log_id = l.log_id AND e.kp_id = #{kpId})
-              </if>
-              <if test="courseIds != null">
-                AND EXISTS (SELECT 1 FROM student_error_record e
-                            JOIN question_bank q ON q.q_id = e.q_id
-                            WHERE e.log_id = l.log_id AND q.course_id IS NOT NULL)
-                AND NOT EXISTS (SELECT 1 FROM student_error_record e
-                                JOIN question_bank q ON q.q_id = e.q_id
-                                WHERE e.log_id = l.log_id
-                                  AND q.course_id NOT IN
-                                  <foreach collection="courseIds" item="cid"
-                                            open="(" separator="," close=")">#{cid}</foreach>)
-              </if>
+            """ + REVIEW_ROWS + """
             ORDER BY l.created_at DESC, l.log_pk DESC
             LIMIT #{limit} OFFSET #{offset}
             </script>
@@ -128,31 +109,7 @@ public interface AiGenerationLogMapper extends BaseMapper<AiGenerationLog> {
             SELECT l.log_pk, l.log_id, l.explain_id, l.user_id, l.source_ids, l.model,
                    l.is_degraded, l.created_at, l.review_result, l.teacher_score,
                    l.teacher_comment, l.reviewed_at
-            FROM ai_generation_log l
-            WHERE l.scene = 'RAG'
-              <if test="reviewed != null">
-                <choose>
-                  <when test="reviewed">AND l.reviewed_at IS NOT NULL</when>
-                  <otherwise>AND l.reviewed_at IS NULL</otherwise>
-                </choose>
-              </if>
-              <if test="from != null">AND l.created_at &gt;= #{from}</if>
-              <if test="to != null">AND l.created_at &lt;= #{to}</if>
-              <if test="kpId != null and kpId != ''">
-                AND EXISTS (SELECT 1 FROM student_error_record e
-                            WHERE e.log_id = l.log_id AND e.kp_id = #{kpId})
-              </if>
-              <if test="courseIds != null">
-                AND EXISTS (SELECT 1 FROM student_error_record e
-                            JOIN question_bank q ON q.q_id = e.q_id
-                            WHERE e.log_id = l.log_id AND q.course_id IS NOT NULL)
-                AND NOT EXISTS (SELECT 1 FROM student_error_record e
-                                JOIN question_bank q ON q.q_id = e.q_id
-                                WHERE e.log_id = l.log_id
-                                  AND q.course_id NOT IN
-                                  <foreach collection="courseIds" item="cid"
-                                            open="(" separator="," close=")">#{cid}</foreach>)
-              </if>
+            """ + REVIEW_ROWS + """
             ORDER BY l.created_at DESC, l.log_pk DESC
             </script>
             """)

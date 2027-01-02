@@ -63,7 +63,7 @@ const week = Array.from({ length: 7 }, (_, i) => {
   d.setDate(monday.getDate() + i)
   return fmtDate(d)
 })
-const plans = week.map((d, i) => ({ planId: 100 + i, planDate: d, planCount: 3, doneCount: [3,3,2,1,0,0,0][i], status: i < 3 ? 'DONE' : 'PENDING', items: [1,2,3].map(k => ({ itemId: 1000 + i * 10 + k, qId: 'Q_030' + k, kpId: 'KP000' + k, sortNo: k, isDone: k <= [3,3,2,1,0,0,0][i] })) }))
+const plans = week.map((d, i) => ({ planId: 100 + i, planDate: d, planCount: 3, doneCount: [3,3,2,1,0,0,0][i], status: i < 2 ? 'DONE' : 'PENDING', items: [1,2,3].map(k => ({ itemId: 1000 + i * 10 + k, qId: 'Q_030' + k, kpId: 'KP000' + k, sortNo: k, isDone: k <= [3,3,2,1,0,0,0][i] })) }))
 const recs = [1,2,3].map(i => ({ recommendationId: 900 + i, qId: 'Q_030' + i, layer: ['CONSOLIDATE','VARIANT','ADVANCE'][i-1], reason: '理由', difficulty: i, isAdopted: false, questionText: '题干 ' + i }))
 const reviewsPage = { page: 1, size: 10, total: 4, records: [
   { logPk: 501, explainId: 'EXP501', userName: '张*', kpId: 'KP0012', errorType: 'METHOD_MISSING', model: 'bge', degraded: false, content: '讲解正文……', sources: [{ kpId: 'KP0012', textbookPage: 'P88', title: '连接查询' }], createdAt: '2026-10-29T09:20:00', questionText: '下列连接查询中，能保留左表全部行的是（ ）。', questionType: '单选', options: [{key:'A',text:'INNER JOIN'},{key:'B',text:'LEFT JOIN'},{key:'C',text:'CROSS JOIN'},{key:'D',text:'NATURAL JOIN'}], correctAnswer: 'B', analysisText: 'LEFT JOIN 保留左表全部行。', studentNote: '记错连接类型', waitingSeconds: 5400, reviewStatus: 'PENDING' },
@@ -1220,14 +1220,23 @@ try {
     }
   })
   await checkNext('计划：7 天卡片', async () => (await page.locator('.day-card').count()) === 7)
-  await page.getByRole('button', { name: '上一周' }).click(); await sleep(500)
+  await page.getByRole('button', { name: '定位今天' }).click()
+  check('计划：定位今天移动焦点，不自动打开或提交练习',
+    await page.locator('.day-card[aria-current="date"]:focus').count() === 1 &&
+    !await page.locator('.practice-drawer.open').isVisible() && checkins.length === 0)
+  await page.getByRole('button', { name: '上一周' }).click()
   await checkNext('计划：非本周使用“该周”文案', async () => (await page.locator('.brief-eyebrow').innerText()).includes('该周'))
-  await page.getByRole('button', { name: '本周' }).click(); await sleep(500)
+  check('计划：历史周不显示今天的入口和标记',
+    await page.getByRole('button', { name: '定位今天' }).count() === 0 &&
+    await page.locator('.day-card[aria-current="date"]').count() === 0)
+  await page.getByRole('button', { name: '本周' }).click()
+  await page.locator('.brief-eyebrow').filter({ hasText: '本周进度' }).waitFor()
   await page.getByRole('button', { name: '去打卡' }).first().click()
   await checkNext('计划：打卡先打开练习抽屉', async () => await page.locator('.practice-drawer.open').isVisible())
   const practiceBox = await page.locator('.practice-drawer.open').boundingBox()
   check('抽屉：铺满视口', !!practiceBox && practiceBox.height > 800, JSON.stringify(practiceBox))
-  await page.keyboard.press('Escape'); await sleep(500)
+  await page.keyboard.press('Escape')
+  await page.locator('.practice-drawer.open').waitFor({ state: 'hidden' })
 
   await page.locator('.day-card').nth(3).getByRole('button', { name: '去打卡' }).first().click()
   await page.locator('.practice-drawer .el-radio').first().click()
@@ -1629,6 +1638,7 @@ try {
     return (await page.locator('.finder-empty').count()) === 1
       && (await page.locator('.finder-empty').innerText()).includes('换个词试试')
   })
+  check('找题：切换到无结果关键词后清除旧题单', await page.locator('.question-panel').count() === 0)
 
   // 失败态：题单请求 500 时必须给“加载失败 + 重试”，不能伪装成空题库；重试后恢复
   await open(page, '/practice')
@@ -1655,6 +1665,13 @@ try {
 
   await open(page, '/profile')
   await checkNext('个人中心：快捷入口', async () => (await page.locator('.quick-links .el-button').count()) >= 3)
+  const appearance = page.locator('.appearance-card [role="radio"]')
+  await appearance.first().click()
+  await appearance.first().press('ArrowRight')
+  check('个人外观设置支持键盘切换并同步导航', await appearance.nth(1).getAttribute('aria-checked') === 'true' &&
+    await page.locator('html').getAttribute('data-theme') === 'glass-dark' &&
+    await page.locator('.header [role="radio"]').nth(1).getAttribute('aria-checked') === 'true')
+  await appearance.first().click()
 
   await open(page, '/not-exist')
   await checkNext('404：未知路径兜底', async () => (await page.locator('.state-code').innerText()).trim() === '404')
@@ -1663,6 +1680,8 @@ try {
   await checkNext('403：无权访问页', async () => (await page.locator('.state-code').innerText()).trim() === '403')
 
   await open(page, '/diagnosis')
+  check('录题前仅展示可操作步骤', await page.locator('.steps li').count() === 4 &&
+    !await page.locator('.match-card').isVisible() && await page.locator('#question-stem').isEditable())
   await page.locator('textarea').first().fill('给定 F={A→B,B→C}，求 (A)+。')
   await page.getByRole('button', { name: '匹配知识点' }).click()
   const scratch = page.locator('.cause-check')
@@ -1976,6 +1995,30 @@ try {
       && (await page.locator('.ocr-follow-up').innerText()).includes('请核对'), activeText)
   await page.unroute(taskRoute)
 
+  // 已发出的任务可能晚于学生输入返回。保留手输题干，不能自动触发旧图的匹配。
+  await open(page, '/diagnosis')
+  const editedStem = '手动输入的题干，价格大于 80'
+  let releaseResult
+  const held = new Promise(resolve => { releaseResult = resolve })
+  await page.route(taskRoute, async route => {
+    await held
+    await route.fulfill({ json: { code: 0, data: {
+      taskId: 'OCR1', status: 'SUCCESS', confidence: 0.96, fields: { stem: ocrStem }
+    } } })
+  })
+  const pending = page.waitForRequest(taskRoute)
+  await uploadMock('manual.png')
+  await pending
+  await page.locator('#question-stem').fill(editedStem)
+  const returned = page.waitForResponse(taskRoute)
+  releaseResult()
+  await (await returned).finished()
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))))
+  check('OCR：手动录入后迟到的原图结果不能回填',
+    await page.locator('#question-stem').inputValue() === editedStem &&
+    await page.getByRole('button', { name: '匹配知识点', exact: true }).isEnabled())
+  await page.unroute(taskRoute)
+
   // 防并发：OCR 查询慢于轮询间隔（2000ms）时，下一 tick 必须跳过，不能叠加出并发请求
   ocrTaskDelayMs = 3500
   ocrTaskMaxConcurrent = 0
@@ -2049,8 +2092,8 @@ try {
   const loginPage = await loginCtx.newPage()
   await loginPage.goto(BASE + '/login?redirect=%2Ferror-book', { waitUntil: 'domcontentloaded' })
   await loginPage.waitForSelector('.login-card input', { timeout: 15000 })
-  await loginPage.locator('.login-card input').nth(0).fill('2023034743010')
-  await loginPage.locator('.login-card input').nth(1).fill('123456')
+  await loginPage.getByLabel('学号或工号', { exact: true }).fill('2023034743010')
+  await loginPage.getByLabel('密码', { exact: true }).fill('123456')
   await loginPage.getByRole('button', { name: '登录' }).click()
   await loginPage.waitForURL((url) => new URL(url).pathname === '/error-book', { timeout: 15000 }).catch(() => {})
   const tokenStored = await loginPage.evaluate(() => localStorage.getItem('satoken'))
@@ -2059,6 +2102,13 @@ try {
     new URL(loginPage.url()).pathname === '/error-book' && tokenStored === 'mock-login',
     `${loginPage.url()} token=${tokenStored}`
   )
+  const menu = loginPage.getByRole('navigation', { name: '课程页面' })
+  const planButton = menu.getByRole('button', { name: '周计划与打卡' })
+  await planButton.press('Enter')
+  await loginPage.waitForURL('**/plan')
+  await loginPage.getByRole('button', { name: '收起侧栏' }).click()
+  check('键盘导航和收起后的当前页标识', await planButton.getAttribute('aria-current') === 'page' &&
+    await menu.locator('[aria-current="page"]').count() === 1)
   await loginCtx.close()
 
   // 登录页 40100 是“用户名或密码错误”，只能出现一次表单侧提示；不能再叠加“登录已过期”式全局提示
@@ -2199,13 +2249,15 @@ try {
 
   await open(tpage, '/teacher/reviews')
   await checkNext('评阅：队列已渲染', async () => (await tpage.locator('.el-table__row').count()) >= 2)
-  await tpage.getByRole('button', { name: '评阅' }).nth(1).click()
+  // 按缺失证据的记录定位，导航和批量操作不参与行内按钮的选择。
+  await tpage.locator('.el-table__row').filter({ hasText: '李*' }).getByRole('button', { name: '评阅', exact: true }).click()
   await checkNext('评阅：无证据提示', async () => (await tpage.getByText('证据不完整').count()) >= 1)
   check('评阅：无证据禁用通过', await tpage.locator('.el-radio-button').first().evaluate(el => el.className.includes('is-disabled')))
   check('评阅：默认退回', await tpage.locator('.el-radio-button').nth(1).evaluate(el => el.className.includes('is-active')))
   const reviewBox = await tpage.locator('.review-drawer').boundingBox()
   check('评阅：抽屉铺满视口', !!reviewBox && reviewBox.height > 800, JSON.stringify(reviewBox))
-  await tpage.keyboard.press('Escape'); await sleep(500)
+  await tpage.keyboard.press('Escape')
+  await tpage.locator('.review-drawer').waitFor({ state: 'hidden' })
 
   await tpage.locator('.el-table__row').first().getByRole('button', { name: '评阅' }).click()
   await checkNext('评阅：待评阅可填写评语', async () => {
@@ -2227,22 +2279,24 @@ try {
     check('评阅取消确认不提交且保留评语 ' + (i + 1), reviewWrites === 0 &&
       await form.locator('textarea').inputValue() === '模拟评语' + i)
   }
-  await tpage.keyboard.press('Escape'); await sleep(300)
+  await tpage.keyboard.press('Escape')
+  await form.waitFor({ state: 'hidden' })
   await tpage.locator('.status-select').click()
   await tpage.locator('.el-select-dropdown__item:visible').filter({ hasText: '已评阅' }).click()
-  await sleep(300)
   await tpage.locator('.el-table__row').filter({ hasText: '王同学' }).getByRole('button', { name: '评阅' }).click()
   await checkNext('评阅：已通过显示教师评语', async () => {
     const textarea = tpage.locator('.review-drawer textarea')
     return await textarea.inputValue() === '讲解准确，可继续练习' && !await textarea.isEditable()
   })
-  await tpage.keyboard.press('Escape'); await sleep(300)
+  await tpage.keyboard.press('Escape')
+  await form.waitFor({ state: 'hidden' })
   await tpage.locator('.el-table__row').filter({ hasText: '赵同学' }).getByRole('button', { name: '评阅' }).click()
   await checkNext('评阅：已退回显示教师意见', async () => {
     const textarea = tpage.locator('.review-drawer textarea')
     return await textarea.inputValue() === '请补充连接条件的书写' && !await textarea.isEditable()
   })
-  await tpage.keyboard.press('Escape'); await sleep(300)
+  await tpage.keyboard.press('Escape')
+  await form.waitFor({ state: 'hidden' })
 
   // 导出超限闭环（阻断1）：超限 → 提示"设置起止日期缩小范围" → 老师照做 → 成功导出
   await tpage.getByRole('button', { name: '导出留痕' }).click()

@@ -3,41 +3,33 @@
     <div class="page-head">
       <div>
         <h2>教师评阅</h2>
-        <p class="sub">核对题干、答案与讲解后提交，每条仅评一次。</p>
+        <p class="sub">核对题干、答案和讲解后评分。每条只能提交一次。</p>
       </div>
       <div class="head-actions">
         <el-select v-model="statusFilter" size="small" class="status-select" aria-label="按评阅状态筛选" @change="onStatusChange">
-          <el-option label="待评阅" value="PENDING" />
-          <el-option label="已评阅" value="REVIEWED" />
-          <el-option label="全部" value="ALL" />
+          <el-option v-for="(item, key) in queueLabels" :key="key" :label="item.label" :value="key" />
         </el-select>
         <el-button :loading="loading" @click="load">刷新队列</el-button>
         <el-button :loading="exporting" @click="onExport">导出留痕</el-button>
-        <input type="date" v-model="exportFrom" class="export-date" aria-label="导出起始日期" />
-        <input type="date" v-model="exportTo" class="export-date" aria-label="导出结束日期" />
+        <div class="export-range" role="group" aria-label="导出日期范围">
+          <input type="date" v-model="exportFrom" class="export-date" aria-label="导出起始日期" />
+          <span>至</span>
+          <input type="date" v-model="exportTo" class="export-date" aria-label="导出结束日期" />
+        </div>
       </div>
     </div>
 
-    <el-card class="review-brief course-summary" shadow="never">
-      <div class="brief-main">
-        <div>
-          <div class="brief-eyebrow">{{ queueEyebrow }}</div>
-          <h3 class="brief-title">{{ queueTitle }}</h3>
-          <p class="brief-sub">{{ queueSub }}</p>
-        </div>
-        <div class="brief-stats">
-          <div><span>{{ firstStatLabel }}</span><strong>{{ total }}</strong></div>
-          <div><span>本页记录</span><strong>{{ records.length }}</strong></div>
-          <div><span>评分标准</span><strong>1—5</strong></div>
-        </div>
-      </div>
-    </el-card>
+    <div v-if="!error && !loading && records.length" class="review-brief">
+      <strong>{{ queue.prefix }} {{ total }} 条</strong>
+      <span v-if="total > records.length">本页 {{ records.length }} 条</span>
+      <span>{{ queueSub }}</span>
+    </div>
 
     <PageState
       :loading="loading"
       :error="error"
       :empty="!loading && !error && records.length === 0"
-      empty-text="当前没有待评阅的讲解。学生生成讲解后将进入评阅队列。"
+      :empty-text="queue.empty"
       @retry="load"
     >
 
@@ -78,21 +70,18 @@
           <el-table-column label="讲解摘要" min-width="220" show-overflow-tooltip>
             <template #default="{ row }">{{ row.content || "（空）" }}</template>
           </el-table-column>
-          <el-table-column prop="createdAt" label="生成时间" width="150" show-overflow-tooltip />
+          <el-table-column label="生成时间" width="156">
+            <template #default="{ row }">
+              <time :datetime="row.createdAt" :title="row.createdAt">{{ displayTime(row.createdAt) }}</time>
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="80" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" @click="openReview(row as ReviewItem)">评阅</el-button>
             </template>
           </el-table-column>
         </el-table>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </el-card>
 
       <div class="mobile-only mobile-list">
@@ -102,7 +91,7 @@
             <el-tag v-if="row.degraded" size="small" type="warning">降级</el-tag>
           </div>
           <div class="mobile-meta">
-            {{ errorTypeLabel(row.errorType || "") }} · {{ row.model || "—" }} · {{ row.createdAt?.replace("T", " ") }}
+            {{ errorTypeLabel(row.errorType || "") }} · {{ row.model || "—" }} · {{ displayTime(row.createdAt) }}
           </div>
           <div class="mobile-content">{{ row.content || "（空讲解）" }}</div>
           <div class="mobile-foot">
@@ -110,14 +99,7 @@
             <el-button type="primary" size="small" @click="openReview(row as ReviewItem)">评阅</el-button>
           </div>
         </el-card>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </div>
     </PageState>
 
@@ -130,7 +112,7 @@
       append-to-body
       @closed="onReviewClosed"
     >
-      <div v-if="isMobile" class="sheet-grabber" aria-hidden="true"></div>
+      <div v-if="isMobile" class="sheet-grabber teacher-grabber" aria-hidden="true"></div>
       <template v-if="selected">
         <div class="review-meta">
           <el-tag size="small">{{ selected.userName || "学生" }}</el-tag>
@@ -143,7 +125,7 @@
           >
             {{ selected.reviewResult === "RETURN" ? "已退回" : "已通过" }}
           </el-tag>
-          <span class="review-time">{{ selected.createdAt }}</span>
+          <span class="review-time">{{ displayTime(selected.createdAt) }}</span>
         </div>
         <div class="section-label">评阅证据</div>
         <div v-if="selected.questionText" class="evidence-block">
@@ -193,7 +175,7 @@
           </div>
         </div>
 
-        <div class="section-label">评分</div>
+        <div class="section-label">评分（1 至 5 分）</div>
         <div class="score-row" role="radiogroup" aria-label="评分 1 到 5 分">
           <button
             v-for="n in 5"
@@ -262,48 +244,41 @@
 </template>
 
 <script setup lang="ts">
+import { displayTime } from "../utils/format";
+import { useCsvExport } from "../composables/useCsvExport";
+import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
-import { ElMessage, ElMessageBox, type TableInstance } from "element-plus";
+import { ElMessage } from "element-plus";
+import ListPager from "../components/ListPager.vue";
 import PageState from "../components/PageState.vue";
-import { ApiError } from "../api/request";
-import { describeError, isGloballyNotified } from "../api/errors";
+import { ApiError, notifyFailure } from "../api/request";
+import { actionLabel, completeEvidence, confirmReview, useReviewBatch } from "../composables/useReviewBatch";
 import { getExplain } from "../api/diagnosis";
 import { exportReviewLog, listReviews, submitReview, type ReviewItem } from "../api/review";
 import { useIsMobile } from "../composables/useBreakpoint";
-import { reportError } from "../utils/telemetry";
 
 /** 手机（<768）：评阅抽屉改为底部 Sheet，桌面保持右侧全高抽屉 */
 const isMobile = useIsMobile();
 
-const records = ref<ReviewItem[]>([]);
-const total = ref(0);
-const page = ref(1);
-const size = ref(10);
 const statusFilter = ref<"PENDING" | "REVIEWED" | "ALL">("PENDING");
-const loading = ref(false);
-const error = ref("");
-const exporting = ref(false);
+const { page, records, total, loading, error, load } = usePagedQuery(
+  params => listReviews({ ...params, status: statusFilter.value }),
+  "评阅队列加载失败",
+  { backtrack: true }
+);
 /** 导出起止日期（可选）：超限提示要求缩小范围时，老师可在此设置后重试 */
 const exportFrom = ref("");
 const exportTo = ref("");
 
-/** 导出评阅留痕 CSV（与当前状态筛选同口径，完整结果；可按起止日期缩小范围） */
-const onExport = async () => {
-  exporting.value = true;
-  try {
-    await exportReviewLog({
-      status: statusFilter.value,
-      from: exportFrom.value || undefined,
-      to: exportTo.value || undefined
-    });
-    ElMessage.success("已导出评阅留痕 CSV");
-  } catch {
-    // downloadCsv 已按业务 code 提示，这里只需止住未处理拒绝
-  } finally {
-    exporting.value = false;
-  }
-};
+const { exporting, onExport } = useCsvExport(
+  () => exportReviewLog({
+    status: statusFilter.value,
+    from: exportFrom.value || undefined,
+    to: exportTo.value || undefined
+  }),
+  () => ElMessage.success("已导出评阅留痕 CSV")
+);
 const drawerVisible = ref(false);
 const selected = ref<ReviewItem | null>(null);
 const score = ref<number | null>(null);
@@ -311,37 +286,21 @@ const comment = ref("");
 const result = ref<"PASS" | "RETURN">("PASS");
 const submitting = ref(false);
 
-/** 批量评阅：仅桌面表格可勾选，已评阅行由 selectable 排除 */
-const tableRef = ref<TableInstance>();
-const selectedRows = ref<ReviewItem[]>([]);
-const batchRunning = ref(false);
-const batchProgress = ref("");
+const {
+  tableRef, selectedRows, batchRunning, batchProgress, onSelectionChange, canSelectRow, clearSelection, runBatch
+} = useReviewBatch(load);
 
 const errorTypeLabel = (value: string) => ERROR_LABELS[value] ?? (value || "—");
 
-/** 请求层已统一提示的码（40300/40900/42900/50000/网络）不再重复弹 toast */
-const notifyFailure = (error: unknown, fallback: string) => {
-  const code = (error as { code?: number } | null)?.code;
-  if (typeof code === "number" && isGloballyNotified(code)) return;
-  ElMessage.error(describeError(error, fallback));
+const queueLabels = {
+  PENDING: { label: "待评阅", prefix: "待评阅", empty: "当前没有待评阅的讲解。" },
+  REVIEWED: { label: "已评阅", prefix: "已评阅", empty: "暂时没有已评阅的讲解。" },
+  ALL: { label: "全部", prefix: "共", empty: "暂无讲解记录。" }
 };
-const queueEyebrow = computed(() =>
-  statusFilter.value === "ALL" ? "全部评阅" : statusFilter.value === "REVIEWED" ? "评阅记录" : "评阅队列"
-);
-const queueTitle = computed(() =>
-  statusFilter.value === "ALL"
-    ? `共 ${total.value} 条`
-    : statusFilter.value === "REVIEWED"
-      ? `已评阅 ${total.value} 条`
-      : `待评阅 ${total.value} 条`
-);
-const firstStatLabel = computed(() =>
-  statusFilter.value === "ALL" ? "全部" : statusFilter.value === "REVIEWED" ? "已评阅" : "待评阅"
-);
+const queue = computed(() => queueLabels[statusFilter.value]);
 const queueSub = computed(() => {
   if (statusFilter.value === "ALL") return "切换到“待评阅”继续处理。";
   if (statusFilter.value === "REVIEWED") return "可查看已提交的结论和评语。";
-  if (!records.value.length) return "队列为空时，学生生成的新讲解会自动进入这里。";
   if (oldestWaitingText.value) {
     return `本页最长等待 ${oldestWaitingText.value}，建议优先处理。`;
   }
@@ -363,8 +322,6 @@ const waitingText = (seconds?: number) => {
   if (s < 86400) return `${Math.floor(s / 3600)} 小时`;
   return `${Math.floor(s / 86400)} 天`;
 };
-const completeEvidence = (row?: ReviewItem | null) =>
-  !!row?.content?.trim() && !!row.questionText?.trim() && !!row.correctAnswer?.trim();
 const hasEvidence = computed(() => completeEvidence(selected.value));
 const isReviewed = computed(() => selected.value?.reviewStatus === "REVIEWED" || !!selected.value?.reviewResult);
 const canSubmit = computed(
@@ -390,40 +347,11 @@ const applyTemplate = (text: string) => {
   comment.value = comment.value ? `${comment.value}\n${text}` : text;
 };
 
-let loadSeq = 0;
-
 /** 切换状态筛选必须回到第 1 页，否则会先请求空页再回退 */
 const onStatusChange = () => {
   page.value = 1;
   load();
 };
-
-const load = async () => {
-  const seq = ++loadSeq;
-  loading.value = true;
-  error.value = "";
-  try {
-    const data = await listReviews({
-      page: page.value,
-      size: size.value,
-      status: statusFilter.value
-    });
-    if (seq !== loadSeq) return; // 快速翻页时丢弃旧响应
-    records.value = data.records ?? [];
-    total.value = data.total ?? 0;
-    // 评阅掉最后一页最后一条后，当前页会变空；自动退回上一页，避免分页器被空态一起卸载
-    if (records.value.length === 0 && page.value > 1) {
-      page.value -= 1;
-      await load();
-    }
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "评阅队列加载失败";
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
-};
-
 
 let openReviewSeq = 0;
 const openReview = async (row: ReviewItem) => {
@@ -472,17 +400,12 @@ const submit = async (advance: boolean) => {
   const logPk = row.logPk;
   const scoreValue = score.value as number;
   const resultValue = result.value;
-  const resultLabel = resultValue === "PASS" ? "通过" : "退回";
   // 评阅不可逆：先把后果讲清楚，老师点“再检查一下”就停在原表单
-  try {
-    await ElMessageBox.confirm(
-      `评分 ${scoreValue} 分 · 结论「${resultLabel}」。通过后学生立即可见该讲解的评阅结果；退回后学生需重新生成讲解。提交后不能修改或撤销。`,
-      "确认提交评阅？",
-      { confirmButtonText: "确认提交", cancelButtonText: "再检查一下", type: "warning" }
-    );
-  } catch {
-    return;
-  }
+  const confirmed = await confirmReview(
+    `评分 ${scoreValue} 分 · 结论「${actionLabel(resultValue)}」。通过后学生立即可见该讲解的评阅结果；退回后学生需重新生成讲解。提交后不能修改或撤销。`,
+    "确认提交评阅？"
+  );
+  if (!confirmed) return;
   if (!drawerVisible.value || selected.value !== row || !canSubmit.value || submitting.value) return;
   submitting.value = true;
   try {
@@ -523,139 +446,20 @@ const submit = async (advance: boolean) => {
   }
 };
 
-const onSelectionChange = (rows: ReviewItem[]) => {
-  selectedRows.value = rows;
-};
-
-/** 已评阅的行不参与批量，也避免“重新提交”触发 40900 */
-const canSelectRow = (row: ReviewItem) =>
-  row.reviewStatus === "PENDING" && !row.reviewResult && typeof row.logPk === "number";
-
-const clearSelection = () => {
-  tableRef.value?.clearSelection();
-  selectedRows.value = [];
-};
-
-type BatchAction = "PASS" | "RETURN";
-/** 批量通过没有逐条打分入口，统一记 5 分并在确认文案里说明 */
-const BATCH_SCORE = 5;
-const BATCH_COMMENT_MAX = 200;
-
-/** 收集共同评语；取消返回 null，方便和“提交失败”区分 */
-const askBatchComment = async (action: BatchAction): Promise<string | null> => {
-  const actionLabel = action === "PASS" ? "通过" : "退回";
-  try {
-    const { value } = await ElMessageBox.prompt(
-      `这 ${selectedRows.value.length} 条讲解会共用一条评语，学生会在评阅结果里看到。`,
-      `批量${actionLabel} · 填写共同评语`,
-      {
-        confirmButtonText: "下一步",
-        cancelButtonText: "取消",
-        inputType: "textarea",
-        inputPlaceholder: "例如：讲解准确，证据充分。",
-        inputValidator: (val: string) => {
-          const text = (val ?? "").trim();
-          if (!text) return "请先填写共同评语";
-          if (text.length > BATCH_COMMENT_MAX) return `评语不能超过 ${BATCH_COMMENT_MAX} 字`;
-          return true;
-        }
-      }
-    );
-    return value.trim();
-  } catch {
-    return null;
-  }
-};
-
-/** 批量评阅：无批量端点，只能逐条串行提交 */
-const runBatch = async (action: BatchAction) => {
-  if (batchRunning.value) return;
-  const rows = selectedRows.value.filter(
-    (row): row is ReviewItem & { logPk: number } => typeof row.logPk === "number"
-  );
-  if (!rows.length) {
-    ElMessage.warning("请先勾选待评阅的讲解");
-    return;
-  }
-  const actionLabel = action === "PASS" ? "通过" : "退回";
-  // 逐条评阅里“证据不全不能通过”，批量同样不能绕过
-  if (action === "PASS") {
-    const incomplete = rows.filter(
-      (row) => !completeEvidence(row)
-    );
-    if (incomplete.length) {
-      ElMessage.warning(
-        `所选 ${rows.length} 条中有 ${incomplete.length} 条缺少题干、参考答案或讲解正文，不能批量通过；请改用「批量退回」，或单条打开评阅说明原因。`
-      );
-      return;
-    }
-  }
-  const sharedComment = await askBatchComment(action);
-  if (sharedComment == null) return;
-  try {
-    await ElMessageBox.confirm(
-      action === "PASS"
-        ? `将逐条提交 ${rows.length} 条「通过」。批量通过统一记 ${BATCH_SCORE} 分，可在单条评阅中调整；通过后学生立即可见结果，提交后不能修改或撤销。`
-        : `将逐条提交 ${rows.length} 条「退回」。退回后学生需重新生成讲解；提交后不能修改或撤销。`,
-      `确认批量${actionLabel}？`,
-      { confirmButtonText: "确认提交", cancelButtonText: "再检查一下", type: "warning" }
-    );
-  } catch {
-    return;
-  }
-
-  let ok = 0;
-  let skipped = 0;
-  let failed = 0;
-  const failureSamples: string[] = [];
-  batchRunning.value = true;
-  try {
-    for (const [index, row] of rows.entries()) {
-      batchProgress.value = `正在提交 ${index + 1}/${rows.length}`;
-      try {
-        await submitReview(row.logPk, {
-          score: BATCH_SCORE,
-          comment: sharedComment,
-          result: action
-        });
-        ok += 1;
-      } catch (e) {
-        if (e instanceof ApiError && e.code === 40900) {
-          // 已被他人评阅：请求层已统一提示，这里只计数，不重复刷屏
-          skipped += 1;
-          continue;
-        }
-        failed += 1;
-        reportError(e, "teacher-reviews.batch");
-        if (failureSamples.length < 3) {
-          failureSamples.push(`${row.userName || "学生"}：${describeError(e, "提交失败")}`);
-        }
-      }
-    }
-  } finally {
-    batchRunning.value = false;
-    batchProgress.value = "";
-  }
-  const summary = `成功 ${ok} 条，跳过 ${skipped} 条，失败 ${failed} 条`;
-  ElMessage.success(failureSamples.length ? `${summary}；失败原因：${failureSamples.join("；")}` : summary);
-  await load();
-  clearSelection();
-};
-
 onMounted(load);
 </script>
 
 <style scoped>
-/* B 层焦点卡：队列结论带用外层 24px + 近实底 + 高一档阴影（父层已模糊，卡内不再叠 backdrop-filter） */
 .review-brief {
-  margin-bottom: 16px;
+  display: flex;
+  align-items: baseline;
+  gap: 6px 16px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+  font-size: var(--app-fs-sm);
+  color: var(--app-text-secondary);
 }
-.table-card :deep(.el-table th.el-table__cell) {
-  background: transparent;
-  color: var(--app-text-muted);
-  font-weight: 600;
-  border-bottom: 1px solid var(--app-hairline);
-}
+.review-brief strong { color: var(--app-text); }
 .table-card {
   overflow: hidden;
 }
@@ -710,32 +514,8 @@ onMounted(load);
   color: var(--app-text-secondary);
   font-size: var(--app-fs-xs);
 }
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 14px;
-}
-.mobile-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
 .mobile-card {
   width: 100%;
-}
-/* C 层数据卡：手机列表 16px 圆角 + 发丝边 + 轻阴影，不再叠模糊 */
-.mobile-list .mobile-card {
-  border-radius: var(--app-radius-lg);
-  border-color: var(--app-hairline);
-  background: var(--app-surface);
-  box-shadow: var(--app-shadow-sm);
-}
-.mobile-head,
-.mobile-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 .mobile-meta {
   margin-top: 6px;
@@ -776,7 +556,7 @@ onMounted(load);
   color: var(--app-text);
   white-space: pre-wrap;
   background: var(--app-surface-muted);
-  border-radius: var(--app-radius-inner);
+  border-radius: var(--app-radius-md);
   padding: 14px;
 }
 .review-sources {
@@ -829,40 +609,13 @@ onMounted(load);
   outline: 2px solid var(--app-primary);
   outline-offset: 2px;
 }
-.score-pill:active {
-  transform: scale(0.97);
-}
 .drawer-actions {
   display: flex;
   justify-content: flex-end;
   gap: 10px;
   margin-top: 18px;
 }
-.desktop-only {
-  display: block;
-}
-.mobile-only {
-  display: none;
-}
-/* 底部 Sheet 抓手：仅手机渲染，纯装饰 */
-.sheet-grabber {
-  width: 40px;
-  height: 4px;
-  margin: -4px auto 14px;
-  border-radius: var(--app-radius-full);
-  background: var(--app-border-strong);
-}
 @media (max-width: 1024px) {
-  .brief-stats {
-    gap: 18px;
-    justify-content: space-between;
-  }
-  .desktop-only {
-    display: none;
-  }
-  .mobile-only {
-    display: flex;
-  }
 }
 @media (max-width: 768px) {
   /* 手机输入字号 ≥16px，避免 iOS 聚焦时自动放大页面 */
@@ -886,8 +639,16 @@ onMounted(load);
 .status-select {
   width: 108px;
 }
+.export-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--app-text-secondary);
+  font-size: var(--app-fs-xs);
+}
 .export-date {
-  height: 32px;
+  min-width: 0;
+  height: 36px;
   padding: 0 6px;
   border: 1px solid var(--el-border-color);
   border-radius: 4px;
@@ -944,9 +705,6 @@ onMounted(load);
   font-size: var(--app-fs-xs);
   margin-bottom: 8px;
 }
-.page-head h2 {
-  font-family: "PingFang SC", "Microsoft YaHei", sans-serif;
-}
 .review-content, .evidence-v, .evidence-options, .mobile-content {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -965,7 +723,8 @@ onMounted(load);
     margin: 0;
     min-height: 44px;
   }
-  .head-actions .export-date { grid-column: span 3; border-radius: 10px; }
+  .head-actions .export-range { grid-column: 1 / -1; }
+  .export-date { flex: 1; width: 0; }
   .head-actions .el-button { padding-inline: 3px; }
   .status-select :deep(.el-select__wrapper) { min-height: 44px; padding-inline: 8px; }
   .drawer-actions, .score-row { display: grid; gap: 6px; }

@@ -1,0 +1,23 @@
+{
+  "recommendations": [
+    "vscjava.vscode-java-pack",
+    "vscjava.vscode-maven",
+    "vmware.vscode-spring-boot",
+    "vue.volar",
+    "dbaeumer.vscode-eslint",
+    "esbenp.prettier-vscode",
+    "ms-python.python",
+    "ms-python.vscode-pylance",
+    "charliermarsh.ruff",
+    "redhat.vscode-yaml",
+    "redhat.vscode-xml",
+    "yzhang.markdown-all-in-one",
+    "eamodio.gitlens",
+    "humao.rest-client",
+    "mtxr.sqltools",
+    "mtxr.sqltools-driver-mysql",
+    "ms-vscode.powershell",
+    "editorconfig.editorconfig",
+    "usernamehw.errorlens"
+  ]
+}

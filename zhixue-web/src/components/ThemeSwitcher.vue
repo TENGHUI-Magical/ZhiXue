@@ -1,5 +1,5 @@
 <template>
-  <div ref="rootEl" class="theme-seg" role="radiogroup" aria-label="外观主题">
+  <div ref="rootEl" class="theme-seg" :class="{ labelled }" role="radiogroup" aria-label="外观主题">
     <button
       v-for="(option, index) in THEME_OPTIONS"
       :key="option.key"
@@ -15,6 +15,7 @@
       @keydown="onKeydown($event, index)"
     >
       <ThemeIcon class="seg-icon" :name="option.key" :size="16" />
+      <span v-if="labelled">{{ option.label }}</span>
     </button>
   </div>
 </template>
@@ -24,8 +25,8 @@ import { onMounted, ref } from "vue";
 import ThemeIcon from "./ThemeIcon.vue";
 import { initTheme, THEME_OPTIONS, useTheme, type ThemePref } from "../composables/useTheme";
 
-// 原生分段控件而非原生下拉：三档用一次点击即可切换（下拉需两次），
-// 且零新增 Element 依赖（体积棘轮 ceilings.json 不允许上调）
+// 个人中心和顶栏共用选择状态、键盘操作及读屏提示。
+defineProps<{ labelled?: boolean }>();
 const { pref, systemDark, setPref } = useTheme();
 const rootEl = ref<HTMLElement | null>(null);
 
@@ -62,7 +63,7 @@ onMounted(initTheme);
   gap: 2px;
   padding: 3px;
   border: 1px solid var(--app-border);
-  border-radius: var(--app-radius-full);
+  border-radius: var(--app-radius-sm);
   background: var(--app-surface-muted);
 }
 .seg-btn {
@@ -73,7 +74,7 @@ onMounted(initTheme);
   height: 26px;
   padding: 0;
   border: none;
-  border-radius: var(--app-radius-full);
+  border-radius: var(--app-radius-sm);
   background: transparent;
   color: var(--app-text-muted);
   cursor: pointer;
@@ -87,13 +88,22 @@ onMounted(initTheme);
   outline: 2px solid var(--app-primary);
   outline-offset: 2px;
 }
-/* 选中档为"浮起的小滑块"：分段控件的通行读法（iOS/macOS/GitHub 一致）。
-   必须用 surface-raised 而非 surface：深色下 surface(#121a28) 比凹槽 muted(#192334) 更暗，
-   会读成"凹陷"，与浅色下的"浮起"语义相反。 */
 .seg-btn.is-active {
-  background: var(--app-surface-raised);
+  background: var(--app-surface);
   color: var(--app-primary);
-  box-shadow: var(--app-shadow-xs), inset 0 1px 0 var(--app-card-hi);
+  font-weight: 600;
+}
+.labelled { display: flex; }
+.labelled .seg-btn {
+  width: auto;
+  flex: 1;
+  gap: 5px;
+  min-height: 38px;
+  white-space: nowrap;
+  font-size: var(--app-fs-sm);
+}
+@media (max-width: 420px) {
+  .labelled .seg-icon { display: none; }
 }
 .seg-icon {
   flex: none;

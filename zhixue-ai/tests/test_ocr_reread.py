@@ -164,3 +164,49 @@ def test_identifier_must_be_unambiguous_and_both_crops_must_agree():
     for text in ["SELECT unit-cost FROM t", "SELECT 'unt_cost'", "-- unt_cost", "unit_cost - 1"]:
         lines = [text, "unit_cost"]
         assert refine(lines, [("unit_cost", .99)] * 2)[0] == lines
+
+
+def test_budget_counts_selected_rows_even_if_pixels_are_inconclusive_or_crop_fails():
+    from app.services.ocr_reread import refine_texts
+
+    lines = ["FROM Pu183", "原文", "cost>二1", "cost>二2", "cost>二3", "cost>二4"]
+    calls = []
+
+    def read(box, variant):
+        calls.append((box, variant))
+        if box == 2:
+            raise ValueError
+        return lines[box].replace("二", "="), .99
+
+    np = pytest.importorskip("numpy")
+    rows = [(i, text, .80) for i, text in enumerate(lines)]
+    assert refine_texts(rows, read, np.zeros((20, 30))) == [*lines[:3], "cost>=2", "cost>=3", lines[5]]
+    assert calls == [(2, "original"), (3, "original"), (3, "contrast"), (4, "original"), (4, "contrast")]
+
+
+def test_damaged_header_retains_confirmed_first_stage_on_case_read_failure():
+    from app.services.ocr_reread import refine_texts
+
+    np = pytest.importorskip("numpy")
+    gray = np.full((36, 310), 245, np.uint8)
+    for left, width in [(6, 60), (82, 44), (152, 65), (240, 60)]:
+        gray[9:27, left:left+width] = 30
+    box = [[0, 0], [310, 0], [310, 36], [0, 36]]
+    lines = [(box, "ISN OU SET", .61), (box, "('X01', 45);", .96)]
+    header = "INSERT INTO HiveROw VALUES"
+
+    def read(region, variant):
+        if region != box:
+            raise ValueError
+        return header, .96
+
+    assert refine_texts(lines, read, gray) == [header, lines[1][1]]
+
+
+def test_unusable_projection_boxes_do_not_spend_retry_slots():
+    from app.services.ocr_reread import refine_texts
+
+    np = pytest.importorskip("numpy")
+    rows = [("invalid", "SELECT amount FR0M costs", .84)] * 4 + [(0, "cost>二3", .80)]
+    result = refine_texts(rows, lambda *_: ("cost>=3", .99), np.zeros((24, 100)))
+    assert result == ["SELECT amount FR0M costs"] * 4 + ["cost>=3"]

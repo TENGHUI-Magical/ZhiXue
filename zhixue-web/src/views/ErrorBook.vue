@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>我的错题本</h2>
-        <p class="sub">先重做，再对照讲解和老师的评语。</p>
+        <p class="sub">按知识点或状态筛选，重做后查看讲解。</p>
       </div>
       <el-button type="primary" @click="router.push('/diagnosis')">录入错题</el-button>
     </div>
@@ -80,14 +80,18 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column prop="createdAt" label="录入时间" width="150" show-overflow-tooltip />
+          <el-table-column label="录入时间" width="156">
+            <template #default="{ row }">
+              <time :datetime="row.createdAt" :title="row.createdAt">{{ displayTime(row.createdAt) }}</time>
+            </template>
+          </el-table-column>
           <el-table-column label="操作" width="155" fixed="right">
             <template #default="{ row }">
               <el-button
                 v-if="row.qId && row.kpId"
                 link
                 type="primary"
-                @click="openPractice(row as ErrorRecordItem)"
+                @click="practiceError(row as ErrorRecordItem)"
               >
                 开始练习
               </el-button>
@@ -107,14 +111,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </el-card>
 
       <div class="mobile-only mobile-list">
@@ -144,7 +141,7 @@
               v-if="row.qId && row.kpId"
               link
               type="primary"
-              @click="openPractice(row)"
+              @click="practiceError(row)"
             >
               开始练习
             </el-button>
@@ -161,21 +158,13 @@
             </el-button>
           </div>
         </el-card>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </div>
     </PageState>
 
     <QuestionPracticeDrawer
-      v-model="drawerVisible"
-      :q-id="activeQId"
-      :kp-id="activeKpId"
+      v-model="practiceVisible"
+      v-bind="practice"
       @completed="onPracticeCompleted"
     />
 
@@ -199,10 +188,15 @@
 </template>
 
 <script setup lang="ts">
+import { displayTime } from "../utils/format";
+import { usePracticeDrawer } from "../composables/usePracticeDrawer";
+import { useDetailQuery } from "../composables/useDetailQuery";
+import { usePagedQuery } from "../composables/usePagedQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
+import ListPager from "../components/ListPager.vue";
 import PageState from "../components/PageState.vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import ReviewStatus from "../components/ReviewStatus.vue";
@@ -220,22 +214,17 @@ import {
 
 const router = useRouter();
 const route = useRoute();
-const records = ref<ErrorRecordItem[]>([]);
-const total = ref(0);
-const page = ref(1);
-const size = ref(10);
 const kpId = ref("");
 const status = ref("");
-const loading = ref(false);
-const error = ref("");
+const { page, records, total, loading, error, load } = usePagedQuery(
+  params => listErrorRecords({ ...params, kpId: kpId.value || undefined, status: status.value || undefined }),
+  "错题列表加载失败"
+);
 const kpOptions = ref<{ kpId: string; name: string }[]>([]);
-const drawerVisible = ref(false);
-const activeQId = ref("");
-const activeKpId = ref("");
-const detailVisible = ref(false);
-const detailLoading = ref(false);
-const detailError = ref("");
-const detail = ref<ErrorRecordItem | null>(null);
+const { practice, practiceVisible, openPractice } = usePracticeDrawer();
+const { drawerVisible: detailVisible, detailLoading, detailError, detail, openDetail } = useDetailQuery(
+  (row: ErrorRecordItem) => getErrorRecord(row.logId), "错题详情加载失败", "错题详情不存在"
+);
 
 const errorTypeLabel = (value: string) => ERROR_LABELS[value] ?? value;
 const statusLabel = (value?: string) =>
@@ -252,30 +241,6 @@ const syncStatusFromQuery = () => {
   return true;
 };
 
-let loadSeq = 0;
-
-const load = async () => {
-  const seq = ++loadSeq;
-  loading.value = true;
-  error.value = "";
-  try {
-    const result = await listErrorRecords({
-      page: page.value,
-      size: size.value,
-      kpId: kpId.value || undefined,
-      status: status.value || undefined
-    });
-    if (seq !== loadSeq) return; // 快速筛选/翻页时丢弃旧响应
-    records.value = result.records ?? [];
-    total.value = result.total ?? 0;
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "错题列表加载失败";
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
-};
-
 const search = () => {
   page.value = 1;
   load();
@@ -284,38 +249,14 @@ const search = () => {
 const resetFilters = () => {
   kpId.value = "";
   status.value = "";
-  page.value = 1;
-  load();
+  search();
 };
-
-
-let detailSeq = 0;
-const openDetail = async (row: ErrorRecordItem) => {
-  const seq = ++detailSeq;
-  detailVisible.value = true;
-  detailLoading.value = true;
-  detailError.value = "";
-  detail.value = null;
-  try {
-    const data = await getErrorRecord(row.logId);
-    if (seq !== detailSeq) return;
-    if (!data) throw new Error("错题详情不存在");
-    detail.value = data;
-  } catch (e) {
-    if (seq === detailSeq) detailError.value = (e as Error).message || "错题详情加载失败";
-  } finally {
-    if (seq === detailSeq) detailLoading.value = false;
-  }
-};
-
-const openPractice = (row: ErrorRecordItem) => {
+const practiceError = (row: ErrorRecordItem) => {
   if (!row.qId || !row.kpId) {
     ElMessage.warning("这条错题缺少题目编号，无法直接练习");
     return;
   }
-  activeQId.value = row.qId;
-  activeKpId.value = row.kpId;
-  drawerVisible.value = true;
+  openPractice({ qId: row.qId }, row.kpId);
 };
 
 /** 未关联题库题目的错题：去诊断台重新录入，并带上知识点预选与原文（含选项） */
@@ -352,13 +293,13 @@ const loadKpOptions = async () => {
 
 /** 抽屉关闭后刷新：练习会写 practice 记录并可能更新错题状态，列表不能停留在旧值 */
 const onPracticeCompleted = () => {
-  drawerVisible.value = false;
+  practiceVisible.value = false;
   void load();
 };
 
 /** 其它页面（诊断台/找题/计划）完成练习时同样回流，避免“练完回来还是旧列表” */
 useStudyDataRefresh(() => {
-  if (!drawerVisible.value) void load();
+  if (!practiceVisible.value) void load();
 });
 
 onMounted(() => {
@@ -376,35 +317,13 @@ watch(
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
 .page-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
   gap: 12px;
-  margin-bottom: var(--app-space-5);
-}
-.page-head h2 {
-  margin: 0;
-  letter-spacing: -0.01em;
 }
 .sub {
-  margin: 6px 0 0;
   color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
 }
-/* C 层：筛选器是阅读承载面，近实底 + 发丝边 + 轻阴影 */
-.page .filter-card {
-  margin-bottom: 16px;
-  border-radius: var(--app-radius-inner);
-  border-color: var(--app-hairline);
-  box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
-}
-.page .filter-card :deep(.el-card__body) {
-  padding: 12px;
-}
+.filter-card { margin-bottom: 14px; }
 .filters {
   display: flex;
   gap: 10px;
@@ -413,32 +332,8 @@ watch(
 .filters :deep(.el-button + .el-button) {
   margin-left: 0;
 }
-.page .filter-card :deep(.el-select__wrapper) {
-  border-radius: var(--app-radius-sm);
-  background: var(--app-surface-muted);
-  box-shadow: inset 0 0 0 1px var(--app-hairline);
-}
 .filter {
   width: 220px;
-}
-.page .table-card {
-  border-radius: var(--app-radius-inner);
-  border-color: var(--app-hairline);
-  box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
-  overflow: hidden;
-}
-.table-card :deep(.el-table th.el-table__cell) {
-  background: var(--app-surface-muted);
-}
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  padding-top: 14px;
-}
-.pager :deep(.el-pager li),
-.pager :deep(.btn-prev),
-.pager :deep(.btn-next) {
-  border-radius: var(--app-radius-sm);
 }
 .pending-link {
   color: var(--app-text-muted);
@@ -454,30 +349,12 @@ watch(
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
-.mobile-list {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-/* C 层子卡：18 外层里的 16 圆角，组内行距统一 12 */
-.page .mobile-card {
-  width: 100%;
-  border-radius: var(--app-radius-lg);
-  border-color: var(--app-hairline);
-  box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
-}
+.mobile-card { width: 100%; }
 .page .mobile-card :deep(.el-card__body) {
   display: flex;
   flex-direction: column;
   gap: 12px;
   padding: 14px;
-}
-.mobile-head,
-.mobile-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
 .mobile-id {
   font-weight: 600;
@@ -515,12 +392,6 @@ watch(
 .page .mobile-card :deep(.review-status) {
   margin-top: 0;
 }
-.desktop-only {
-  display: block;
-}
-.mobile-only {
-  display: none;
-}
 @media (max-width: 1024px) {
   .error-record-link {
     min-height: 44px;
@@ -530,12 +401,6 @@ watch(
   }
   .filter {
     width: 100%;
-  }
-  .desktop-only {
-    display: none;
-  }
-  .mobile-only {
-    display: flex;
   }
 }
 @media (max-width: 768px) {

@@ -233,11 +233,11 @@ public class MasteryAggregationService {
         Map<Long, Set<String>> result = new HashMap<>();
         for (List<Long> uBatch : partition(userIds, IN_CHUNK)) {
             for (UserQid row : practiceRecordMapper.selectDistinctQidsByUsers(uBatch, since)) {
-                if (row.getUserId() == null || row.getQId() == null) {
+                if (row.userId() == null || row.qId() == null) {
                     continue;
                 }
-                result.computeIfAbsent(row.getUserId(), key -> new HashSet<>())
-                        .add(row.getQId());
+                result.computeIfAbsent(row.userId(), key -> new HashSet<>())
+                        .add(row.qId());
             }
         }
         return result;

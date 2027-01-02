@@ -16,21 +16,20 @@ export type ResolvedTheme = "glass" | "glass-dark";
 export interface ThemeOption {
   key: ThemePref;
   label: string;
-  description: string;
 }
 
 /** 三档顺序：浅 → 深 → 跟随（与 macOS/Windows 外观设置一致） */
 export const THEME_OPTIONS: ThemeOption[] = [
-  { key: "light", label: "浅色", description: "冷雾蓝灰，白天与投影环境" },
-  { key: "dark", label: "深色", description: "石墨蓝黑，夜间与演示" },
-  { key: "system", label: "跟随系统", description: "随设备外观自动切换" },
+  { key: "light", label: "浅色" },
+  { key: "dark", label: "深色" },
+  { key: "system", label: "跟随系统" },
 ];
 
 const STORAGE_KEY = "zhixue-theme";
 const MEDIA_QUERY = "(prefers-color-scheme: dark)";
 const META_COLOR: Record<ResolvedTheme, string> = {
-  glass: "#d7e0ec",
-  "glass-dark": "#080d17",
+  glass: "#f6f8fa",
+  "glass-dark": "#101720",
 };
 
 /** 旧值 → 新偏好（兼容 V3.0 的 glass / glass-dark） */

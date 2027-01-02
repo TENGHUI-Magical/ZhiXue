@@ -126,10 +126,7 @@ class PortraitServiceTest {
     }
 
     private ErrorTypeAgg errorAgg(String type, int cnt) {
-        ErrorTypeAgg agg = new ErrorTypeAgg();
-        agg.setErrorType(type);
-        agg.setCnt(cnt);
-        return agg;
+        return new ErrorTypeAgg(type, cnt);
     }
 
     private StudentErrorRecord confirmed(String kpId, String qId, String errorType,
@@ -388,9 +385,7 @@ class PortraitServiceTest {
         k11.setSeveritySum(1.0);
         when(practiceRecordMapper.aggregateByUserKp(anyList(), any(), anyDouble(), any(), any()))
                 .thenReturn(List.of(k10, k11));
-        ErrorTypeAgg confusion = new ErrorTypeAgg();
-        confusion.setErrorType("CONCEPT_CONFUSION");
-        confusion.setCnt(2);
+        ErrorTypeAgg confusion = errorAgg("CONCEPT_CONFUSION", 2);
         when(practiceRecordMapper.aggregateErrorType(anyList(), any(), any()))
                 .thenReturn(List.of(confusion));
 

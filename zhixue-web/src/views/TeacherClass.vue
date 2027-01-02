@@ -3,7 +3,6 @@
     <div class="page-head">
       <div>
         <h2>班级学情</h2>
-        <p class="sub">按练习量、掌握度或活跃时间查看学生记录。</p>
       </div>
       <div class="head-actions">
         <el-select v-model="sort" size="small" class="sort-select" aria-label="学生列表排序" @change="load">
@@ -16,10 +15,9 @@
       </div>
     </div>
 
-    <el-card class="class-brief course-summary" shadow="never">
+    <el-card v-if="!loading && !error && records.length" class="class-brief course-summary" shadow="never">
       <div class="brief-main">
         <div class="brief-copy">
-          <div class="brief-eyebrow">跟进建议</div>
           <h3 class="brief-title">{{ classTitle }}</h3>
           <p class="brief-sub">{{ classSub }}</p>
           <el-button v-if="attentionStudent" link type="primary" @click="openDetail(attentionStudent)">
@@ -65,7 +63,7 @@
             <template #default="{ row }">{{ row.planDone ?? 0 }} / {{ row.planTotal ?? 0 }}</template>
           </el-table-column>
           <el-table-column label="最近活跃" width="160" show-overflow-tooltip>
-            <template #default="{ row }">{{ shortTime(row.lastActiveAt) }}</template>
+            <template #default="{ row }">{{ displayTime(row.lastActiveAt, '暂无活跃') }}</template>
           </el-table-column>
           <el-table-column label="操作" width="90" fixed="right">
             <template #default="{ row }">
@@ -75,14 +73,7 @@
             </template>
           </el-table-column>
         </el-table>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </el-card>
 
       <div class="mobile-only mobile-list">
@@ -101,18 +92,11 @@
             <span><span class="meta-label">本周</span>{{ row.planDone ?? 0 }}/{{ row.planTotal ?? 0 }}</span>
           </div>
           <div class="mobile-foot">
-            <span class="muted">{{ shortTime(row.lastActiveAt) }}</span>
+            <span class="muted">{{ displayTime(row.lastActiveAt, '暂无活跃') }}</span>
             <el-button type="primary" size="small" @click="openDetail(row)">学习记录</el-button>
           </div>
         </el-card>
-        <div class="pager">
-          <el-pagination
-            v-model:current-page="page"
-            :total="total"
-            layout="total, prev, pager, next"
-            @current-change="load"
-          />
-        </div>
+        <ListPager v-model:page="page" :total="total" @change="load" />
       </div>
     </PageState>
 
@@ -124,7 +108,7 @@
       :class="['student-drawer', { 'glass-sheet': isMobile }]"
       append-to-body
     >
-      <div v-if="isMobile" class="sheet-grabber" aria-hidden="true"></div>
+      <div v-if="isMobile" class="sheet-grabber teacher-grabber" aria-hidden="true"></div>
       <PageState
         :loading="detailLoading"
         :error="detailError"
@@ -168,7 +152,11 @@
               <el-table-column label="用时" width="72">
                 <template #default="{ row }">{{ duration(row.costSeconds) }}</template>
               </el-table-column>
-              <el-table-column prop="createdAt" label="时间" width="150" show-overflow-tooltip />
+              <el-table-column label="时间" width="156">
+                <template #default="{ row }">
+                  <time :datetime="row.createdAt" :title="row.createdAt">{{ displayTime(row.createdAt) }}</time>
+                </template>
+              </el-table-column>
             </el-table>
           </div>
           <div class="mobile-only practice-cards">
@@ -194,19 +182,11 @@
                 <span><span class="meta-label">参考答案</span>{{ answerText(row.correctAnswer) }}</span>
               </div>
               <div class="practice-meta">
-                <span><span class="meta-label">时间</span>{{ row.createdAt }}</span>
+                <span><span class="meta-label">时间</span>{{ displayTime(row.createdAt) }}</span>
               </div>
             </div>
           </div>
-          <div class="pager">
-            <el-pagination
-              v-model:current-page="practicePage"
-              :page-size="10"
-              :total="detail.practices.total"
-              layout="total, prev, pager, next"
-              @current-change="loadDetail"
-            />
-          </div>
+          <ListPager v-model:page="practicePage" :total="detail.practices.total" @change="loadDetail" />
 
           <div class="section-label">知识点掌握度</div>
           <div v-if="detail.kpMastery.length" class="kp-list">
@@ -226,7 +206,7 @@
               </el-tag>
               <span class="error-kp">{{ err.kpId }} {{ err.kpName || "" }}</span>
               <span class="muted">{{ err.errorType || "—" }}</span>
-              <span class="muted">{{ err.createdAt }}</span>
+              <span class="muted">{{ displayTime(err.createdAt) }}</span>
             </div>
           </div>
           <div v-else class="muted">暂无错题记录</div>
@@ -237,14 +217,18 @@
 </template>
 
 <script setup lang="ts">
+import { useDetailQuery } from "../composables/useDetailQuery";
+import { useCsvExport } from "../composables/useCsvExport";
+import { LIST_PAGE_SIZE, usePagedQuery } from "../composables/usePagedQuery";
+import { displayTime, duration, pct } from "../utils/format";
 import { computed, onMounted, ref } from "vue";
+import ListPager from "../components/ListPager.vue";
 import PageState from "../components/PageState.vue";
 import { DEFAULT_COURSE_ID } from "../api/diagnosis";
 import {
   exportClassLearning,
   getStudentLearningRecords,
   listCourseStudents,
-  type StudentLearningRecord,
   type TeacherStudentItem
 } from "../api/teacherStudent";
 import { ElMessage } from "element-plus";
@@ -253,32 +237,25 @@ import { useIsMobile } from "../composables/useBreakpoint";
 /** 手机（<768）：详情抽屉改为底部 Sheet，桌面保持右侧抽屉 */
 const isMobile = useIsMobile();
 
-const records = ref<TeacherStudentItem[]>([]);
-const total = ref(0);
-const page = ref(1);
-const size = ref(10);
 const sort = ref("lastActiveDesc");
-const loading = ref(false);
-const error = ref("");
-const exporting = ref(false);
+const { page, records, total, loading, error, load } = usePagedQuery(
+  params => listCourseStudents({ ...params, courseId: DEFAULT_COURSE_ID, sort: sort.value }),
+  "学生列表加载失败"
+);
 
-/** 导出班级学情 CSV（完整结果，非当前分页）；下载由 downloadCsv 触发浏览器保存 */
-const onExport = async () => {
-  exporting.value = true;
-  try {
-    await exportClassLearning(DEFAULT_COURSE_ID, sort.value);
-    ElMessage.success("已导出班级学情 CSV");
-  } catch {
-    // downloadCsv 已按业务 code 提示，这里只需止住未处理拒绝
-  } finally {
-    exporting.value = false;
-  }
-};
+const { exporting, onExport } = useCsvExport(
+  () => exportClassLearning(DEFAULT_COURSE_ID, sort.value),
+  () => ElMessage.success("已导出班级学情 CSV")
+);
 
-const drawerVisible = ref(false);
-const detailLoading = ref(false);
-const detailError = ref("");
-const detail = ref<StudentLearningRecord | null>(null);
+const {
+  drawerVisible, detailLoading, detailError, detail, openDetail: showStudent, loadDetail: loadStudent
+} = useDetailQuery(
+  (userId: number, page: number) => getStudentLearningRecords(userId, {
+    courseId: DEFAULT_COURSE_ID, page, size: LIST_PAGE_SIZE
+  }),
+  "学习记录加载失败"
+);
 const selectedUserId = ref<number | null>(null);
 const practicePage = ref(1);
 
@@ -307,85 +284,27 @@ const classTitle = computed(() => {
   if (!needsAttention.value) return "本页学生整体掌握良好";
   return `本页掌握度最低：${attentionStudent.value.displayName || "学生"}`;
 });
-const shortTime = (value?: string | null) => (value ? value.slice(0, 16).replace("T", " ") : "暂无活跃");
 const classSub = computed(() => {
   const row = attentionStudent.value;
   if (!row) return "学生完成练习或打卡后，这里会给出本页最需要关注的人。";
   if (!needsAttention.value) {
     return `本页最低掌握度 ${pct(row.avgMastery)}；暂无低于 ${pct(ATTENTION_THRESHOLD)} 的学生，建议继续观察样本。`;
   }
-  return `掌握度 ${pct(row.avgMastery)} · 练习 ${row.practiceCount ?? 0} 次 · 最近 ${shortTime(row.lastActiveAt)}`;
+  return `掌握度 ${pct(row.avgMastery)} · 练习 ${row.practiceCount ?? 0} 次 · 最近 ${displayTime(row.lastActiveAt, '暂无活跃')}`;
 });
-
-const pct = (value?: number | null) =>
-  typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
-
-const duration = (seconds?: number | null) => {
-  if (typeof seconds !== "number" || seconds <= 0) return "—";
-  if (seconds < 60) return `${seconds} 秒`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分`;
-  return `${Math.floor(seconds / 3600)} 小时`;
-};
 
 /** 作答字段可能为 null 或空白串，统一按“缺失”展示，避免出现空单元格 */
 const answerText = (value?: string | null) => (value ?? "").trim() || "—";
 
-let loadSeq = 0;
-const load = async () => {
-  const seq = ++loadSeq;
-  loading.value = true;
-  error.value = "";
-  try {
-    const data = await listCourseStudents({
-      courseId: DEFAULT_COURSE_ID,
-      page: page.value,
-      size: size.value,
-      sort: sort.value
-    });
-    if (seq !== loadSeq) return;
-    records.value = data.records ?? [];
-    total.value = data.total ?? 0;
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "学生列表加载失败";
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
-};
-
-
-let detailSeq = 0;
-const loadDetail = async () => {
-  if (selectedUserId.value == null) return;
-  const seq = ++detailSeq;
-  const userId = selectedUserId.value;
-  const pageNo = practicePage.value;
-  detailLoading.value = true;
-  detailError.value = "";
-  try {
-    const data = await getStudentLearningRecords(userId, {
-      courseId: DEFAULT_COURSE_ID,
-      page: pageNo,
-      size: 10
-    });
-    // 快速切换学生/翻页时，先发请求可能后返回，只认最新一次
-    if (seq !== detailSeq) return;
-    detail.value = data;
-  } catch (e) {
-    if (seq !== detailSeq) return;
-    detailError.value = (e as Error).message || "学习记录加载失败";
-  } finally {
-    if (seq === detailSeq) detailLoading.value = false;
-  }
+const loadDetail = () => {
+  if (selectedUserId.value != null) return loadStudent(selectedUserId.value, practicePage.value);
 };
 
 const openDetail = (row: TeacherStudentItem) => {
   if (row.userId == null) return;
   selectedUserId.value = row.userId;
   practicePage.value = 1;
-  detail.value = null;
-  drawerVisible.value = true;
-  loadDetail();
+  void showStudent(row.userId, practicePage.value);
 };
 
 onMounted(load);
@@ -395,7 +314,6 @@ onMounted(load);
 .sort-select {
   width: 128px;
 }
-/* B 层焦点卡：页级结论带 24px + 近实底 + 高一档阴影（父层已模糊，卡内不再叠 backdrop-filter） */
 .class-brief {
   margin-bottom: 16px;
 }
@@ -405,15 +323,7 @@ onMounted(load);
 .table-card {
   border-radius: var(--app-radius-md);
 }
-.table-card :deep(.el-table th.el-table__cell) {
-  background: transparent;
-  color: var(--app-text-muted);
-  font-weight: 600;
-  border-bottom: 1px solid var(--app-hairline);
-}
 .pager {
-  display: flex;
-  justify-content: flex-end;
   padding-top: 12px;
 }
 .section-label {
@@ -474,12 +384,6 @@ onMounted(load);
   color: var(--app-text-muted);
   font-size: var(--app-fs-xs);
 }
-.mobile-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
 .mobile-meta {
   display: flex;
   flex-wrap: wrap;
@@ -494,27 +398,8 @@ onMounted(load);
   font-size: var(--app-fs-xs);
 }
 .mobile-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  gap: 0;
   margin-top: 8px;
-}
-.desktop-only {
-  display: block;
-}
-.mobile-only {
-  display: none;
-}
-.mobile-list {
-  flex-direction: column;
-  gap: 12px;
-}
-/* C 层数据卡：手机 16px 圆角 + 发丝边 + 轻阴影，标签与值同行 */
-.mobile-list .mobile-card {
-  border-radius: var(--app-radius-lg);
-  border-color: var(--app-hairline);
-  background: var(--app-surface);
-  box-shadow: var(--app-shadow-sm);
 }
 /* 详情抽屉内：手机把作答明细表格换成卡片 */
 .practice-cards {
@@ -549,22 +434,6 @@ onMounted(load);
   color: var(--app-text-secondary);
   font-size: var(--app-fs-sm);
   overflow-wrap: anywhere;
-}
-/* 底部 Sheet 抓手：仅手机渲染，纯装饰 */
-.sheet-grabber {
-  width: 40px;
-  height: 4px;
-  margin: -4px auto 14px;
-  border-radius: var(--app-radius-full);
-  background: var(--app-border-strong);
-}
-@media (max-width: 1024px) {
-  .desktop-only {
-    display: none;
-  }
-  .mobile-only {
-    display: flex;
-  }
 }
 @media (max-width: 768px) {
   .page-head {

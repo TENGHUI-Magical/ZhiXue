@@ -2,6 +2,7 @@ package com.zhixue.diagnosis.service;
 
 import com.zhixue.course.entity.KnowledgePoint;
 import com.zhixue.diagnosis.config.AiClientProperties;
+import com.zhixue.diagnosis.config.AiWebClientConfig;
 import com.zhixue.diagnosis.dto.ExplainRequest;
 import com.zhixue.diagnosis.entity.StudentErrorRecord;
 import org.junit.jupiter.api.AfterEach;
@@ -19,8 +20,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class ExplanationPropertyTest {
     private final ObjectMapper json = new ObjectMapper();
     private final ExplainCacheService cache = new ExplainCacheService(null, json);
+    private final AiClientProperties ai = new AiClientProperties("http://127.0.0.1:1", 1, "");
     private final RagExplainService service = new RagExplainService(null, null, null,
-            new AiClientProperties("http://127.0.0.1:1", 1, ""), json, null, cache, null, null, 30);
+            ai, new AiWebClientConfig(ai).aiWebClient(), json, null, cache, null, null, 30);
 
     @AfterEach
     void close() {
@@ -34,13 +36,13 @@ class ExplanationPropertyTest {
                 int last = first + count - 1;
                 Set<Integer> expected = count > 500 ? Set.of()
                         : IntStream.rangeClosed(first, last).boxed().collect(Collectors.toSet());
-                assertEquals(expected, service.pageNumbers("P" + first + "-" + last));
-                assertEquals(expected, service.pageNumbers("第" + last + "-" + first + "页"));
+                assertEquals(expected, ExplanationEvents.pageNumbers("P" + first + "-" + last));
+                assertEquals(expected, ExplanationEvents.pageNumbers("第" + last + "-" + first + "页"));
             }
         }
         for (String digits : List.of("10000", "999999", "2147483647", "9".repeat(30))) {
             for (String range : List.of(digits, "1-" + digits, digits + "-2")) {
-                assertEquals(Set.of(12), service.pageNumbers("KP0201 P12 和 P" + range), range);
+                assertEquals(Set.of(12), ExplanationEvents.pageNumbers("KP0201 P12 和 P" + range), range);
             }
         }
     }

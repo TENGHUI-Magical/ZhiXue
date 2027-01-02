@@ -133,3 +133,38 @@ def test_embedding_and_profile_budgets_include_separators_and_title_weights():
                     RagMapRankRequest(text="查询测试文本", profiles=profiles)
             else:
                 assert len(RagMapRankRequest(text="查询测试文本", profiles=profiles).profiles) == 11
+
+
+@pytest.mark.parametrize("mode", ["sparse", "inverted", "python"])
+def test_only_numpy_without_scipy_keeps_an_inverted_index(monkeypatch, mode):
+    if mode == "python":
+        monkeypatch.setattr(vi, "_np", None)
+    elif vi._np is None:
+        pytest.skip("需要 numpy")
+    elif mode == "inverted":
+        monkeypatch.setattr(vi, "_sparse_module", lambda: None)
+    else:
+        pytest.importorskip("scipy")
+    index = vi.VectorIndex()
+    rows = [vi.Chunk(str(i), str(i), "", 1, None, "", text)
+            for i, text in enumerate(["事务的隔离性", "关系数据库", "事务的原子性"])]
+    index.add(rows, [vi._hash_vector(row.content) for row in rows], "hash-bigram")
+    assert bool(index._stats.get("gram_docs")) == (mode == "inverted")
+    assert [h.chunk for h in index.search("事务的隔离性", threshold=0)][:1] == rows[:1]
+
+
+@pytest.mark.parametrize("pure", [True, False])
+def test_mutating_encoder_output_cannot_change_published_scores_or_saved_index(monkeypatch, tmp_path, pure):
+    if pure:
+        monkeypatch.setattr(vi, "_np", None)
+    monkeypatch.setattr(vi, "embed_texts", lambda _: ([[1., 0.]], "bge"))
+    chunk = vi.Chunk("K#1", "K", "", 1, None, "", "关系模型")
+    vector = [1., 0.]
+    index = vi.VectorIndex()
+    index.add([chunk], [vector], "bge")
+    expected = index.search("事务", threshold=0)
+    assert expected[0].vector_score == 1
+    vector[:] = [0., 1.]
+    assert index.search("事务", threshold=0) == expected
+    index.save(tmp_path)
+    assert vi.VectorIndex.load(tmp_path).search("事务", threshold=0) == expected

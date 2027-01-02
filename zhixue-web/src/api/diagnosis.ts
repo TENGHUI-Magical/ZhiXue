@@ -254,25 +254,13 @@ export const streamExplain = async (
       signal: controller.signal
     });
     traceId = response.headers.get("x-trace-id") ?? undefined;
-    const jsonBody = async (): Promise<ExplainErrorBody | null> =>
-      (await response.json().catch(() => null)) as ExplainErrorBody | null;
-
-    if (!response.ok || !response.body) {
-      const body = await jsonBody();
+    // 业务错误可能仍为 HTTP 200，必须统一读取错误信封，不能交给 SSE 解析。
+    if (!response.ok || !response.body || !(response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+      const body = await response.json().catch(() => null) as ExplainErrorBody | null;
       if (onUnauthorized(body)) return;
       throw new ApiError(
         typeof body?.code === "number" ? body.code : ErrorCode.AI_FAILED,
-        body?.message ?? `讲解请求失败（HTTP ${response.status}）`,
-        traceId
-      );
-    }
-    // 参数校验失败时后端返回 200 + application/json，不能按 SSE 流解析
-    if (!(response.headers.get("content-type") ?? "").includes("text/event-stream")) {
-      const body = await jsonBody();
-      if (onUnauthorized(body)) return;
-      throw new ApiError(
-        typeof body?.code === "number" ? body.code : ErrorCode.AI_FAILED,
-        body?.message ?? "讲解服务返回了非流式响应，请重试",
+        body?.message ?? (!response.ok || !response.body ? `讲解请求失败（HTTP ${response.status}）` : "讲解服务返回了非流式响应，请重试"),
         traceId
       );
     }
@@ -280,11 +268,13 @@ export const streamExplain = async (
     reader = response.body.getReader();
     const decoder = new TextDecoder("utf-8");
     let buffer = "";
+    let terminal = false;
     const deliver = (frame: string) => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || terminal) return;
       try {
         parseSseFrame(frame, (event, data) => {
           if (event === "meta" && typeof data.explainId === "string" && data.explainId.trim()) started = true;
+          terminal = event === "done" || event === "error";
           onFrame(event, data);
         });
       } catch {
@@ -304,6 +294,11 @@ export const streamExplain = async (
       const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() ?? "";
       frames.forEach(deliver);
+      // 终态由有效事件确定。代理延迟关闭或重置连接时，已送达的正文和拦截提示仍然有效。
+      if (terminal && !controller.signal.aborted) {
+        void reader.cancel().catch(() => undefined);
+        return;
+      }
     }
     // cancel 也可能正常结束 read。拒绝把这个结尾当成已完整送达的尾帧。
     if (controller.signal.aborted) throw controller.signal.reason;

@@ -103,6 +103,24 @@ def test_generation_semaphore_is_rebuilt_per_event_loop() -> None:
 
 # ---- P1-4：无标点长流 buf 有硬上界，且内容不丢 ----
 
+@pytest.mark.parametrize("mark", ["。", "！", "？", "!", "?", "；", ";", "\n"])
+def test_complete_sentence_does_not_wait_for_next_packet(mark):
+    async def run():
+        consumed = []
+
+        async def packets():
+            yield "先核对" + mark + "接"
+            consumed.append(True)
+            yield "着检查。"
+
+        guarded = rag_service._guard_pages(rag_service._buffered(packets()), None)
+        assert await anext(guarded) == "先核对" + mark
+        assert not consumed
+        assert [s async for s in guarded] == ["接着检查。"]
+
+    asyncio.run(run())
+
+
 def test_guard_pages_caps_buffer_without_losing_content() -> None:
     async def run() -> list[str]:
         async def source():

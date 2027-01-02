@@ -83,7 +83,7 @@ public class DiagnosisController {
     }
 
     /**
-     * 轮询 OCR 任务（契约 §3.1：GET /api/error/tasks/{taskId}），前端 2 秒间隔。
+     * 轮询 OCR 任务（契约 §3.1：GET /api/error/tasks/{taskId}），查询节奏由客户端控制。
      */
     @GetMapping("/error/tasks/{taskId}")
     public ApiResponse<OcrTaskView> ocrTask(@PathVariable String taskId) {

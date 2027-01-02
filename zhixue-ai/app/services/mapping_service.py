@@ -10,6 +10,8 @@ import logging
 import math
 import re
 import threading
+from operator import mul
+from typing import Sequence
 
 from app.config import settings
 from app.schemas import RagMapProfile
@@ -19,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 _PROFILE_CACHE_LOCK = threading.Lock()
 _PROFILE_CACHE_KEY: str | None = None
-_PROFILE_CACHE_VECTORS: list[list[float]] = []
+_PROFILE_CACHE_VECTORS: tuple[tuple[float, ...], ...] = ()
 _PROFILE_CACHE_MODE = "unavailable"
 _TRACE_ID_ALLOWED = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -51,7 +53,7 @@ def _cache_key(profiles: list[RagMapProfile]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def _profile_vectors(profiles: list[RagMapProfile]) -> tuple[list[list[float]], str]:
+def _profile_vectors(profiles: list[RagMapProfile]) -> tuple[Sequence[Sequence[float]], str]:
     global _PROFILE_CACHE_KEY, _PROFILE_CACHE_VECTORS, _PROFILE_CACHE_MODE
     key = _cache_key(profiles)
     with _PROFILE_CACHE_LOCK:
@@ -63,10 +65,11 @@ def _profile_vectors(profiles: list[RagMapProfile]) -> tuple[list[list[float]], 
                 or any(len(row) != len(vectors[0]) or not any(row)
                        or not all(map(math.isfinite, row)) for row in vectors)):
             return vectors, mode
+        # 保存不可变副本，后续每道题无需再逐元素验证整套课程画像。
+        _PROFILE_CACHE_VECTORS = tuple(tuple(row) for row in vectors)
         _PROFILE_CACHE_KEY = key
-        _PROFILE_CACHE_VECTORS = vectors
         _PROFILE_CACHE_MODE = mode
-        return vectors, mode
+        return _PROFILE_CACHE_VECTORS, mode
 
 
 def _semantic_text(text: str) -> str:
@@ -98,7 +101,8 @@ def rank(text: str, profiles: list[RagMapProfile], trace_id: str | None = None) 
         return {"mode": "unavailable", "scores": []}
 
     query_vector = query_vectors[0]
-    if profile_mode == "bge" and (not any(query_vector) or not all(map(any, profile_vectors))):
+    validated = profile_vectors is _PROFILE_CACHE_VECTORS
+    if profile_mode == "bge" and (not any(query_vector) or (not validated and not all(map(any, profile_vectors)))):
         logger.warning("语义映射返回零向量 traceId=%s", trace)
         return {"mode": "unavailable", "scores": []}
     if any(len(vector) != len(query_vector) for vector in profile_vectors):
@@ -108,15 +112,15 @@ def rank(text: str, profiles: list[RagMapProfile], trace_id: str | None = None) 
                 _PROFILE_CACHE_KEY = None
         logger.warning("语义映射向量维度不一致 traceId=%s", trace)
         return {"mode": "unavailable", "scores": []}
-    if any(not math.isfinite(value) for vector in [query_vector, *profile_vectors]
-           for value in vector):
+    if not all(map(math.isfinite, query_vector)) or (
+            not validated and any(not all(map(math.isfinite, row)) for row in profile_vectors)):
         logger.warning("语义映射向量含非有限值 traceId=%s", trace)
         return {"mode": "unavailable", "scores": []}
 
     scores = []
     for profile, vector in zip(profiles, profile_vectors):
         try:
-            cosine = math.fsum(left * right for left, right in zip(query_vector, vector))
+            cosine = math.fsum(map(mul, query_vector, vector))
         except (OverflowError, ValueError):
             logger.warning("语义映射余弦计算无效 traceId=%s kpId=%s", trace, profile.kpId)
             return {"mode": "unavailable", "scores": []}

@@ -1,10 +1,8 @@
 package com.zhixue.system.controller;
 
 import com.zhixue.common.api.ApiResponse;
-import com.zhixue.diagnosis.config.AiClientProperties;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -53,33 +51,12 @@ public class SystemController {
     private volatile Health cachedHealth;
     private volatile long cachedAtNanos;
 
-    @Autowired
     public SystemController(JdbcTemplate jdbcTemplate,
                             RedisConnectionFactory redisConnectionFactory,
-                            AiClientProperties aiClientProperties) {
-        this(jdbcTemplate, redisConnectionFactory,
-                buildAiWebClient(aiClientProperties));
-    }
-
-    /** 构建带超时的 WebClient（P0 修复：连接 2s / 响应 10s）。 */
-    private static WebClient buildAiWebClient(AiClientProperties props) {
-        var httpClient = reactor.netty.http.client.HttpClient.create()
-                .option(io.netty.channel.ChannelOption.CONNECT_TIMEOUT_MILLIS, 2000)
-                .responseTimeout(Duration.ofSeconds(10));
-        return WebClient.builder()
-                .baseUrl(props.baseUrl())
-                .clientConnector(new org.springframework.http.client.reactive.ReactorClientHttpConnector(httpClient))
-                .defaultHeader("X-Internal-Token", props.internalToken() == null ? "" : props.internalToken())
-                .build();
-    }
-
-    /** 测试用构造：允许注入已 mock 的 WebClient，避免真实网络探测。 */
-    SystemController(JdbcTemplate jdbcTemplate,
-                     RedisConnectionFactory redisConnectionFactory,
-                     WebClient webClient) {
+                            WebClient aiWebClient) {
         this.jdbcTemplate = jdbcTemplate;
         this.redisConnectionFactory = redisConnectionFactory;
-        this.webClient = webClient;
+        this.webClient = aiWebClient;
     }
 
     /**

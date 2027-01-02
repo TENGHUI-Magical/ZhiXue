@@ -7,6 +7,7 @@ import com.zhixue.course.entity.QuestionBank;
 import com.zhixue.course.service.KnowledgePointService;
 import com.zhixue.course.service.QuestionBankService;
 import com.zhixue.diagnosis.config.AiClientProperties;
+import com.zhixue.diagnosis.config.AiWebClientConfig;
 import com.zhixue.diagnosis.controller.DiagnosisController;
 import com.zhixue.diagnosis.entity.StudentErrorRecord;
 import com.zhixue.diagnosis.mapper.AiGenerationLogMapper;
@@ -62,7 +63,8 @@ class StreamPropertyTest {
         when(bank.getById("Q")).thenReturn(question);
         when(limiter.acquire(2L)).thenReturn(new ExplainRateLimiter.Decision(true, 0L));
         var client = new AiClientProperties("http://127.0.0.1:" + port, 10, "fixture");
-        service = new RagExplainService(points, errors, bank, client, new ObjectMapper(),
+        service = new RagExplainService(points, errors, bank, client,
+                new AiWebClientConfig(client).aiWebClient(), new ObjectMapper(),
                 mock(AiGenerationLogMapper.class), cache, mock(PracticeRecordMapper.class), mock(PortraitService.class), 30);
         var controller = new DiagnosisController(mock(KpMappingService.class), service,
                 mock(RecommendationService.class), mock(OcrService.class), limiter, mock(ExplainQueryService.class));
@@ -107,6 +109,7 @@ class StreamPropertyTest {
         // 仅手动触发已注册的定时回调。真实 TCP、WebClient、SseEmitter 和 MVC 协商保持不变。
         var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var tick = new AtomicReference<Runnable>();
+        var header = new AtomicReference<String>();
         var started = new AtomicReference<CountDownLatch>();
         var release = new AtomicReference<CountDownLatch>();
         var timer = mock(ScheduledThreadPoolExecutor.class);
@@ -121,6 +124,7 @@ class StreamPropertyTest {
         server.createContext("/api/rag/explain", exchange -> {
             try (exchange) {
                 exchange.getRequestBody().readAllBytes();
+                header.set(exchange.getRequestHeaders().getFirst("X-Internal-Token"));
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
                 exchange.sendResponseHeaders(200, 0);
                 started.get().countDown();
@@ -146,6 +150,7 @@ class StreamPropertyTest {
                 String body = explain(mvc, () -> {
                     try {
                         assertTrue(started.get().await(6, TimeUnit.SECONDS), "讲解未抵达模拟上游");
+                        assertEquals("fixture", header.get());
                         assertNotNull(tick.get());
                         for (int i = 0; i < count; i++) tick.get().run();
                     } catch (InterruptedException e) {

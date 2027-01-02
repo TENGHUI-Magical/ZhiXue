@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>找题练习</h2>
-        <p class="sub">输入知识点名称或编号，模糊搜索后选题开练。</p>
+        <p class="sub">搜索知识点，选题练习。</p>
       </div>
     </div>
 
@@ -11,7 +11,7 @@
       <el-input
         v-model="keyword"
         class="finder-input"
-        placeholder="例如：连接、关系模型、KP0304"
+        placeholder="输入知识点名称或编号，例如 SQL、KP0304"
         aria-label="搜索知识点"
         clearable
       />
@@ -19,18 +19,8 @@
       <div v-if="loadingMeta" class="finder-state">加载知识点中…</div>
       <el-alert v-else-if="metaError" :title="metaError" type="error" :closable="false" show-icon />
       <template v-else>
-        <div v-if="!keyword.trim()" class="finder-state">
-          <p class="state-title">输入关键词开始搜索；也可以直接选一个常见知识点。</p>
-          <div class="chip-row">
-            <button v-for="word in SUGGESTIONS" :key="word" type="button" class="chip" @click="keyword = word">
-              {{ word }}
-            </button>
-          </div>
-        </div>
-
-        <div v-else-if="!matched.length" class="finder-state finder-empty">
-          <p class="state-title">没有找到匹配的知识点</p>
-          <p class="state-note">换个词试试：用更短的词或教材用语，例如“连接”“范式”。</p>
+        <div v-if="!matched.length" class="finder-state" :class="{ 'finder-empty': keyword.trim() }">
+          <p class="state-title">{{ keyword.trim() ? "未找到知识点，换个词试试。" : "常用关键词" }}</p>
           <div class="chip-row">
             <button v-for="word in SUGGESTIONS" :key="word" type="button" class="chip" @click="keyword = word">
               {{ word }}
@@ -44,6 +34,7 @@
             :key="item.id"
             type="button"
             :class="['kp-result', { active: item.id === selectedKpId }]"
+            :aria-pressed="item.id === selectedKpId"
             @click="selectKp(item.id)"
           >
             <span class="kp-name">{{ item.id }} {{ item.name }}</span>
@@ -73,7 +64,7 @@
               @click="startPractice(question)"
             >
               <span class="q-type">{{ question.questionType || "题目" }}</span>
-              <span v-if="layerOf(question)" class="q-layer" :class="layerClass(question)">{{ layerLabel(question) }}</span>
+              <span v-if="layerOf(question)" class="q-layer" :class="layerClass(question)">{{ layerLabel(layerOf(question), '') }}</span>
               <span class="q-diff">难度 {{ question.difficulty ?? "-" }}</span>
               <span class="q-text">{{ question.questionText }}</span>
             </button>
@@ -84,20 +75,21 @@
 
     <QuestionPracticeDrawer
       v-model="practiceVisible"
-      :q-id="practiceQId"
+      :q-id="practice.qId"
       :kp-id="selectedKpId"
-      @completed="practiceVisible = false"
     />
   </div>
 </template>
 
 <script setup lang="ts">
+import { useLatestQuery } from "../composables/useLatestQuery";
+import { usePracticeDrawer } from "../composables/usePracticeDrawer";
+import { chapterIndex } from "../utils/studySummary";
+import { layerLabel } from "../utils/format";
 import { computed, onMounted, ref, watch } from "vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import {
-  getKnowledgeGraph,
-  listChapters,
-  listCourses,
+  loadCourseGraph,
   listQuestionsByKp,
   type Chapter,
   type GraphNode,
@@ -109,11 +101,6 @@ const SUGGESTIONS = ["SQL", "连接", "关系模型", "范式", "视图"];
 /** 题目卡片的三层表达：题目接口只给 difficulty（1—3），按难度映射到项目既有的
  *  CONSOLIDATE / VARIANT / ADVANCE 语义，仅用于左边框与标签的视觉分层，不参与筛选或业务判断。 */
 type PracticeLayer = "CONSOLIDATE" | "VARIANT" | "ADVANCE";
-const LAYER_LABELS: Record<PracticeLayer, string> = {
-  CONSOLIDATE: "同点巩固",
-  VARIANT: "变式迁移",
-  ADVANCE: "进阶挑战"
-};
 const layerOf = (question: QuestionBrief): PracticeLayer | null => {
   const level = question.difficulty;
   if (typeof level !== "number") return null;
@@ -125,30 +112,18 @@ const layerClass = (question: QuestionBrief) => {
   const layer = layerOf(question);
   return layer ? `q-layer--${layer.toLowerCase()}` : "";
 };
-const layerLabel = (question: QuestionBrief) => {
-  const layer = layerOf(question);
-  return layer ? LAYER_LABELS[layer] : "";
-};
 
 const keyword = ref("");
 const kps = ref<GraphNode[]>([]);
 const chapters = ref<Chapter[]>([]);
-const loadingMeta = ref(false);
-const metaError = ref("");
+const { loading: loadingMeta, error: metaError, run } = useLatestQuery("知识点加载失败");
 const questionsByKp = ref<Map<string, QuestionBrief[]>>(new Map());
 const questionErrors = ref<Record<string, string>>({});
 const selectedKpId = ref("");
-const practiceVisible = ref(false);
-const practiceQId = ref("");
-const inFlight = new Set<string>();
+const { practice, practiceVisible, openPractice } = usePracticeDrawer();
+const inFlight = ref(new Set<string>());
 
-const chapterMeta = computed(() => {
-  const map = new Map<number, Chapter>();
-  for (const chapter of chapters.value) {
-    if (typeof chapter.chapterId === "number") map.set(chapter.chapterId, chapter);
-  }
-  return map;
-});
+const chapterMeta = computed(() => chapterIndex(chapters.value));
 
 const chapterNoLabel = (chapterId?: number) => {
   if (chapterId == null) return "章节待定";
@@ -172,8 +147,8 @@ const matchedKey = computed(() => matched.value.map((node) => node.id).join("|")
 
 const fetchQuestions = (ids: string[]) => {
   for (const id of ids.slice(0, 8)) {
-    if (!id || questionsByKp.value.has(id) || inFlight.has(id)) continue;
-    inFlight.add(id);
+    if (!id || questionsByKp.value.has(id) || inFlight.value.has(id)) continue;
+    inFlight.value.add(id);
     listQuestionsByKp(id, 50)
       .then((list) => {
         questionsByKp.value.set(id, list ?? []);
@@ -185,7 +160,7 @@ const fetchQuestions = (ids: string[]) => {
         questionsByKp.value.set(id, []);
       })
       .finally(() => {
-        inFlight.delete(id);
+        inFlight.value.delete(id);
       });
   }
 };
@@ -199,7 +174,10 @@ const retryQuestions = () => {
 };
 
 watch(matchedKey, (key) => {
-  fetchQuestions(key ? key.split("|") : []);
+  const ids = key ? key.split("|") : [];
+  // 输入变化时保留仍命中的选择，失效的题单不能留在新结果下面。
+  if (!ids.includes(selectedKpId.value)) selectedKpId.value = "";
+  fetchQuestions(ids);
 });
 
 const selectedQuestions = computed(() => questionsByKp.value.get(selectedKpId.value) ?? []);
@@ -209,13 +187,15 @@ const questionError = computed(() => questionErrors.value[selectedKpId.value] ??
 const countText = (id?: string) => {
   if (!id) return "题量 -";
   const list = questionsByKp.value.get(id);
+  if (questionErrors.value[id]) return "加载失败";
+  if (!list && !inFlight.value.has(id)) return "点击查看题目";
   return list ? `题量 ${list.length}` : "题量 …";
 };
 
 const difficultyText = (id?: string) => {
   if (!id) return "难度 -";
   const list = questionsByKp.value.get(id);
-  if (!list) return "难度 …";
+  if (!list || questionErrors.value[id]) return "";
   const levels = list
     .map((question) => question.difficulty)
     .filter((level): level is number => typeof level === "number");
@@ -233,55 +213,23 @@ const selectKp = (id?: string) => {
 
 const startPractice = (question: QuestionBrief) => {
   if (!question.qId) return;
-  practiceQId.value = question.qId;
-  practiceVisible.value = true;
+  openPractice({ qId: question.qId });
 };
 
-const load = async () => {
-  loadingMeta.value = true;
-  metaError.value = "";
-  try {
-    const courses = await listCourses();
-    const courseId = courses[0]?.courseId ?? 1;
-    const [graph, chapterList] = await Promise.all([
-      getKnowledgeGraph(courseId),
-      listChapters(courseId).catch(() => [] as Chapter[])
-    ]);
-    kps.value = graph.nodes ?? [];
-    chapters.value = chapterList;
-  } catch (e) {
-    metaError.value = (e as Error).message || "知识点加载失败";
-  } finally {
-    loadingMeta.value = false;
-  }
-};
+const load = () => run(loadCourseGraph, ([graph, chapterList]) => {
+  kps.value = graph.nodes ?? [];
+  chapters.value = chapterList;
+});
 
 onMounted(load);
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
-.page-head h2 {
-  margin: 0;
-}
 .sub {
-  margin: 6px 0 0;
   color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
 }
-/* C 阅读承载面：搜索结果与题干列表是阅读主载体，近实底 + 发丝边，外层 24px */
-.el-card.finder-card {
-  margin-top: 16px;
-  border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-2xl);
-  background: color-mix(in srgb, var(--app-surface) 97%, transparent);
-  box-shadow: var(--app-shadow-sm);
-}
-.finder-input {
-  max-width: 560px;
-}
+.finder-card { max-width: 900px; margin: 0 auto; }
+.finder-input { width: 100%; }
 .finder-input :deep(.el-input__wrapper) {
   min-height: 44px;
   border-radius: var(--app-radius-md);
@@ -316,12 +264,12 @@ onMounted(load);
   min-height: 44px;
   padding: 0 14px;
   border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-pill);
+  border-radius: var(--app-radius-full);
   background: var(--app-surface-muted);
   color: var(--app-text-secondary);
   font-size: var(--app-fs-sm);
   cursor: pointer;
-  transition: transform var(--app-dur-fast) var(--app-ease-spring),
+  transition: transform var(--app-dur-fast) var(--app-ease-standard),
     background-color var(--app-dur-fast) var(--app-ease-standard),
     border-color var(--app-dur-fast) var(--app-ease-standard),
     color var(--app-dur-fast) var(--app-ease-standard);
@@ -331,36 +279,40 @@ onMounted(load);
   border-color: color-mix(in srgb, var(--app-primary) 40%, var(--app-border));
   background: var(--app-surface);
 }
-.chip:active {
-  transform: scale(0.97);
-}
-.kp-results {
+.kp-results,
+.question-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.kp-results {
   margin-top: 14px;
 }
 /* 子卡：18px 同心圆角，与 24px 外层形成层次 */
-.kp-result {
+.kp-result,
+.question-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px 10px;
-  align-items: center;
   min-height: 44px;
-  padding: 10px 14px;
   border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-inner);
+  border-radius: var(--app-radius-md);
   background: var(--app-surface);
   color: var(--app-text);
   font-size: var(--app-fs-sm);
   text-align: left;
   cursor: pointer;
-  transition: transform var(--app-dur-fast) var(--app-ease-spring),
+  transition: transform var(--app-dur-fast) var(--app-ease-standard),
     background-color var(--app-dur-fast) var(--app-ease-standard),
     border-color var(--app-dur-fast) var(--app-ease-standard),
     box-shadow var(--app-dur-fast) var(--app-ease-standard);
 }
+.kp-result {
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 10px 14px;
+}
 .kp-result:hover,
+.question-row:hover,
 .kp-result.active {
   border-color: color-mix(in srgb, var(--app-primary) 40%, var(--app-border));
 }
@@ -370,9 +322,6 @@ onMounted(load);
 .kp-result.active {
   background: var(--app-primary-soft);
   box-shadow: inset 3px 0 0 var(--app-primary);
-}
-.kp-result:active {
-  transform: scale(0.97);
 }
 .kp-name {
   flex: 1 1 240px;
@@ -395,38 +344,13 @@ onMounted(load);
   margin: 0 0 10px;
   font-size: var(--app-fs-lg);
 }
-.question-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
 .question-row {
-  display: flex;
   gap: 8px;
   align-items: flex-start;
   width: 100%;
-  min-height: 44px;
   padding: 10px 12px;
-  border: 1px solid var(--app-hairline);
   /* 左边框承担分层语义：低饱和语义色，不用霓虹 */
   border-left: 3px solid var(--app-border-strong);
-  border-radius: var(--app-radius-inner);
-  background: var(--app-surface);
-  color: var(--app-text);
-  font-size: var(--app-fs-sm);
-  text-align: left;
-  cursor: pointer;
-  transition: transform var(--app-dur-fast) var(--app-ease-spring),
-    background-color var(--app-dur-fast) var(--app-ease-standard),
-    border-color var(--app-dur-fast) var(--app-ease-standard),
-    box-shadow var(--app-dur-fast) var(--app-ease-standard);
-}
-.question-row:hover {
-  border-color: color-mix(in srgb, var(--app-primary) 40%, var(--app-border));
-  box-shadow: var(--app-shadow-sm);
-}
-.question-row:active {
-  transform: scale(0.97);
 }
 .question-row.q-layer--consolidate {
   border-left-color: color-mix(in srgb, var(--app-success) 60%, var(--app-border));
@@ -445,14 +369,14 @@ onMounted(load);
   flex: 0 0 auto;
   padding: 2px 8px;
   border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-pill);
+  border-radius: var(--app-radius-full);
   color: var(--app-text-secondary);
   font-size: var(--app-fs-xs);
 }
 .q-layer {
   flex: 0 0 auto;
   padding: 2px 8px;
-  border-radius: var(--app-radius-pill);
+  border-radius: var(--app-radius-full);
   font-size: var(--app-fs-xs);
   font-weight: 600;
 }
@@ -475,17 +399,7 @@ onMounted(load);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@media (hover: hover) and (pointer: fine) {
-  .chip:hover,
-  .kp-result:hover,
-  .question-row:hover {
-    transform: translateY(-1px);
-  }
-}
 @media (max-width: 768px) {
-  .finder-input {
-    max-width: none;
-  }
   /* iOS 聚焦自动放大：输入字号 ≥16px */
   .finder-input :deep(.el-input__inner) {
     font-size: 16px;

@@ -92,6 +92,16 @@ class KpMappingServiceTest {
         service = newService(SCORE_SCALE, CONFIRM_FLOOR, true);
     }
 
+    @Test
+    void mappingReadsOnlyRankingInputsAndSkipsInvalidText() {
+        // 题面无效时不读取整门课，正常映射也不能重新引入不参与打分的关键词表。
+        assertEquals("FAILED", service.match(request(" 短题 ", null)).decision());
+        verifyNoInteractions(knowledgePointService, aiMappingRankClient);
+        assertEquals(List.of("kpId", "name", "chapterId", "conceptText", "misconception"),
+                java.util.Arrays.stream(KpMatchProfile.class.getRecordComponents())
+                        .map(java.lang.reflect.RecordComponent::getName).toList());
+    }
+
     // ---------- 构造 helper ----------
 
     private KpMappingService newService(double scoreScale, double floor, boolean useMisconception) {
@@ -121,7 +131,7 @@ class KpMappingServiceTest {
 
     private KpMatchProfile profile(String kpId, String name, Long chapterId,
                                    String concept, String misconception) {
-        return new KpMatchProfile(kpId, name, chapterId, concept, misconception, List.of());
+        return new KpMatchProfile(kpId, name, chapterId, concept, misconception);
     }
 
     private MapRequest request(String text, Long chapterId) {
@@ -601,10 +611,8 @@ class KpMappingServiceTest {
     @Test
     @DisplayName("UT8 text 为 null 时直接 FAILED，不抛 NPE（画像非空，隔离出空值守卫）")
     void nullTextReturnsFailed() {
-        when(knowledgePointService.listMatchProfiles(COURSE_ID)).thenReturn(List.of(
-                profile("KP0203", "候选码", 2L, "候选码是能唯一标识元组的属性组。")));
-
         MapResult result = service.match(request(null, null));
+        verifyNoInteractions(knowledgePointService, aiMappingRankClient);
 
         assertEquals("FAILED", result.decision());
         assertNull(result.top1());
@@ -632,8 +640,8 @@ class KpMappingServiceTest {
     // ---------- 2026-11-05 增量：语料统计缓存与 hubness 诊断量 ----------
 
     @Test
-    @DisplayName("UT10 画像内容不变时复用语料统计，内容变化按指纹自动重建")
-    void corpusStatsReuseAndInvalidateByFingerprint() {
+    @DisplayName("UT10 画像内容不变时复用语料统计，内容变化自动重建")
+    void corpusStatsFollowProfileContent() {
         List<KpMatchProfile> profiles = List.of(
                 profile("KP0203", "候选码", 2L, "候选码是能唯一标识元组的属性组。"),
                 profile("KP0401", "数据库安全性", 4L, "数据库安全性防止不合法使用造成数据泄露。"));
@@ -645,10 +653,25 @@ class KpMappingServiceTest {
         KpMappingService.CorpusStats changed = service.statsFor(List.of(
                 profile("KP0203", "候选码", 2L, "候选码是能唯一标识元组的属性组。"),
                 profile("KP0401", "数据库安全性", 4L, "改写后的概念切片。")));
-        assertNotSame(first, changed, "画像内容变化必须让指纹失效并重建");
+        assertNotSame(first, changed, "画像内容变化必须重建语料统计");
 
         KpMappingService.CorpusStats backToOld = service.statsFor(profiles);
         assertNotSame(changed, backToOld, "换回旧画像会再次重建；缓存只保留当前内容，行为仍正确");
+    }
+
+    @Test
+    @DisplayName("相同普通散列值的不同概念不能复用旧语料，调用方修改列表也不能篡改快照")
+    void distinctConceptsRequireDistinctStats() {
+        var first = profile("KP0201", "类型", 2L, "数据类型 Aa");
+        var next = profile("KP0201", "类型", 2L, "数据类型 BB");
+        assertEquals(first.conceptText().hashCode(), next.conceptText().hashCode());
+        var input = new java.util.ArrayList<>(List.of(first));
+        var old = service.statsFor(input);
+        input.set(0, next);
+        assertSame(old, service.statsFor(List.of(first)));
+        var updated = service.statsFor(input);
+        assertNotSame(old, updated);
+        assertSame(updated, service.statsFor(List.of(next)));
     }
 
     @Test

@@ -213,3 +213,13 @@ def test_round_letter_uses_page_examples_and_keeps_distinct_real_fields():
     corrected = "WHERE till_id = 15"
     assert check("ll", read=corrected)[2] == corrected
     assert check("ll", read="WHERE till_id = 16") == lines
+
+
+def test_confident_local_table_avoids_unused_whole_line_segmentation(monkeypatch):
+    from app.services import ocr_regions
+
+    def unused(*args):
+        pytest.fail("局部判定已充分，且不存在 il 连笔候选")
+
+    monkeypatch.setattr(ocr_regions, "_flat_stems", unused)
+    assert run(strokes(), "FROM Pu183", "FROM Pul83") == "FROM Pul83"

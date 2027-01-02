@@ -3,7 +3,7 @@
     <div class="page-head">
       <div>
         <h2>今日工作台</h2>
-        <p class="sub">{{ todayLabel }} · 数据库系统概论</p>
+        <p class="sub">{{ todayLabel }}</p>
       </div>
       <el-button :loading="loading" @click="loadAll()">刷新</el-button>
     </div>
@@ -32,15 +32,13 @@
 
       <!-- 首次使用：三步启动 -->
       <el-card v-else-if="isFirstUse" class="hero-card" shadow="never">
-        <div class="hero-eyebrow">开始使用</div>
         <h3 class="hero-title">从第一道错题开始</h3>
-        <p class="hero-desc">跟着下面三步安排本周学习。</p>
         <div class="start-grid">
           <div class="start-step">
             <span class="step-no">1</span>
             <div>
               <strong>上传第一道错题</strong>
-              <p>拍照或粘贴题干，核对知识点和错因后再生成讲解。</p>
+              <p>上传图片或粘贴题干，确认错因后查看讲解。</p>
             </div>
             <el-button type="primary" @click="router.push('/diagnosis')">去上传</el-button>
           </div>
@@ -56,7 +54,7 @@
             <span class="step-no">3</span>
             <div>
               <strong>完成第一次练习</strong>
-              <p>完成练习后，可以在学情画像里查看掌握情况。</p>
+              <p>做完后可在学情画像查看掌握情况。</p>
             </div>
             <el-button @click="router.push('/plan')">去练习</el-button>
           </div>
@@ -64,77 +62,52 @@
       </el-card>
 
       <template v-else>
-        <!-- 今日建议卡：结论 + 本周进度环 -->
+        <!-- 操作优先级由 todayAdvice 统一决定。 -->
         <el-card class="hero-card" shadow="never">
           <div class="hero-main">
             <div class="hero-copy">
-              <div class="hero-eyebrow">今日建议</div>
-              <h3 class="hero-title">{{ conclusion }}</h3>
-              <div class="hero-evidence">
+              <h3 class="hero-title">{{ primary.title }}</h3>
+              <div v-if="evidence.length" class="hero-evidence">
                 <span v-for="item in evidence" :key="item" class="evidence-chip">{{ item }}</span>
               </div>
               <div class="hero-actions">
-                <el-button v-if="primary" type="primary" @click="handlePrimary">
+                <el-button v-if="primary.label" type="primary" @click="handlePrimary">
                   {{ primary.label }}
                 </el-button>
-                <el-button v-if="primary?.to !== '/diagnosis'" @click="router.push('/diagnosis')">诊断错题</el-button>
-                <el-button v-if="overdueCount > 0" @click="router.push('/plan')">查看计划</el-button>
-                <el-button v-else @click="router.push('/portrait')">查看画像</el-button>
+                <el-button @click="router.push('/diagnosis')">诊断错题</el-button>
               </div>
             </div>
-            <div class="hero-focus">
-              <!-- 计划加载失败不能画成「暂无计划」：0 值与失败必须视觉可分 -->
-              <div
-                v-if="planError"
-                class="progress-ring is-error"
-                role="status"
-                aria-label="本周计划加载失败"
-              >
-                <div class="progress-ring-inner">
-                  <strong>!</strong>
-                  <span>计划加载失败</span>
-                </div>
-              </div>
-              <div
-                v-else
-                class="progress-ring"
-                :style="{ '--pct': weekPct }"
-                role="img"
-                :aria-label="`本周完成 ${weekPct}%`"
-              >
-                <div class="progress-ring-inner">
-                  <strong>{{ weekTotal ? weekPct + "%" : "—" }}</strong>
-                  <span>{{ weekTotal ? "本周完成" : "暂无计划" }}</span>
-                </div>
-              </div>
-              <p class="focus-caption">
-                <el-button v-if="planError" link type="primary" @click="loadAll()">重试加载计划</el-button>
-                <template v-else>{{ weekTotal ? `${weekDone} / ${weekTotal} 题` : "去计划页生成" }}</template>
-              </p>
+            <div class="week-progress">
+              <template v-if="planError">
+                <span role="status">计划加载失败</span>
+                <el-button link @click="loadAll()">重试加载计划</el-button>
+              </template>
+              <template v-else-if="week.total">
+                <div>本周完成 <strong>{{ week.done }} / {{ week.total }} 题</strong></div>
+                <el-progress :percentage="week.percent" :stroke-width="6" aria-label="本周完成进度" />
+              </template>
+              <el-button v-else link @click="router.push('/plan')">去生成本周计划</el-button>
             </div>
           </div>
-        </el-card>
-
-        <el-card class="metric-band" shadow="never">
           <div class="metric-grid">
             <div class="metric-card">
               <div class="metric-label">今日待完成</div>
               <div class="metric-value">{{ planError ? "—" : todayRemaining }} <small v-if="!planError">题</small></div>
               <p class="metric-hint">
-                <template v-if="planError">计划加载失败，点下方重试</template>
+                <template v-if="planError">数据暂不可用</template>
                 <template v-else>{{ todayPlan ? (todayRemaining > 0 ? "完成后可打卡" : "今天的题已完成") : "今天暂无计划" }}</template>
               </p>
               <button v-if="planError" type="button" class="metric-link" @click="loadAll()">重试加载</button>
               <button v-else type="button" class="metric-link" @click="router.push('/plan')">去看计划</button>
             </div>
             <div class="metric-card">
-              <div class="metric-label">训练样本</div>
+              <div class="metric-label">累计练习</div>
               <div class="metric-value">{{ sampleCount }} <small>次</small></div>
-              <p class="metric-hint">画像数据：{{ snapshotDate || "暂无" }}</p>
+              <p class="metric-hint">{{ snapshotDate ? "截至 " + snapshotDate : "暂无画像" }}</p>
               <button type="button" class="metric-link" @click="router.push('/portrait')">查看画像</button>
             </div>
             <div class="metric-card">
-              <div class="metric-label">最该补</div>
+              <div class="metric-label">建议复习</div>
               <div class="metric-value small">{{ weakest ? weakest.name || weakest.kpId : "暂无" }}</div>
               <p class="metric-hint">
                 {{ weakest ? `掌握度 ${pct(weakest.mastery)} · 样本 ${weakest.sampleCount ?? 0}` : "样本不足时不排名" }}
@@ -148,7 +121,7 @@
         <el-card class="section-card due-card" shadow="never">
           <div class="section-head">
             <span>到期复习</span>
-            <span v-if="dueReviews.length" class="due-caption">距上次答对已过半衰期，先复习再练新题</span>
+            <span v-if="dueReviews.length" class="due-caption">先复习，再练新题</span>
           </div>
           <div v-if="dueReviews.length" class="due-list">
             <div v-for="due in dueReviews" :key="due.kpId" class="due-row">
@@ -166,33 +139,20 @@
           <p v-else-if="dueError" class="due-empty" role="status">到期复习暂不可用</p>
           <BrandEmpty
             v-else
-            description="还没有到期的复习项。答对过的知识点间隔一段时间后会在这里提醒你复习，刚练过的会暂时跳过。"
+            description="今天没有到期的复习项。"
           >
             <el-button @click="router.push('/plan')">查看本周计划</el-button>
           </BrandEmpty>
         </el-card>
 
         <!-- 推荐练习 -->
-        <el-card v-if="recommendations.length" class="section-card" header="接着练这些" shadow="never">
-          <div class="rec-grid">
-            <div v-for="rec in recommendations" :key="`${rec.qId}-${rec.layer}`" class="rec-card">
-              <div class="rec-head">
-                <el-tag size="small">{{ layerLabel(rec.layer) }}</el-tag>
-                <el-tag size="small" type="info">难度 {{ rec.difficulty }}</el-tag>
-                <span class="rec-reason">{{ rec.reason }}</span>
-              </div>
-              <p class="rec-text">{{ rec.questionText }}</p>
-              <div class="rec-foot">
-                <span class="rec-id">{{ rec.qId }}</span>
-                <el-button size="small" @click="openPractice(rec)">开始练习</el-button>
-              </div>
-            </div>
-          </div>
+        <el-card v-if="recommendations.length" class="section-card" header="推荐练习" shadow="never">
+          <RecommendationList :items="recommendations" @practice="openPractice" />
         </el-card>
 
         <el-card v-if="latestError" class="section-card" shadow="never">
           <div class="section-head">
-            <span>最近一条已确认错题</span>
+            <span>最近确认的错题</span>
             <button type="button" class="metric-link" @click="router.push('/error-book')">去错题本</button>
           </div>
           <div class="error-row">
@@ -205,20 +165,20 @@
       </template>
     </template>
 
-    <QuestionPracticeDrawer
-      v-model="drawerVisible"
-      :q-id="activeQId"
-      :kp-id="activeKpId"
-      :recommendation-id="activeRecommendationId"
-      @completed="onPracticeCompleted"
-    />
+    <QuestionPracticeDrawer v-model="practiceVisible" v-bind="practice" />
   </div>
 </template>
 
 <script setup lang="ts">
+import { usePracticeDrawer } from "../composables/usePracticeDrawer";
+import type { Ref } from "vue";
+import { todayAdvice } from "../utils/todayAdvice";
+import { remaining, weekProgress } from "../utils/studySummary";
+import { addDays, formatDate, mondayOf, pct } from "../utils/format";
 import { ERROR_LABELS } from "../utils/errorLabels";
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
+import RecommendationList from "../components/RecommendationList.vue";
 import QuestionPracticeDrawer from "../components/QuestionPracticeDrawer.vue";
 import BrandEmpty from "../components/BrandEmpty.vue";
 import { DEFAULT_COURSE_ID, getRecommendations, type Recommendation } from "../api/diagnosis";
@@ -241,24 +201,7 @@ const latestError = ref<ErrorRecordItem | null>(null);
 const recommendations = ref<Recommendation[]>([]);
 const dueReviews = ref<DueReviewItem[]>([]);
 
-const drawerVisible = ref(false);
-const activeQId = ref("");
-const activeKpId = ref("");
-const activeRecommendationId = ref<number | null>(null);
-
-const pad = (value: number) => String(value).padStart(2, "0");
-const formatDate = (date: Date) =>
-  `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-const addDays = (date: Date, days: number) => {
-  const next = new Date(date);
-  next.setDate(next.getDate() + days);
-  return next;
-};
-const mondayOf = (date: Date) => {
-  const next = new Date(date);
-  next.setDate(next.getDate() - ((next.getDay() + 6) % 7));
-  return next;
-};
+const { practice, practiceVisible, openPractice } = usePracticeDrawer();
 
 const today = formatDate(new Date());
 const weekStart = formatDate(mondayOf(new Date()));
@@ -276,33 +219,16 @@ const weekPlans = computed(() =>
     (plan) => !!plan.planDate && plan.planDate >= weekStart && plan.planDate <= weekEnd
   )
 );
-const overduePlans = computed(() =>
-  allPlans.value.filter((plan) => {
-    const remaining = Math.max(0, (plan.planCount ?? 0) - (plan.doneCount ?? 0));
-    if (remaining === 0) return false;
-    if (plan.status === "OVERDUE") return true;
-    return !!plan.planDate && plan.planDate < today;
-  })
-);
+// 首页额外回看之前的周，状态尚未更新的过期计划也要计算。
 const overdueCount = computed(() =>
-  overduePlans.value.reduce(
-    (sum, plan) => sum + Math.max(0, (plan.planCount ?? 0) - (plan.doneCount ?? 0)),
-    0
-  )
+  allPlans.value.reduce((sum, plan) => {
+    const overdue = plan.status === "OVERDUE" || (plan.planDate && plan.planDate < today);
+    return sum + (overdue ? remaining(plan) : 0);
+  }, 0)
 );
 const todayPlan = computed(() => weekPlans.value.find((plan) => plan.planDate === today));
-const todayRemaining = computed(() =>
-  Math.max(0, (todayPlan.value?.planCount ?? 0) - (todayPlan.value?.doneCount ?? 0))
-);
-const weekDone = computed(() =>
-  weekPlans.value.reduce((sum, plan) => sum + (plan.doneCount ?? 0), 0)
-);
-const weekTotal = computed(() =>
-  weekPlans.value.reduce((sum, plan) => sum + (plan.planCount ?? 0), 0)
-);
-const weekPct = computed(() =>
-  weekTotal.value === 0 ? 0 : Math.round((weekDone.value / weekTotal.value) * 100)
-);
+const todayRemaining = computed(() => remaining(todayPlan.value));
+const week = computed(() => weekProgress(weekPlans.value));
 const sampleCount = computed(() => portrait.value?.totalPractice ?? 0);
 const snapshotDate = computed(() => portrait.value?.statDate ?? "");
 const weakest = computed(() => {
@@ -312,60 +238,19 @@ const weakest = computed(() => {
   return [...list].sort((a, b) => (a.mastery ?? 1) - (b.mastery ?? 1))[0] ?? null;
 });
 
-const pct = (value?: number | null) =>
-  typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
-
-const conclusion = computed(() => {
-  // 三来源优先级（docs/05 §3.8）：到期复习 > 逾期计划 > 薄弱补漏 > 新知识推进
-  if (dueReviews.value.length) return `今天先复习 ${dueReviews.value.length} 个知识点`;
-  if (overdueCount.value > 0) return `先补上逾期的 ${overdueCount.value} 道计划题`;
-  if (weakest.value) return `最该补的是「${weakest.value.name || weakest.value.kpId}」`;
-  if (todayRemaining.value > 0) return `今天还有 ${todayRemaining.value} 道计划题`;
-  if (latestError.value) return "再练一次最近的错题";
-  return "今天没有紧急任务，保持节奏就好";
-});
+const primary = computed(() => todayAdvice(
+  dueReviews.value, overdueCount.value, weakest.value,
+  todayRemaining.value, !!latestError.value, recommendations.value
+));
 
 const evidence = computed(() => {
   const items: string[] = [];
   if (dueReviews.value.length) {
     items.push("待复习 " + dueReviews.value.slice(0, 2).map(item => item.kpName || item.kpId).join("、"));
   }
-  if (overdueCount.value > 0) items.push("逾期计划 " + overdueCount.value + " 题");
-  if (weakest.value) items.push((weakest.value.name || weakest.value.kpId) + " 掌握度 " + pct(weakest.value.mastery));
+  if (dueReviews.value.length && overdueCount.value > 0) items.push("逾期计划 " + overdueCount.value + " 题");
   if (!items.length && recommendations.value.length) items.push("已准备 " + recommendations.value.length + " 道针对性练习");
   return items;
-});
-
-type Primary = {
-  label: string;
-  kind: "route" | "practice" | "due";
-  to?: string;
-  rec?: Recommendation;
-  due?: DueReviewItem;
-};
-const primary = computed<Primary | null>(() => {
-  if (dueReviews.value.length) {
-    return { label: `先复习（${dueReviews.value.length} 项）`, kind: "due" };
-  }
-  if (overdueCount.value > 0) {
-    return { label: `继续计划（${overdueCount.value} 题）`, kind: "route", to: "/plan" };
-  }
-  if (weakest.value) {
-    const rec = recommendations.value.find(item => item.layer === "CONSOLIDATE");
-    if (rec) return { label: "开始练习", kind: "practice", rec };
-    return {
-      label: "查看薄弱知识点",
-      kind: "route",
-      to: `/knowledge-graph?kpId=${encodeURIComponent(weakest.value.kpId ?? "")}`
-    };
-  }
-  if (todayRemaining.value > 0) {
-    return { label: `完成今日 ${todayRemaining.value} 题`, kind: "route", to: "/plan" };
-  }
-  if (latestError.value) {
-    return { label: "去练这道错题", kind: "route", to: "/error-book?status=CONFIRMED" };
-  }
-  return null;
 });
 
 const isFirstUse = computed(
@@ -393,562 +278,158 @@ const errorTypeLabel = (value?: string | null) => {
   return value ? ERROR_LABELS[value] ?? value : "未标注";
 };
 
-const layerLabel = (layer?: string) => {
-  if (layer === "CONSOLIDATE") return "同点巩固";
-  if (layer === "VARIANT") return "变式迁移";
-  if (layer === "ADVANCE") return "进阶挑战";
-  return layer || "推荐";
-};
-
 let loadSeq = 0;
 
-const loadPlans = async (seq: number) => {
-  try {
-    const data = await listPlans(overdueStart, weekEnd);
-    if (seq !== loadSeq) return; // 刷新/练习完成可能并发触发，只认最新一轮
-    allPlans.value = data;
-    planError.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    planError.value = (e as Error).message || "计划加载失败";
-    allPlans.value = [];
-  }
-};
+/** 卡片独立降级，只有当前刷新批次可以写入。加载顺序留给 loadAll 编排。 */
+function cardLoader<T>(target: Ref<T>, empty: T, error: Ref<string>, fallback: string, request: () => Promise<T>) {
+  return async (seq: number) => {
+    try {
+      const result = await request();
+      if (seq !== loadSeq) return;
+      target.value = result;
+      error.value = "";
+    } catch (e) {
+      if (seq !== loadSeq) return;
+      error.value = (e as Error)?.message || fallback;
+      target.value = empty;
+    }
+  };
+}
 
-const loadPortrait = async (seq: number) => {
-  try {
-    const data = await getPortrait();
-    if (seq !== loadSeq) return;
-    portrait.value = data;
-    portraitError.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    portraitError.value = (e as Error).message || "画像加载失败";
-    portrait.value = null;
-  }
-};
-
-const loadLatestError = async (seq: number) => {
-  try {
-    const page = await listErrorRecords({ page: 1, size: 1, status: "CONFIRMED" });
-    if (seq !== loadSeq) return;
-    latestError.value = page.records?.[0] ?? null;
-    latestErrorMsg.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    latestErrorMsg.value = (e as Error).message || "最近错题加载失败";
-    latestError.value = null;
-  }
-};
-
-const loadRecommendations = async (seq: number) => {
+const loadPlans = cardLoader(allPlans, [], planError, "计划加载失败", () => listPlans(overdueStart, weekEnd));
+const loadPortrait = cardLoader(portrait, null, portraitError, "画像加载失败", () => getPortrait());
+const loadLatestError = cardLoader(latestError, null, latestErrorMsg, "最近错题加载失败", async () => {
+  const page = await listErrorRecords({ page: 1, size: 1, status: "CONFIRMED" });
+  return page.records?.[0] ?? null;
+});
+const loadRecommendations = cardLoader(recommendations, [], recError, "推荐加载失败", async () => {
   const params = latestError.value?.logId && (!weakest.value?.kpId || latestError.value.kpId === weakest.value.kpId)
     ? { logId: latestError.value.logId, courseId: DEFAULT_COURSE_ID }
     : weakest.value?.kpId
       ? { kpId: weakest.value.kpId, courseId: DEFAULT_COURSE_ID }
       : null;
-  if (!params) {
-    recommendations.value = [];
-    recError.value = "";
-    return;
-  }
-  try {
-    const data = await getRecommendations(params);
-    if (seq !== loadSeq) return;
-    recommendations.value = weakest.value ? [...data].sort((a, b) =>
-      Number(b.layer === "CONSOLIDATE") - Number(a.layer === "CONSOLIDATE")) : data;
-    recError.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    recError.value = (e as Error).message || "推荐加载失败";
-    recommendations.value = [];
-  }
-};
+  if (!params) return [];
+  const data = await getRecommendations(params);
+  return weakest.value ? [...data].sort((a, b) =>
+    Number(b.layer === "CONSOLIDATE") - Number(a.layer === "CONSOLIDATE")) : data;
+});
+const loadDueReviews = cardLoader(dueReviews, [], dueError, "到期复习加载失败", async () => {
+  return (await getDueReviews(DEFAULT_COURSE_ID)) ?? [];
+});
 
-const loadDueReviews = async (seq: number) => {
-  try {
-    // 到期复习独立降级：失败只影响本卡片，不阻断计划/画像
-    const data = (await getDueReviews(DEFAULT_COURSE_ID)) ?? [];
-    if (seq !== loadSeq) return;
-    dueReviews.value = data;
-    dueError.value = "";
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    dueError.value = (e as Error).message || "到期复习加载失败";
-    dueReviews.value = [];
-  }
-};
-
-/**
- * silent=true：练习/打卡后的后台刷新，不整页切骨架屏（用户刚看完结果，页面不应该“白一下”）。
- */
+// 练习或打卡后静默刷新，保留刚显示的结果。
 const loadAll = async (silent = false) => {
   const seq = ++loadSeq;
   recommendations.value = [];
   if (!silent) loading.value = true;
-  await Promise.all([loadPlans(seq), loadPortrait(seq), loadLatestError(seq), loadDueReviews(seq)]);
-  if (seq !== loadSeq) return;
-  await loadRecommendations(seq);
-  if (seq !== loadSeq) return;
-  loading.value = false;
+  // 只在同轮画像、最近错题均返回后选一个推荐入口。慢计划和复习不阻塞推荐。
+  const sources = Promise.all([loadPortrait(seq), loadLatestError(seq)]);
+  await Promise.all([loadPlans(seq), loadDueReviews(seq),
+    sources.then(() => seq === loadSeq ? loadRecommendations(seq) : undefined)]);
+  if (seq === loadSeq) loading.value = false;
 };
 
 const handlePrimary = () => {
-  if (!primary.value) return;
-  if (primary.value.kind === "due") {
-    openDuePractice(dueReviews.value[0]);
-    return;
-  }
-  if (primary.value.kind === "practice" && primary.value.rec) {
-    openPractice(primary.value.rec);
-    return;
-  }
-  if (primary.value.to) router.push(primary.value.to);
+  const { due, rec, to } = primary.value;
+  if (due) openDuePractice(due);
+  else if (rec) openPractice(rec);
+  else if (to) router.push(to);
 };
 
-const openPractice = (rec: Recommendation) => {
-  activeQId.value = rec.qId;
-  activeKpId.value = "";
-  activeRecommendationId.value = rec.recommendationId ?? null;
-  drawerVisible.value = true;
-};
-
+// 到期复习走 SELF，练习记录本身就是复习回执。刷新统一由 useStudyDataRefresh 触发。
 const openDuePractice = (due: DueReviewItem) => {
-  if (!due) return;
-  activeQId.value = due.qId;
-  activeKpId.value = due.kpId || "";
-  // 到期复习不落 recommendation 表，作答走 source=SELF；练习记录本身就是复习回执
-  activeRecommendationId.value = null;
-  drawerVisible.value = true;
-};
-
-/** 完成回调只负责关闭抽屉；刷新统一由 useStudyDataRefresh 触发，避免重复请求 */
-const onPracticeCompleted = () => {
-  drawerVisible.value = false;
+  if (due) openPractice({ qId: due.qId }, due.kpId || "");
 };
 
 onMounted(loadAll);
+onBeforeUnmount(() => { ++loadSeq; });
 
 /** 练习/打卡完成后今日建议要重算（待完成数、到期复习、推荐都会变） */
 useStudyDataRefresh(() => void loadAll(true));
 </script>
 
 <style scoped>
-.page {
-  max-width: var(--app-page-max);
-}
-.page-head {
+.partial-alert { margin-bottom: 12px; }
+.fatal-state, .start-grid { display: grid; gap: 12px; }
+.fatal-state { justify-items: start; }
+.hero-main, .hero-actions, .section-head, .due-row, .start-step, .error-row {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.page-head h2 {
-  margin: 0;
-}
-.sub {
-  margin: 6px 0 0;
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-}
-.partial-alert {
-  margin-bottom: 12px;
-}
-.fatal-state {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.page .hero-card {
-  margin-bottom: var(--app-space-4);
-  border-radius: var(--app-radius-lg);
-  background: linear-gradient(112deg, var(--app-surface) 36%, var(--app-glass-2));
-  box-shadow: var(--app-shadow-sm);
-}
-.page .hero-card :deep(.el-card__body) { padding: clamp(20px, 2vw, 32px); }
-.hero-main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 168px;
-  align-items: center;
-  gap: var(--app-space-6);
-}
-.hero-copy {
-  min-width: 0;
-}
-.hero-eyebrow {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-  letter-spacing: 0.04em;
-}
-.hero-title {
-  margin: 8px 0 12px;
-  max-width: 760px;
-  font-size: clamp(22px, 2vw, 30px);
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  line-height: 1.2;
-  color: var(--app-text);
-}
-.hero-desc {
-  margin: 0 0 16px;
-  color: var(--app-text-secondary);
-  line-height: 1.7;
-}
-.hero-evidence {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 20px;
-  margin: 14px 0 22px;
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-}
-.hero-actions :deep(.el-button) { margin-left: 0; height: 38px; }
-.hero-actions {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.hero-focus {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-.progress-ring {
-  width: 136px;
-  height: 136px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: conic-gradient(
-    var(--app-primary) calc(var(--pct, 0) * 1%),
-    var(--app-surface-muted) 0
-  );
-}
-.progress-ring-inner {
-  width: 116px;
-  height: 116px;
-  border-radius: 50%;
-  background: var(--app-surface);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-}
-.progress-ring-inner strong {
-  font-size: var(--app-fs-xl);
-  font-weight: 600;
-  color: var(--app-text);
-  font-variant-numeric: tabular-nums;
-}
-.progress-ring-inner span {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-}
-.progress-ring.is-error {
-  background: var(--app-surface-muted);
-  box-shadow: inset 0 0 0 1px var(--app-border);
-}
-.progress-ring.is-error strong {
-  color: var(--app-danger);
-}
-.focus-caption {
-  margin: 0;
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-  font-variant-numeric: tabular-nums;
-}
-.start-grid {
-  display: grid;
-  gap: 12px;
-}
-.start-step {
-  display: grid;
-  grid-template-columns: 32px 1fr auto;
   align-items: center;
   gap: 12px;
-  padding: 14px;
-  border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-inner);
-  background: var(--app-surface-muted);
 }
-.start-step p {
+.hero-main, .section-head, .due-row { justify-content: space-between; }
+.hero-title { margin: 0; font-size: 20px; line-height: 1.4; }
+.hero-copy, .due-main { min-width: 0; overflow-wrap: anywhere; }
+.hero-evidence, .hero-actions { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.hero-evidence { margin-top: 8px; font-size: var(--app-fs-sm); color: var(--app-text-secondary); }
+.hero-actions { margin-top: 16px; gap: 8px; }
+.hero-actions :deep(.el-button) { margin: 0; }
+.week-progress { width: 230px; flex: none; font-size: var(--app-fs-sm); }
+.week-progress strong { float: right; }
+.week-progress :deep(.el-progress) { margin-top: 10px; }
+.week-progress :deep(.el-progress__text) { min-width: 36px; font-size: 13px !important; }
+.start-grid { margin-top: 16px; }
+.start-step { border-top: 1px solid var(--app-divider); padding-top: 12px; }
+.start-step :deep(.el-button) { margin-left: auto; }
+.step-no { color: var(--app-primary); font-weight: 600; }
+.start-step p, .due-reason, .metric-hint {
   margin: 4px 0 0;
+  font-size: 13px;
   color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
   line-height: 1.6;
-}
-.step-no {
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--app-primary);
-  color: #fff;
-  font-weight: 600;
-}
-/* C 层阅读承载面：外层 24px 大容器，内层子卡 18px（同心关系） */
-.page .metric-band {
-  border-radius: var(--app-radius-2xl);
-  margin-bottom: 16px;
-}
-.metric-band :deep(.el-card__body) {
-  padding: 18px 20px;
 }
 .metric-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--app-divider);
 }
-.metric-card {
-  min-width: 0;
-  padding: 2px 20px;
-  border-left: 1px solid var(--app-hairline);
-}
-.metric-card:first-child {
-  border-left: none;
-  padding-left: 0;
-}
-.metric-card:last-child {
-  padding-right: 0;
-}
-.metric-label {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-}
-.metric-value {
-  margin-top: 6px;
-  font-size: var(--app-fs-xl);
-  font-weight: 600;
-  color: var(--app-text);
-  overflow-wrap: anywhere;
-}
-.metric-value.small {
-  font-size: var(--app-fs-md);
-  overflow-wrap: anywhere;
-}
-.metric-value small {
-  font-size: var(--app-fs-sm);
-  color: var(--app-text-muted);
-  font-weight: 400;
-}
-.metric-hint {
-  margin: 8px 0 0;
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-  line-height: 1.6;
-}
+.metric-card { padding: 0 18px; min-width: 0; }
+.metric-card:first-child { padding-left: 0; }
+.metric-card + .metric-card { border-left: 1px solid var(--app-divider); }
+.metric-label, .metric-value { display: inline; font-size: var(--app-fs-sm); }
+.metric-label { color: var(--app-text-muted); margin-right: 10px; }
+.metric-value { font-size: var(--app-fs-lg); font-weight: 600; overflow-wrap: anywhere; }
+.metric-value.small { font-size: var(--app-fs-md); }
+.metric-value small { font-weight: 400; }
 .metric-link {
-  margin-top: 8px;
   padding: 0;
-  border: none;
-  background: none;
+  margin-top: 6px;
+  border: 0;
   color: var(--app-primary);
-  font-size: var(--app-fs-xs);
+  background: transparent;
+  font-size: var(--app-fs-sm);
   cursor: pointer;
 }
-.metric-link:hover {
-  text-decoration: underline;
-}
-.page .section-card {
-  border-radius: var(--app-radius-2xl);
-  margin-bottom: 16px;
-}
-.section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  font-weight: 600;
-  color: var(--app-text);
-}
-.rec-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
-.rec-card {
-  border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-inner);
-  padding: 14px;
-  background: var(--app-surface-muted);
-  box-shadow: var(--app-shadow-xs);
-  transition: background-color var(--app-dur-base) var(--app-ease-spring),
-    border-color var(--app-dur-base) var(--app-ease-spring),
-    box-shadow var(--app-dur-base) var(--app-ease-spring),
-    transform var(--app-dur-base) var(--app-ease-spring);
-}
-@media (hover: hover) and (pointer: fine) {
-  .rec-card:hover {
-    border-color: var(--app-border);
-    background: var(--app-surface);
-    box-shadow: var(--app-shadow-sm);
-    transform: translateY(-2px);
-  }
-}
-.rec-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.rec-reason {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-}
-.rec-text {
-  margin: 8px 0;
-  color: var(--app-text-secondary);
-  line-height: 1.6;
-  font-size: var(--app-fs-sm);
-}
-.rec-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.rec-id {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-}
-.error-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-  color: var(--app-text-secondary);
-}
-.error-kp {
-  color: var(--app-text);
-  font-weight: 500;
-}
-.error-text {
-  flex: 1;
-  min-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.error-time {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-}
-.due-caption {
+.metric-link:hover { text-decoration: underline; }
+.section-card { margin-top: 16px; }
+.section-head, .due-kp { font-weight: 600; font-size: var(--app-fs-md); }
+.section-head .metric-link { margin: 0; }
+.due-caption, .due-id, .error-time {
   color: var(--app-text-muted);
   font-size: var(--app-fs-xs);
   font-weight: 400;
 }
-.due-list {
-  display: grid;
-  gap: 10px;
-  margin-top: 10px;
-}
-.due-empty {
-  margin: 8px 0 0;
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-}
-.due-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-inner);
-  background: var(--app-surface-muted);
-  box-shadow: var(--app-shadow-xs);
-}
-.due-main {
-  min-width: 0;
-  flex: 1;
-}
-.due-kp {
-  color: var(--app-text);
-  font-weight: 500;
-}
-.due-id {
-  margin-left: 6px;
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-}
-.due-reason {
-  margin: 4px 0 0;
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-xs);
-  line-height: 1.6;
-}
-@media (max-width: 1024px) {
-  .hero-main {
-    grid-template-columns: minmax(0, 1fr) 132px;
-    gap: 18px;
+.due-row, .error-row { border-top: 1px solid var(--app-divider); margin-top: 12px; padding-top: 12px; }
+.error-row { flex-wrap: wrap; font-size: var(--app-fs-sm); }
+.error-text { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 767px) {
+  .hero-main { flex-direction: column; align-items: stretch; gap: 16px; }
+  .week-progress { width: 100%; }
+  .metric-grid { grid-template-columns: 1fr; padding-top: 0; margin-top: 12px; }
+  .metric-grid .metric-card {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    align-items: center;
+    padding: 6px 0;
+    border-left: 0;
   }
-  .progress-ring {
-    width: 112px;
-    height: 112px;
-  }
-  .progress-ring-inner {
-    width: 86px;
-    height: 86px;
-  }
-  .rec-grid {
-    grid-template-columns: 1fr;
-  }
-  .start-step {
-    grid-template-columns: 32px 1fr;
-  }
-  /* 三步启动：按钮落到第二行文案列，避免挤进 32px 圆点列导致溢出 */
-  .start-step :deep(.el-button) {
-    grid-column: 2;
-    justify-self: start;
-  }
-}
-@media (max-width: 768px) {
-  .page .page-head { flex-direction: row; align-items: center; }
-  .hero-actions :deep(.el-button) { min-height: 44px; padding: 0 10px; }
-  /* 指标卡手机端 2×2：单套断点，避免与桌面三列规则互相覆盖 */
-  .page .hero-card :deep(.el-card__body) {
-    padding: 18px;
-  }
-  .metric-band :deep(.el-card__body) {
-    padding: 14px;
-  }
-  .metric-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-  }
-  .metric-card,
-  .metric-card:first-child,
-  .metric-card:last-child {
-    padding: 12px;
-    border: 1px solid var(--app-hairline);
-    border-radius: var(--app-radius-inner);
-    background: var(--app-surface-muted);
-  }
-  .metric-card:last-child { grid-column: 1 / -1; }
-  .due-row {
-    flex-direction: column;
-    align-items: flex-start;
-  }
-  .rec-card :deep(.el-button) {
-    min-height: 44px;
-  }
-  .hero-main {
-    grid-template-columns: 1fr;
-  }
-  .hero-focus {
-    flex-direction: row;
-    justify-content: flex-start;
-    gap: 14px;
-  }
-  .hero-title {
-    font-size: var(--app-fs-xl);
-  }
+  .metric-card + .metric-card { border-top: 1px solid var(--app-divider); }
+  .metric-hint { grid-column: 1 / 3; margin: 0; }
+  .metric-card .metric-link { grid-column: 3; grid-row: 1 / 3; margin: 0; }
+  .error-text { min-width: 100%; }
+  .due-caption { display: none; }
+  .start-step { align-items: flex-start; gap: 8px; }
 }
 </style>

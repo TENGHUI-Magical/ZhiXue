@@ -12,6 +12,13 @@ export function formatDate(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+/** 列表按服务端给出的当地时间展示到分钟，不触发浏览器的跨时区换算。 */
+export function displayTime(value?: string | null, empty = "—") {
+  if (!value) return empty;
+  const timestamp = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/.exec(value);
+  return timestamp ? timestamp[1] + " " + timestamp[2] : value;
+}
+
 export function addDays(date: Date, days: number) {
   const next = new Date(date);
   next.setDate(next.getDate() + days);
@@ -30,4 +37,12 @@ export function duration(seconds?: number | null) {
   if (seconds < 60) return `${seconds} 秒`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)} 分`;
   return `${Math.floor(seconds / 3600)} 小时`;
+}
+
+/** 推荐接口允许缺少层级。找题页没有难度时不显示标签。 */
+export function layerLabel(layer?: string | null, fallback = "推荐") {
+  if (layer === "CONSOLIDATE") return "同点巩固";
+  if (layer === "VARIANT") return "变式迁移";
+  if (layer === "ADVANCE") return "进阶挑战";
+  return layer || fallback;
 }

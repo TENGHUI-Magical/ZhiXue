@@ -64,6 +64,48 @@ def _deskew(image, gray):
                          flags=cv.INTER_CUBIC, borderValue=(255, 255, 255))
 
 
+def orient_lines(image, items, engine):
+    """横拍的中文题逐行可能全对，但竖向长框仍在相机坐标里，须先还原行序。"""
+    import numpy as np
+
+    if len(items) < 2:
+        return image, items
+    vertical = []
+    for box, text, score in items:
+        if score < .5 or len(text.strip()) < 3:
+            continue
+        xs, ys = zip(*box)
+        width, height = max(xs) - min(xs), max(ys) - min(ys)
+        if width >= 2 * height:
+            return image, items
+        if (height >= 3 * width > 0 and score >= .80
+                and sum("\u4e00" <= ch <= "\u9fff" for ch in text) >= 4):
+            vertical.append((height, box))
+    if len(vertical) < 2:
+        return image, items
+
+    # RapidOCR 先将竖框逆时针转为横行，再由方向分类器判定是否倒置。
+    # 复用原检测框和识别结果，最多只复核三行的方向，不再执行整页推理。
+    vertical.sort(key=lambda row: row[0], reverse=True)
+    boxes = [np.asarray(row[1], dtype=np.float32) for row in vertical[:3]]
+    patches = engine.get_crop_img_list(image, boxes)
+    _, votes, _ = engine.text_cls(patches)
+    if len(votes) != len(boxes) or not all(.95 <= s <= 1 and label == votes[0][0]
+                                           for label, s in votes):
+        return image, items
+    label = votes[0][0]
+    if label not in ("0", "180"):
+        return image, items
+    turn = 1 if label == "0" else -1
+    h, w = image.shape[:2]
+    rows = []
+    for box, text, score in items:
+        rotated = [[y, w-1-x] if turn == 1 else [h-1-y, x] for x, y in box]
+        # 后续裁剪、下划线核验和行序算法均以左上角为第一个顶点。
+        rows.append([rotated[turn:] + rotated[:turn], text, score])
+    return np.ascontiguousarray(np.rot90(image, turn)), rows
+
+
 def prepare_photo(image):
     import cv2 as cv
     import numpy as np

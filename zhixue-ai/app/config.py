@@ -1,7 +1,14 @@
 """zhixue-ai 配置中心：环境变量读取（部署方案 4 节）。密钥严禁硬编码。"""
+import os
 from pathlib import Path
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _ocr_threads() -> int:
+    # 最多四路同时识别。大核数机器可缩短单页等待，保留环境变量显式覆盖。
+    return 4 if (os.cpu_count() or 0) >= 16 else 2
 
 
 class Settings(BaseSettings):
@@ -41,7 +48,7 @@ class Settings(BaseSettings):
     ocr_max_image_bytes: int = 5 * 1024 * 1024
     ocr_max_side: int = 1600
     # 并行请求共享 CPU，避免单次局部复读占用所有核心。
-    ocr_intra_op_threads: int = 2
+    ocr_intra_op_threads: int = Field(default_factory=_ocr_threads)
     # 仅在本地 PP-OCRv6 权重完整时使用以下检测参数。
     ocr_model_dir: Path = Path(__file__).resolve().parents[1] / "data" / "ocr"
     ocr_det_max_side: int = 960

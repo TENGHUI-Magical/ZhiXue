@@ -47,93 +47,27 @@ export interface ErrorAdvice {
   inline: boolean
 }
 
-const ADVICE: Record<number, ErrorAdvice> = {
-  [ErrorCode.PARAM]: {
-    hint: "请检查填写内容后重试",
-    retryable: false,
-    refresh: false,
-    inline: false
-  },
-  [ErrorCode.UNAUTHORIZED]: {
-    hint: "请重新登录",
-    retryable: false,
-    refresh: false,
-    inline: false
-  },
-  [ErrorCode.FORBIDDEN]: {
-    hint: "当前账号没有该操作权限，如需开通请联系课程教师",
-    retryable: false,
-    refresh: false,
-    inline: false
-  },
-  [ErrorCode.NOT_FOUND]: {
-    hint: "该内容可能已被删除，返回列表刷新后再试",
-    retryable: false,
-    refresh: true,
-    inline: false
-  },
-  [ErrorCode.CONFLICT]: {
-    hint: "该操作已提交过，无需重复操作；请刷新列表确认最新状态",
-    retryable: false,
-    refresh: true,
-    inline: false
-  },
-  [ErrorCode.RATE_LIMITED]: {
-    hint: "请求过于频繁，请稍后再试",
-    retryable: true,
-    refresh: false,
-    inline: false
-  },
-  [ErrorCode.SERVER]: {
-    hint: "服务暂时不可用，请稍后重试；若持续失败请联系管理员",
-    retryable: true,
-    refresh: false,
-    inline: false
-  },
-  [ErrorCode.AI_FAILED]: {
-    hint: "AI 服务暂时不可用，可稍后重新生成",
-    retryable: true,
-    refresh: false,
-    inline: true
-  },
-  [ErrorCode.AI_TIMEOUT]: {
-    hint: "生成超时，请重新生成；也可先看教材对应页",
-    retryable: true,
-    refresh: false,
-    inline: true
-  },
-  [ErrorCode.OCR_FAILED]: {
-    hint: "图片不够清晰，请重拍或改为手动输入题干",
-    retryable: true,
-    refresh: false,
-    inline: true
-  },
-  [ErrorCode.RETRIEVAL_EMPTY]: {
-    hint: "教材里没检索到对应内容，可换一种表述或手动选择知识点",
-    retryable: true,
-    refresh: false,
-    inline: true
-  },
-  [ErrorCode.COMPLIANCE_BLOCKED]: {
-    hint: "这更像在索取答案，系统不提供直接答案；请先写下你的思路再提问",
-    retryable: false,
-    refresh: false,
-    inline: true
-  },
-  [ErrorCode.NETWORK]: {
-    hint: "请检查网络或确认服务已启动，然后重试",
-    retryable: true,
-    refresh: false,
-    inline: false
-  }
+function advice(hint: string, flags: Partial<Omit<ErrorAdvice, "hint">> = {}): ErrorAdvice {
+  return { hint, retryable: false, refresh: false, inline: false, ...flags }
 }
 
-const FALLBACK: ErrorAdvice = {
-  hint: "请稍后重试；若持续失败请联系管理员",
-  retryable: true,
-  refresh: false,
-  inline: false
+const ADVICE: Record<number, ErrorAdvice> = {
+  [ErrorCode.PARAM]: advice("请检查填写内容后重试"),
+  [ErrorCode.UNAUTHORIZED]: advice("请重新登录"),
+  [ErrorCode.FORBIDDEN]: advice("当前账号没有该操作权限，如需开通请联系课程教师"),
+  [ErrorCode.NOT_FOUND]: advice("该内容可能已被删除，返回列表刷新后再试", { refresh: true }),
+  [ErrorCode.CONFLICT]: advice("该操作已提交过，无需重复操作；请刷新列表确认最新状态", { refresh: true }),
+  [ErrorCode.RATE_LIMITED]: advice("请求过于频繁，请稍后再试", { retryable: true }),
+  [ErrorCode.SERVER]: advice("服务暂时不可用，请稍后重试；若持续失败请联系管理员", { retryable: true }),
+  [ErrorCode.AI_FAILED]: advice("AI 服务暂时不可用，可稍后重新生成", { retryable: true, inline: true }),
+  [ErrorCode.AI_TIMEOUT]: advice("生成超时，请重新生成；也可先看教材对应页", { retryable: true, inline: true }),
+  [ErrorCode.OCR_FAILED]: advice("图片不够清晰，请重拍或改为手动输入题干", { retryable: true, inline: true }),
+  [ErrorCode.RETRIEVAL_EMPTY]: advice("教材里没检索到对应内容，可换一种表述或手动选择知识点", { retryable: true, inline: true }),
+  [ErrorCode.COMPLIANCE_BLOCKED]: advice("这更像在索取答案，系统不提供直接答案；请先写下你的思路再提问", { inline: true }),
+  [ErrorCode.NETWORK]: advice("请检查网络或确认服务已启动，然后重试", { retryable: true })
 }
+
+const FALLBACK = advice("请稍后重试；若持续失败请联系管理员", { retryable: true })
 
 /**
  * 哪些业务码由请求层统一 toast：
@@ -155,14 +89,11 @@ export const isGloballyNotified = (code: number): boolean => NOTIFY_CODES.has(co
 
 export const adviceFor = (code: number): ErrorAdvice => ADVICE[code] ?? FALLBACK
 
-export const isUnauthorized = (error: unknown): boolean =>
-  (error as { code?: number } | null | undefined)?.code === ErrorCode.UNAUTHORIZED
+const codeOf = (error: unknown) => (error as { code?: number } | null | undefined)?.code
 
-export const isConflict = (error: unknown): boolean =>
-  (error as { code?: number } | null | undefined)?.code === ErrorCode.CONFLICT
-
-export const isRateLimited = (error: unknown): boolean =>
-  (error as { code?: number } | null | undefined)?.code === ErrorCode.RATE_LIMITED
+export const isUnauthorized = (error: unknown) => codeOf(error) === ErrorCode.UNAUTHORIZED
+export const isConflict = (error: unknown) => codeOf(error) === ErrorCode.CONFLICT
+export const isRateLimited = (error: unknown) => codeOf(error) === ErrorCode.RATE_LIMITED
 
 /** 统一取错误文案：ApiError.message 优先，其次 Error.message，最后兜底句 */
 export const messageOf = (error: unknown, fallback: string): string => {
@@ -176,7 +107,7 @@ export const messageOf = (error: unknown, fallback: string): string => {
  * 服务端文案已包含下一步时（如“请先…”）不追加，避免两句话打架。
  */
 export const describeError = (error: unknown, fallback: string): string => {
-  const code = (error as { code?: number } | null | undefined)?.code
+  const code = codeOf(error)
   const message = messageOf(error, fallback)
   if (typeof code !== "number") return message
   const { hint } = adviceFor(code)

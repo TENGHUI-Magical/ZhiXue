@@ -37,6 +37,20 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PracticeRecordMapperSqlTest {
 
     @Test
+    void explanationCountsUseOneStudentAndOneQuestionInOneStatement() {
+        var config = new MybatisConfiguration();
+        config.addMapper(PracticeRecordMapper.class);
+        var sql = config.getMappedStatement(PracticeRecordMapper.class.getName() + ".questionCounts")
+                .getBoundSql(params("userId", 91L, "qId", "Q_1"));
+        var text = sql.getSql().replaceAll("\\s+", " ");
+        assertTrue(text.contains("COUNT(*) AS attempts"), text);
+        assertTrue(text.contains("COUNT(CASE WHEN is_correct = 0 THEN 1 END) AS wrong"), text);
+        assertTrue(text.contains("WHERE user_id = ? AND q_id = ?"), text);
+        assertTrue(sql.getParameterMappings().stream().map(p -> p.getProperty()).toList()
+                .equals(List.of("userId", "qId")));
+    }
+
+    @Test
     void propertyNonScriptQueriesBindBothOwnersAndKeepValidComparisonOperators() {
         var config = new MybatisConfiguration();
         config.addMapper(PracticeRecordMapper.class);
@@ -89,6 +103,25 @@ class PracticeRecordMapperSqlTest {
             parsed++;
         }
         assertTrue(parsed >= 10, "应至少解析 10 条注解 SQL，实际 " + parsed);
+    }
+
+    @Test
+    void projectionColumnsMatchRecordConstructorOrder() {
+        var config = new MybatisConfiguration();
+        config.addMapper(PracticeRecordMapper.class);
+        for (String id : List.of("selectQuestionSignals", "selectDistinctQidsByUsers", "aggregateErrorType")) {
+            var statement = config.getMappedStatement(PracticeRecordMapper.class.getName() + "." + id);
+            var sql = statement.getBoundSql(params("userIds", List.of(1L), "userId", 1L, "since", null,
+                    "qIds", List.of("Q"))).getSql();
+            Class<?> row = statement.getResultMaps().getFirst().getType();
+            assertTrue(row.isRecord(), id);
+            // 只检查外层 SELECT。构造参数同为时间类型时，互换列不会触发数据库类型错误。
+            String projection = sql.substring(0, sql.indexOf("FROM"));
+            var columns = Pattern.compile("\\bAS\\s+(\\w+)", Pattern.CASE_INSENSITIVE)
+                    .matcher(projection).results().map(match -> match.group(1)).toList();
+            var fields = java.util.Arrays.stream(row.getRecordComponents()).map(c -> c.getName()).toList();
+            org.junit.jupiter.api.Assertions.assertEquals(fields, columns, id);
+        }
     }
 
     @Test

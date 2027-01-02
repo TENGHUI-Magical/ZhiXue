@@ -1,13 +1,11 @@
 // 课程 / 章节 / 知识图谱 / 知识点详情（契约 course 组）。
 import type { components } from "./types.generated";
+import { DEFAULT_COURSE_ID } from "../constants/course";
 import { api } from "./request";
 
-type QuestionType = components["schemas"]["QuestionType"];
+type Schema = components["schemas"];
 
-export interface DimensionDef {
-  key: string;
-  name: string;
-}
+export type DimensionDef = Schema["DimensionDef"];
 
 export interface Course {
   courseId?: number;
@@ -17,28 +15,10 @@ export interface Course {
   dimensionConfig?: DimensionDef[];
 }
 
-export interface GraphNode {
-  id?: string;
-  name?: string;
-  chapterId?: number;
-}
-
-export interface GraphEdge {
-  source?: string;
-  target?: string;
-  relation?: string;
-}
-
-export interface KnowledgeGraph {
-  nodes?: GraphNode[];
-  edges?: GraphEdge[];
-}
-
-export interface Chapter {
-  chapterId?: number;
-  chapterNo?: number;
-  title?: string;
-}
+export type KnowledgeGraph = Schema["KnowledgeGraph"];
+export type GraphNode = NonNullable<KnowledgeGraph["nodes"]>[number];
+export type GraphEdge = NonNullable<KnowledgeGraph["edges"]>[number];
+export type Chapter = Schema["Chapter"];
 
 export interface KnowledgePointDetail {
   kpId?: string;
@@ -55,13 +35,7 @@ export interface KnowledgePointDetail {
 }
 
 /** 按知识点列题的简要视图；不含答案与解析 */
-export interface QuestionBrief {
-  qId?: string;
-  primaryKpId?: string;
-  questionType?: QuestionType;
-  questionText?: string;
-  difficulty?: number;
-}
+export type QuestionBrief = Schema["QuestionBrief"];
 
 export const listCourses = () => api.get<Course[]>("/api/courses");
 
@@ -70,6 +44,13 @@ export const getKnowledgeGraph = (courseId: number) =>
 
 export const listChapters = (courseId: number) =>
   api.get<Chapter[]>(`/api/courses/${courseId}/chapters`);
+
+/** 图谱和找题共用课程范围。章节标题缺失时，节点仍可浏览。 */
+export async function loadCourseGraph() {
+  const courses = await listCourses();
+  const id = courses[0]?.courseId ?? DEFAULT_COURSE_ID;
+  return Promise.all([getKnowledgeGraph(id), listChapters(id).catch((): Chapter[] => [])]);
+}
 
 export const getKnowledgePoint = (kpId: string) =>
   api.get<KnowledgePointDetail>(`/api/course/kp/${encodeURIComponent(kpId)}`);

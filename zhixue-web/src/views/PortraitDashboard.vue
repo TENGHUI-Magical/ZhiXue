@@ -4,11 +4,10 @@
       <div>
         <h2>学情画像</h2>
         <p class="sub">
-          根据练习和已确认错题，找出需要复习的知识点。
+          查看掌握情况，选择薄弱知识点练习。
         </p>
       </div>
       <div class="head-actions">
-        <span class="sample-chip">已练习 {{ portrait?.totalPractice ?? 0 }} 次</span>
         <el-button :loading="loading" @click="load()">刷新</el-button>
         <el-button @click="router.push('/diagnosis')">进入诊断</el-button>
       </div>
@@ -30,7 +29,7 @@
           <div class="hero-top">
             <div>
               <div class="hero-eyebrow">
-                掌握概况 · 截至 {{ portrait?.statDate || "—" }}
+                截至 {{ portrait?.statDate || "—" }}
                 <el-tooltip placement="bottom-start" trigger="click" :show-after="0">
                   <template #content>
                     <div class="caveat-pop">
@@ -46,24 +45,14 @@
             </div>
             <el-button type="primary" @click="router.push(primaryTo)">{{ primaryLabel }}</el-button>
           </div>
-          <div class="hero-mastery">
-            <div class="hero-mastery-head">
-              <span class="hero-mastery-label">综合掌握度</span>
-              <strong class="hero-mastery-value">
-                {{ hasMastery ? masteryPct : "—" }}<small v-if="hasMastery">%</small>
-              </strong>
-            </div>
+          <div class="baseline-grid">
             <MetricBar
               class="baseline-row"
               label="综合掌握度"
-              hide-label
               :value="hasMastery ? masteryPct : null"
               :target="70"
               :danger-below="45"
             />
-          </div>
-
-          <div class="baseline-grid">
             <MetricBar
               class="baseline-row"
               label="有效记录正确占比"
@@ -72,23 +61,18 @@
               :danger-below="45"
               :caption="hasSamples ? '含自评与确认错题，同一天同一道题答对优先' : '完成练习后显示'"
             />
-          </div>
-
-          <div class="confidence">
-            <div class="confidence-title">练习记录</div>
             <MetricBar
               class="baseline-row"
               label="练习进度"
               :value="samplePct"
               tone="neutral"
               :display-value="`${portrait?.totalPractice ?? 0} / 20 次`"
-              :caption="samplePct >= 100 ? '已积累 20 条有效记录' : '先积累 20 条记录，观察薄弱点变化'"
+              :caption="samplePct >= 100 ? '已积累 20 条有效记录' : '积累 20 条记录后观察变化'"
             />
           </div>
           <div class="hero-stats">
             <span>已确认错误 {{ portrait?.totalError ?? 0 }} 条</span>
             <span>薄弱知识点 {{ weakest.length }} 项</span>
-            <span>截至 {{ portrait?.statDate || "—" }}</span>
           </div>
           <el-alert
             v-if="!sampleSufficient"
@@ -202,6 +186,7 @@
 </template>
 
 <script setup lang="ts">
+import { useLatestQuery } from "../composables/useLatestQuery";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -214,8 +199,7 @@ import { listCourses, type DimensionDef } from "../api/course";
 import { useStudyDataRefresh } from "../composables/useStudyData";
 
 const router = useRouter();
-const loading = ref(false);
-const error = ref("");
+const { loading, error, run } = useLatestQuery("画像加载失败");
 const portrait = ref<Portrait | null>(null);
 const dimensionDefs = ref<DimensionDef[]>([]);
 
@@ -292,7 +276,7 @@ const conclusionText = computed(() => {
   if (total < 3) return `样本 ${total} 次，先积累到 3 次再看薄弱点`;
   const first = weakest.value[0];
   return first
-    ? `掌握度 ${masteryPct.value}% · 最该补「${first.name || first.kpId}」`
+    ? `掌握度 ${masteryPct.value}% · 建议复习「${first.name || first.kpId}」`
     : `掌握度 ${masteryPct.value}% · 暂无明显薄弱点`;
 });
 
@@ -307,28 +291,17 @@ const openKp = (kpId?: string) => {
   router.push(`/knowledge-graph?kpId=${encodeURIComponent(kpId)}`);
 };
 
-let loadSeq = 0;
-
-const load = async (silent = false) => {
-  const seq = ++loadSeq;
-  // 练习后的后台刷新不闪骨架屏；首屏与手动刷新保留加载反馈
-  if (!silent) loading.value = true;
-  error.value = "";
-  try {
-    const [data, courses] = await Promise.all([getPortrait(), listCourses().catch(() => [])]);
-    if (seq !== loadSeq) return; // 连点刷新时丢弃旧响应
+// 练习后的静默刷新保留已有画像，手动刷新仍显示加载反馈。
+const load = (silent = false) => run(
+  () => Promise.all([getPortrait(), listCourses().catch(() => [])]),
+  ([data, courses]) => {
     portrait.value = data;
-    const course = (courses ?? [])[0];
-    dimensionDefs.value = course?.dimensionConfig?.length
-      ? course.dimensionConfig
-      : Object.keys(data?.dimensionScores ?? {}).map((key) => ({ key, name: key }));
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "画像加载失败";
-  } finally {
-    if (seq === loadSeq) loading.value = false;
-  }
-};
+    const defs = courses?.[0]?.dimensionConfig;
+    dimensionDefs.value = defs?.length ? defs
+      : Object.keys(data?.dimensionScores ?? {}).map(key => ({ key, name: key }));
+  },
+  silent
+);
 
 onMounted(load);
 
@@ -337,45 +310,14 @@ useStudyDataRefresh(() => void load(true));
 </script>
 
 <style scoped>
-.sample-chip {
-  height: 28px;
-  padding: 0 10px;
-  border-radius: var(--app-radius-full);
-  display: inline-flex;
-  align-items: center;
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-secondary);
-  background: var(--app-surface);
-  border: 1px solid var(--app-hairline);
-}
 .dash {
   display: grid;
   grid-template-columns: repeat(12, minmax(0, 1fr));
-  /* 内紧外松：卡间大于卡内行距，卡片才成"块"而不是散落的白片（V1.1 §3.3） */
-  gap: 20px;
+  gap: 16px;
 }
-.c4 { grid-column: span 4; }
 .c5 { grid-column: span 5; }
 .c7 { grid-column: span 7; }
-.c8 { grid-column: span 8; }
 .c12 { grid-column: span 12; }
-/* C 层子卡：外层 .content 已 24px 且自带模糊，页面卡片只做近实底 + 发丝边，不再叠 backdrop-filter */
-.page .dash > .el-card {
-  min-width: 0;
-  border-radius: var(--app-radius-inner);
-  border-color: var(--app-hairline);
-  background: var(--app-surface);
-  box-shadow: var(--app-shadow-sm), inset 0 1px 0 var(--app-card-hi);
-}
-.page .dash > .hero-card {
-  background: var(--report-surface);
-  border-radius: var(--app-radius-2xl);
-}
-.hero-card :deep(.el-card__body) {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
 .hero-top {
   display: flex;
   align-items: flex-start;
@@ -423,58 +365,13 @@ useStudyDataRefresh(() => void load(true));
   line-height: 1.32;
   color: var(--app-text);
 }
-.hero-mastery {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-  border: 1px solid var(--app-hairline);
-  border-radius: var(--app-radius-lg);
-  background: color-mix(in srgb, var(--app-primary) 5%, var(--app-surface));
-}
-.hero-mastery-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-.hero-mastery-label {
-  color: var(--app-text-secondary);
-  font-size: var(--app-fs-sm);
-}
-.hero-mastery-value {
-  color: var(--app-text);
-  font-size: var(--app-fs-hero);
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums;
-}
-.hero-mastery-value small {
-  margin-left: 2px;
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-md);
-  font-weight: 500;
-}
 .baseline-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.confidence {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--app-hairline);
-}
-.confidence-title {
-  color: var(--app-text-muted);
-  font-size: var(--app-fs-xs);
-  font-weight: 600;
-}
-.confidence-title span {
-  font-weight: 400;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px;
+  margin: 16px 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--app-divider);
 }
 .hero-stats {
   display: flex;
@@ -485,16 +382,6 @@ useStudyDataRefresh(() => void load(true));
 }
 .hero-alert {
   margin-top: 2px;
-}
-.card-head {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-}
-.card-sub {
-  font-size: var(--app-fs-xs);
-  color: var(--app-text-muted);
-  font-weight: 400;
 }
 .cap {
   display: flex;
@@ -526,13 +413,8 @@ useStudyDataRefresh(() => void load(true));
   display: block;
   height: 100%;
   border-radius: var(--app-radius-full);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--app-primary) 82%, var(--app-accent-contrast)),
-    var(--app-primary)
-  );
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--app-accent-contrast) 26%, transparent);
-  transition: width var(--app-dur-chart) var(--app-ease-emphasized);
+  background: var(--app-primary);
+  transition: width var(--app-dur-chart) var(--app-ease-standard);
 }
 .cap-value {
   text-align: right;
@@ -541,11 +423,7 @@ useStudyDataRefresh(() => void load(true));
   font-variant-numeric: tabular-nums;
 }
 .cap-row.crit .cap-track i {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--app-danger) 82%, var(--app-accent-contrast)),
-    var(--app-danger)
-  );
+  background: var(--app-danger);
 }
 .cap-row.empty .cap-track i { background: var(--app-border-strong); }
 .cap-row.empty .cap-value { color: var(--app-text-muted); }
@@ -573,10 +451,7 @@ useStudyDataRefresh(() => void load(true));
   color: inherit;
   font: inherit;
   cursor: pointer;
-  transition: transform var(--app-dur-fast) var(--app-ease-spring);
-}
-.weak-item:active {
-  transform: scale(0.97);
+  transition: transform var(--app-dur-fast) var(--app-ease-standard);
 }
 @media (hover: hover) and (pointer: fine) {
   .weak-item:hover .weak-name {
@@ -634,16 +509,7 @@ useStudyDataRefresh(() => void load(true));
   display: block;
   height: 100%;
   border-radius: var(--app-radius-full);
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--app-danger) 82%, var(--app-accent-contrast)),
-    var(--app-danger)
-  );
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--app-accent-contrast) 26%, transparent);
-}
-/* 建议卡仍是 C 层：只留一层很淡的主色倾向，不与 hero 争焦点 */
-.page .dash > .insight {
-  background: linear-gradient(150deg, color-mix(in srgb, var(--app-primary) 6%, var(--app-surface)), var(--app-surface) 62%);
+  background: var(--app-danger);
 }
 .advice {
   margin: 0 0 12px;
@@ -671,10 +537,7 @@ useStudyDataRefresh(() => void load(true));
   font-size: var(--app-fs-xs);
   color: var(--app-text-secondary);
   cursor: pointer;
-  transition: transform var(--app-dur-fast) var(--app-ease-spring);
-}
-.step:active {
-  transform: scale(0.97);
+  transition: transform var(--app-dur-fast) var(--app-ease-standard);
 }
 @media (hover: hover) and (pointer: fine) {
   .step:hover {
@@ -721,42 +584,21 @@ useStudyDataRefresh(() => void load(true));
   white-space: nowrap;
   border: 0;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .dash > .el-card {
-    animation: dash-rise var(--app-dur-slow) var(--app-ease-emphasized) both;
-  }
-  .dash > .el-card:nth-child(2) { animation-delay: 40ms; }
-  .dash > .el-card:nth-child(3) { animation-delay: 80ms; }
-  .dash > .el-card:nth-child(4) { animation-delay: 120ms; }
-  .dash > .el-card:nth-child(5) { animation-delay: 160ms; }
-  .dash > .el-card:nth-child(6) { animation-delay: 200ms; }
-}
-@keyframes dash-rise {
-  from {
-    opacity: 0;
-    transform: translateY(6px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
 @media (max-width: 1024px) {
-  .c4, .c5, .c7, .c8, .c12 { grid-column: span 12; }
+  .c5, .c7, .c12 { grid-column: span 12; }
 }
 @media (max-width: 768px) {
   .page-head { flex-direction: column; align-items: flex-start; }
   .dash { grid-template-columns: minmax(0, 1fr) !important; gap: 16px; }
   .dash > .el-card { grid-column: 1 / -1 !important; }
-  .c4, .c5, .c7, .c8, .c12 { grid-column: span 1; }
+  .c5, .c7, .c12 { grid-column: span 1; }
   .cap-row { grid-template-columns: 72px minmax(0, 1fr) 64px; gap: 8px; }
   .weak-head { align-items: flex-start; flex-wrap: wrap; gap: 4px 10px; }
   .weak-right { width: 100%; justify-content: space-between; }
   /* e2e 断言：移动端 weak-name 必须可换行（white-space: normal） */
   .weak-name { white-space: normal; overflow-wrap: anywhere; }
   .advice-foot { flex-wrap: wrap; }
-  .hero-mastery { padding: 10px 12px; }
+  .baseline-grid { grid-template-columns: 1fr; gap: 18px; }
   /* 移动端：结论行不再与 CTA 抢同一行，标题降一号，避免 3 行巨字 */
   .hero-top { flex-direction: column; align-items: stretch; gap: var(--app-space-3); }
   .hero-title { font-size: var(--app-fs-lg); line-height: 1.35; margin: var(--app-space-2) 0 0; }

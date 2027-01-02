@@ -3,7 +3,6 @@
     <div class="page-head">
       <div>
         <h2>教学概览</h2>
-        <p class="sub">查看班级薄弱点和需要跟进的学生。</p>
       </div>
       <div class="head-actions">
         <el-button :loading="loading" @click="load">刷新</el-button>
@@ -23,7 +22,6 @@
       <el-card class="overview-brief course-summary" shadow="never">
         <div class="brief-main">
           <div>
-            <div class="brief-eyebrow">本次备课</div>
             <h3 class="brief-title">{{ overviewTitle }}</h3>
             <p class="brief-sub">{{ overviewSub }}</p>
           </div>
@@ -102,7 +100,7 @@
             </div>
           </div>
           <div v-else class="muted">
-            {{ students.length ? "本页暂无低于 75% 的学生" : "暂无学生作答记录" }}
+            {{ students.length ? "本页暂无掌握度低于 75% 的学生" : "暂无学生作答记录" }}
           </div>
         </el-card>
       </div>
@@ -130,6 +128,8 @@
 </template>
 
 <script setup lang="ts">
+import { useLatestQuery } from "../composables/useLatestQuery";
+import { pct } from "../utils/format";
 import { ERROR_LABELS } from "../utils/errorLabels";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -140,14 +140,10 @@ import { listReviews } from "../api/review";
 import { listCourseStudents, type TeacherStudentItem } from "../api/teacherStudent";
 
 const router = useRouter();
-const loading = ref(true);
-const error = ref("");
+const { loading, error, run } = useLatestQuery("教学概览加载失败", true);
 const classPortrait = ref<ClassPortrait | null>(null);
 const pendingTotal = ref<number | null>(null);
 const students = ref<TeacherStudentItem[]>([]);
-
-const pct = (value?: number | null) =>
-  typeof value === "number" ? `${Math.round(value * 100)}%` : "—";
 
 const ATTENTION_THRESHOLD = 0.75;
 const weakest = computed(() => classPortrait.value?.weakestKpTop ?? []);
@@ -169,7 +165,7 @@ const overviewSub = computed(() => {
   if (!head) {
     return `当前覆盖 ${classPortrait.value?.studentCount ?? 0} 名学生。每个知识点积累 3 次练习后参与排名。`;
   }
-  return `平均掌握度 ${pct(head.avgMastery)} · 错误 ${head.errorCount ?? 0} 次 · 覆盖 ${classPortrait.value?.studentCount ?? 0} 名学生 · 待评阅 ${pendingTotal.value ?? "—"} 条`;
+  return `平均掌握度 ${pct(head.avgMastery)} · 错误 ${head.errorCount ?? 0} 次 · 覆盖 ${classPortrait.value?.studentCount ?? 0} 名学生`;
 });
 
 const errorRows = computed(() => {
@@ -186,41 +182,26 @@ const errorRows = computed(() => {
   }));
 });
 
-let loadSeq = 0;
-const load = async () => {
-  const seq = ++loadSeq;
-  loading.value = true;
-  error.value = "";
-  try {
-    classPortrait.value = await getClassPortrait(DEFAULT_COURSE_ID);
-  } catch (e) {
-    if (seq !== loadSeq) return;
-    error.value = (e as Error).message || "教学概览加载失败";
-    loading.value = false;
-    return;
-  }
-  const [reviewPage, studentPage] = await Promise.all([
+// 班级画像是必需数据。它过期时，无需再发起评阅和学生列表请求。
+const load = () => run(async current => {
+  const portrait = await getClassPortrait(DEFAULT_COURSE_ID);
+  if (!current()) return;
+  const [reviews, roster] = await Promise.all([
     listReviews({ page: 1, size: 1, status: "PENDING" }).catch(() => null),
-    listCourseStudents({
-      courseId: DEFAULT_COURSE_ID,
-      page: 1,
-      size: 20,
-      sort: "masteryAsc"
-    }).catch(() => null)
+    listCourseStudents({ courseId: DEFAULT_COURSE_ID, page: 1, size: 20, sort: "masteryAsc" }).catch(() => null)
   ]);
-  if (seq !== loadSeq) return;
-  pendingTotal.value = reviewPage?.total ?? null;
-  students.value = studentPage?.records ?? [];
-  loading.value = false;
-};
+  return { portrait, reviews, roster };
+}, result => {
+  if (!result) return;
+  classPortrait.value = result.portrait;
+  pendingTotal.value = result.reviews?.total ?? null;
+  students.value = result.roster?.records ?? [];
+});
 
 onMounted(load);
 </script>
 
 <style scoped>
-/* B 层焦点卡（每屏 1 张）：外层 24px + 近实底 + 高一档阴影。
-   父层 .content 已有 backdrop-filter，卡内禁止再写模糊，避免嵌套模糊掉帧。
-   外边距留在低优先级规则里，矮视口的紧凑媒体查询仍可覆盖。 */
 .overview-brief {
   margin-bottom: 16px;
 }
@@ -264,12 +245,11 @@ onMounted(load);
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
-/* C 层阅读承载面：近实底 + 发丝边 + 轻阴影，子卡 18px 与外层 24px 形成同心层级 */
 .section-card {
   margin-bottom: 12px;
 }
 .page .section-card {
-  border-radius: var(--app-radius-inner);
+  border-radius: var(--app-radius-md);
 }
 .section-head {
   display: flex;

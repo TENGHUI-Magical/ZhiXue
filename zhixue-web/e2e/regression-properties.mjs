@@ -64,6 +64,29 @@ export async function transportProperties(page, check) {
         window.clearTimeout = key => {
           if (!timers.delete(key)) clear(key)
         }
+        // 终态后连接可能保持打开或在下一个读取点断开。两者都不能撤销已送达的结果。
+        for (const terminal of ['done', 'error']) for (const reset of [false, true]) {
+          let writer, cancelled = false
+          window.fetch = async () => new Response(new ReadableStream({
+            start(c) { writer = c },
+            cancel() { cancelled = true }
+          }), { headers })
+          const frames = []
+          const stream = streamExplain({}, e => frames.push(e), new AbortController().signal, () => false)
+            .then(() => 'ok', e => e.name)
+          const packet = 'event:meta\ndata:{"explainId":"E"}\n\nevent:' + terminal
+            + '\ndata:{"code":60004}\n\nevent:delta\ndata:{"text":"迟到"}\n\n'
+          writer.enqueue(new TextEncoder().encode(packet))
+          await new Promise(resolve => schedule(resolve, 0))
+          if (!cancelled) {
+            if (reset) writer.error(new Error('终态后断开'))
+            else [...timers.values()].forEach(timer => timer.fn())
+          }
+          const answer = await stream
+          const pass = answer === 'ok' && cancelled && !timers.size && frames.join() === 'meta,' + terminal
+          outcomes.push(['讲解终态 ' + terminal + (reset ? ' 后断开' : ' 后保持连接'),
+            pass ? null : { frames, cancelled, answer }, 1])
+        }
         for (const phase of ['before', 'after', 'abort']) {
           let writer, cancelled = false, initial
           const controller = new AbortController()
@@ -342,6 +365,19 @@ export async function layoutProperties({ page, open, check, theme }) {
         check('菜单焦点归还 ' + theme + '/' + key, focus === (key === 'ArrowDown' ? 0 : 1)
           && await trigger.evaluate(el => document.activeElement === el && el.getAttribute('aria-expanded') === 'false'))
       }
+      await trigger.click()
+      const sequence = []
+      for (const key of ['End', 'ArrowDown', 'ArrowUp', 'Home']) {
+        await page.keyboard.press(key)
+        sequence.push(await page.locator('.user-menu-item').evaluateAll(items => items.indexOf(document.activeElement)))
+      }
+      check('菜单首尾和方向键循环 ' + theme, sequence.join() === '1,0,1,0', sequence.join())
+      await page.keyboard.press('Tab')
+      await page.locator('.user-menu').waitFor({ state: 'hidden' })
+      check('Tab 关闭菜单 ' + theme, await trigger.getAttribute('aria-expanded') === 'false')
+      await trigger.click()
+      await page.locator('.header-title').click()
+      check('点击菜单外关闭 ' + theme, await trigger.getAttribute('aria-expanded') === 'false')
     }
     for (const width of [375, 768, 1023, 1024, 1280, 390]) {
       await page.setViewportSize({ width, height: 844 })

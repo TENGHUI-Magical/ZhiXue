@@ -7,6 +7,12 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
     status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data })
   })
   try {
+    await checkWeekSwitch(student, open, check, json, plans)
+    await checkListLayouts({ student, teacher, open, check })
+    await checkPracticePage(teacher, open, check, json)
+    await checkBatchReview(teacher, open, check, json, reviewsPage)
+    await checkGraphPractice(student, open, check, json)
+    await checkPracticeSources(student, open, check)
     const page = await student.newPage()
     const dashboard = await teacher.newPage()
     for (const [p, paths, home] of [[page, ['/teacher', '/teacher/reviews', '/teacher/class'], '/today'],
@@ -40,6 +46,25 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
       return Promise.all([1, 3, 19].map(id => getClassPortrait(id)))
     })
     check('班级画像接口返回可用的班级指标', classes.every(row => row.studentCount === 2 && row.weakestKpTop.length > 0))
+
+    // 扣住画像，确认图谱不必等画像返回。超时也释放，避免阻塞后续检查。
+    const graphPage = await student.newPage()
+    let releasePortrait
+    const portraitGate = new Promise(resolve => { releasePortrait = resolve })
+    await graphPage.route('**/api/portraits/me', async route => {
+      await portraitGate
+      await json(route, portrait)
+    })
+    const graphStarted = graphPage.waitForRequest('**/api/courses/1/knowledge-graph', { timeout: 12000 })
+      .then(() => true, () => false).finally(releasePortrait)
+    try {
+      await open(graphPage, '/knowledge-graph')
+      check('图谱：画像返回前就启动图谱请求', await graphStarted)
+    } finally {
+      releasePortrait()
+    }
+    await graphPage.locator('.graph-node').first().waitFor()
+    await graphPage.close()
 
     // 改变主键顺序与教材章号，仍须按章号显示。
     let chapters = []
@@ -87,6 +112,32 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
       check('未关联题目按修订原文进入诊断 ' + stem.length,
         await page.locator('#question-stem').inputValue() === stem.slice(0, 3000)
         && new URL(page.url()).searchParams.get('kpId') === 'KP0006' && !page.url().includes(encodeURIComponent(stem)))
+    }
+
+    // 计划和复习故意等待推荐请求，确保推荐只依赖最近错题和画像。
+    const overlap = await student.newPage()
+    let release
+    const gate = new Promise(resolve => { release = resolve })
+    const requests = []
+    let timedOut = false
+    await overlap.route('**/api/plans?*', async route => { await gate; await json(route, plans) })
+    await overlap.route('**/api/plans/due-reviews*', async route => { await gate; await json(route, []) })
+    await overlap.route('**/api/recommendations*', async route => {
+      requests.push(new URL(route.request().url()).searchParams)
+      release()
+      await json(route, [])
+    })
+    const deadline = setTimeout(() => { timedOut = true; release() }, 8000)
+    try {
+      await open(overlap, '/today')
+      await overlap.locator('.hero-title').first().waitFor()
+      check('今日推荐不等待计划或复习，错题与薄弱点不一致时只请求薄弱点',
+        !timedOut && requests.length === 1 && requests[0].get('kpId') === portrait.weakestKps[0].kpId
+          && !requests[0].has('logId'))
+    } finally {
+      clearTimeout(deadline)
+      release()
+      await overlap.close()
     }
 
     const statuses = await student.newPage()
@@ -144,5 +195,197 @@ export async function viewProperties({ browser, newContext, open, check, plans, 
   } finally {
     await student.close()
     await teacher.close()
+  }
+}
+
+/** 同一列表在断点两侧只能呈现一次，表格不能挤到手机卡片上方。 */
+async function checkListLayouts({ student, teacher, open, check }) {
+  for (const [ctx, route] of [[student, '/error-book'], [teacher, '/teacher/class'], [teacher, '/teacher/reviews']]) {
+    const page = await ctx.newPage()
+    try {
+      await open(page, route)
+      for (const width of [1025, 1024, 390, 1366]) {
+        await page.setViewportSize({ width, height: 844 })
+        const table = await page.locator('.table-card.desktop-only').isVisible()
+        const cards = await page.locator('.mobile-list.mobile-only').isVisible()
+        check('表格与卡片互斥 ' + route + ' ' + width, table === (width > 1024) && cards === !table,
+          JSON.stringify({ table, cards }))
+      }
+    } finally {
+      await page.close()
+    }
+  }
+}
+
+/** 详情有独立页码，第二页请求必须先收到新页码，并保持每页十条。 */
+async function checkPracticePage(teacher, open, check, json) {
+  const page = await teacher.newPage()
+  const calls = []
+  const items = Array.from({ length: 11 }, (_, i) => ({ practiceId: i + 1, questionText: '练习记录第' + (i + 1) + '题' }))
+  try {
+    await page.route('**/api/teacher/students/*/learning-records?*', route => {
+      const search = new URL(route.request().url()).searchParams
+      const current = Number(search.get('page'))
+      const size = Number(search.get('size'))
+      calls.push([current, size])
+      return json(route, {
+        summary: { displayName: '测试学生' }, errors: [], kpMastery: [],
+        practices: { page: current, size, total: items.length, records: items.slice((current - 1) * size, current * size) }
+      })
+    })
+    await open(page, '/teacher/class')
+    await page.getByRole('button', { name: '学习记录' }).first().click()
+    const drawer = page.locator('.student-drawer')
+    await drawer.locator('.el-pager').getByText('2', { exact: true }).click()
+    await drawer.locator('.desktop-only').getByText('练习记录第11题', { exact: true }).waitFor()
+    check('班级详情翻页使用独立页码及固定页长',
+      JSON.stringify(calls) === '[[1,10],[2,10]]' && await drawer.locator('.el-table__row').count() === 1,
+      JSON.stringify(calls))
+  } finally {
+    await page.close()
+  }
+}
+
+/** 模拟并发评阅冲突和部分失败，不写真实评阅数据。 */
+async function checkBatchReview(teacher, open, check, json, reviewsPage) {
+  const page = await teacher.newPage()
+  const calls = []
+  let busy = 0
+  let maxBusy = 0
+  const rows = Array.from({ length: 6 }, (_, i) => ({
+    ...reviewsPage.records[i === 1 ? 1 : 0], logPk: i + 1, userName: '样本' + (i + 1)
+  }))
+  try {
+    await page.route('**/api/teacher/reviews?*', route =>
+      json(route, { ...reviewsPage, total: rows.length, records: rows }))
+    await page.route('**/api/teacher/reviews/*', async route => {
+      const request = route.request()
+      const id = Number(new URL(request.url()).pathname.split('/').pop())
+      calls.push({ id, ...request.postDataJSON() })
+      maxBusy = Math.max(maxBusy, ++busy)
+      await new Promise(resolve => setTimeout(resolve, 40))
+      busy--
+      const code = id === 1 ? 0 : id === 2 ? 40900 : 40000
+      await route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ code, data: null, message: '模拟反馈' }) })
+    })
+    await open(page, '/teacher/reviews')
+    await page.locator('.el-table__header-wrapper .el-checkbox').first().click()
+    await page.getByRole('button', { name: '批量通过' }).click()
+    await page.locator('.el-message').filter({ hasText: '不能批量通过' }).waitFor()
+    check('批量通过缺证据时整批不写入', !calls.length && !await page.locator('.el-message-box').isVisible())
+    await page.getByRole('button', { name: '批量退回' }).click()
+    const box = page.locator('.el-message-box:visible')
+    await box.locator('textarea').fill('  请重新核对  ')
+    await box.getByRole('button', { name: '下一步' }).click()
+    await box.getByRole('button', { name: '确认提交' }).click()
+    const summary = await page.locator('.el-message').filter({ hasText: '成功 1 条，跳过 1 条，失败 4 条' }).innerText()
+    check('批量退回逐条串行且共用去空格评语', maxBusy === 1 && calls.length === rows.length &&
+      calls.every((c, i) => c.id === i + 1 && c.comment === '请重新核对' && c.score === 5 && c.result === 'RETURN'))
+    check('批量评阅跳过冲突且只列前三个失败样本', ['样本3', '样本4', '样本5'].every(n => summary.includes(n)) &&
+      !summary.includes('样本2') && !summary.includes('样本6'), summary)
+    await page.locator('.batch-bar').waitFor({ state: 'hidden' })
+  } finally {
+    await page.close()
+  }
+}
+
+/** 推荐比知识点详情返回得晚，不能把用户拉回上一个知识点。 */
+async function checkGraphPractice(student, open, check, json) {
+  for (const change of ['切到先修点', '关闭详情', '关闭动画中']) {
+    const page = await student.newPage()
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    try {
+      await page.route('**/api/recommendations?*', async route => {
+        await pending
+        await json(route, [{ qId: 'Q_0301', recommendationId: 901 }])
+      })
+      await open(page, '/knowledge-graph?kpId=KP0009')
+      const drawer = page.locator('.kp-drawer')
+      const requested = page.waitForRequest('**/api/recommendations?*')
+      await drawer.locator('.kp-practice').click()
+      await requested
+      if (change === '切到先修点') {
+        await drawer.getByRole('button', { name: '函数依赖' }).click()
+        await drawer.locator('.kp-title').filter({ hasText: 'KP0006' }).waitFor()
+      } else {
+        await page.keyboard.press('Escape')
+        if (change === '关闭详情') await drawer.waitFor({ state: 'hidden' })
+      }
+      const response = page.waitForResponse('**/api/recommendations?*')
+      release()
+      await (await response).finished()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      if (change === '关闭动画中') await drawer.waitFor({ state: 'hidden' })
+      const switched = change === '切到先修点'
+      check('图谱旧推荐失效 ' + change, !await page.locator('.practice-drawer.open').isVisible() &&
+        await drawer.isVisible() === switched && (!switched || await drawer.locator('.kp-practice').isEnabled()))
+      if (switched) {
+        await drawer.locator('.kp-practice').click()
+        await page.locator('.practice-drawer.open').waitFor()
+        check('新知识点仍可打开推荐练习', await page.locator('.practice-drawer.open').isVisible())
+      }
+    } finally {
+      release()
+      await page.close()
+    }
+  }
+}
+
+/** 复习使用自主练习来源，只有实际推荐题可以携带采纳编号。 */
+async function checkPracticeSources(student, open, check) {
+  const page = await student.newPage()
+  try {
+    for (const [card, source, id] of [['.rec-card', 'RECOMMEND', 901], ['.hero-actions', 'SELF', null]]) {
+      await open(page, '/today')
+      await page.locator(card).first().getByRole('button', { name: source === 'SELF' ? /先复习/ : '开始练习' }).click()
+      const drawer = page.locator('.practice-drawer.open')
+      await drawer.locator('.el-radio').first().click()
+      await drawer.getByRole('button', { name: '查看参考答案' }).click()
+      const submitted = page.waitForRequest('**/api/practices')
+      await drawer.getByRole('button', { name: '提交本题（系统判分）' }).click()
+      const data = (await submitted).postDataJSON()
+      await drawer.locator('.submission-result').waitFor()
+      check('首页提交来源 ' + source, data.source === source && data.recommendationId === id &&
+        data.qId === (source === 'SELF' ? 'Q_0306' : 'Q_0301'))
+    }
+  } finally {
+    await page.close()
+  }
+}
+
+/** 写入旧周可以成功，但返回的计划不能替换用户刚切到的新周。 */
+async function checkWeekSwitch(student, open, check, json, plans) {
+  const page = await student.newPage()
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  let loads = 0
+  try {
+    let firstWeek
+    await page.route('**/api/plans?*', route => {
+      const from = new URL(route.request().url()).searchParams.get('from')
+      firstWeek ??= from
+      loads++
+      return json(route, from === firstWeek ? [] : [plans[0]])
+    })
+    await page.route('**/api/plans/generate', async route => {
+      await pending
+      await json(route, plans)
+    })
+    await open(page, '/plan')
+    const beforeSwitch = loads
+    const posted = page.waitForRequest('**/api/plans/generate')
+    await page.getByRole('button', { name: '生成本周计划' }).first().click()
+    await posted
+    await page.getByRole('button', { name: '下一周' }).click()
+    await page.locator('.day-card').first().waitFor()
+    release()
+    await page.locator('.el-message--success').waitFor()
+    const count = await page.locator('.day-card').count()
+    check('切周后忽略旧周生成结果', count === 1 && loads === beforeSwitch + 1, JSON.stringify({ count, loads }))
+  } finally {
+    release()
+    await page.close()
   }
 }

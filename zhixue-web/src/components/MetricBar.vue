@@ -1,6 +1,6 @@
 <template>
   <div class="metric-bar" :class="{ 'has-target': target != null }">
-    <div v-if="!hideLabel" class="mb-head">
+    <div class="mb-head">
       <span class="mb-label">{{ label }}</span>
       <span class="mb-value" :class="{ empty: value == null }">{{ display }}</span>
     </div>
@@ -43,15 +43,13 @@ const props = withDefaults(
     caption?: string;
     /** 覆盖右侧显示文案，如“28 / 20 次” */
     displayValue?: string;
-    hideLabel?: boolean;
   }>(),
   {
     target: null,
     dangerBelow: null,
     tone: "primary",
     caption: "",
-    displayValue: "",
-    hideLabel: false
+    displayValue: ""
   }
 );
 
@@ -120,38 +118,19 @@ const clampedTarget = computed(() =>
   box-shadow: inset 0 0 0 1px var(--app-hairline);
   overflow: visible;
 }
-.metric-bar.has-target .mb-track {
-  margin-top: 15px;
+/* 同排三条指标共用基线，窄屏单列只给带目标刻度的指标留白。 */
+.metric-bar.has-target .mb-track { margin-top: 15px; }
+@media (min-width: 769px) {
+  .metric-bar .mb-track { margin-top: 15px; }
 }
 .mb-fill {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--app-primary) 82%, var(--app-accent-contrast)),
-    var(--app-primary)
-  );
-  /* 顶边一道光泽：让填充条从"扁色块"变成有厚度的玻璃条，
-     与卡片顶光/底暗同一套光的语言（V4.0 视觉体系） */
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--app-accent-contrast) 26%, transparent);
-  transition: width var(--app-dur-chart) var(--app-ease-emphasized);
+  background: var(--app-primary);
 }
-.mb-fill.is-danger {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--app-danger) 82%, var(--app-accent-contrast)),
-    var(--app-danger)
-  );
-}
-/* neutral 是“容量”而非分数：用更实的 info 色，避免与轨道亮度接近 */
-.mb-fill.is-neutral {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--app-info) 62%, var(--app-accent-contrast)),
-    color-mix(in srgb, var(--app-info) 84%, var(--app-surface))
-  );
-}
+.mb-fill.is-danger { background: var(--app-danger); }
+.mb-fill.is-neutral { background: var(--app-info); }
 .mb-target {
   position: absolute;
   top: 0;

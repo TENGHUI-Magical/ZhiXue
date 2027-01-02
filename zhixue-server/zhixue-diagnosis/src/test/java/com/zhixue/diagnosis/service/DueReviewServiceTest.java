@@ -288,12 +288,7 @@ class DueReviewServiceTest {
 
     private QuestionPracticeSignal qSignal(String kpId, String qId, LocalDateTime lastWrongAt,
                                            LocalDateTime lastCorrectAt) {
-        QuestionPracticeSignal signal = new QuestionPracticeSignal();
-        signal.setKpId(kpId);
-        signal.setQId(qId);
-        signal.setLastWrongAt(lastWrongAt);
-        signal.setLastCorrectAt(lastCorrectAt);
-        return signal;
+        return new QuestionPracticeSignal(kpId, qId, lastWrongAt, lastCorrectAt);
     }
 
     private UserKpAgg agg(String kpId, double successWeight, double severitySum) {

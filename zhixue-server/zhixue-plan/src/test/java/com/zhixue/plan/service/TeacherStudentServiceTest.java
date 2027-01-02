@@ -174,6 +174,47 @@ class TeacherStudentServiceTest {
     }
 
     @Test
+    void pageOnlyLoadsNamesAndPlansAfterGlobalRanking() {
+        when(courseService.getActiveById(1L)).thenReturn(courseOwnedBy(2L));
+        var qIds = List.of("Q_1");
+        when(questionBankService.listQidsByCourse(1L)).thenReturn(qIds);
+        var now = LocalDateTime.of(2026, 10, 30, 20, 0);
+        when(practiceRecordMapper.aggregateByUser(eq(qIds), any(), any())).thenReturn(List.of(
+                agg(5L, 5, 1, 1, 20.0, now), agg(3L, 5, 1, 1, 20.0, now),
+                agg(4L, 20, 1, 1, 20.0, now)));
+        when(userQueryService.findDisplayNames(any())).thenReturn(Map.of(3L, "张三"));
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            var page = service.page(1L, 2, 1, "practiceDesc");
+            assertEquals(3, page.total());
+            assertEquals(3L, page.records().getFirst().userId());
+            assertEquals("张*", page.records().getFirst().displayName());
+            assertTrue(service.page(1L, 4, 1, "practiceDesc").records().isEmpty());
+        }
+        verify(userQueryService).findDisplayNames(java.util.Set.of(3L));
+        verify(studyPlanMapper).aggregateProgress(eq(java.util.Set.of(3L)), any(), any());
+        verify(practiceRecordMapper).aggregateByUserKp(eq(qIds), eq(List.of(3L)), eq(30.0), any(), any());
+    }
+
+    @Test
+    void recentActivityUsesOnlyTheDisplayedPageForMasteryAndPreservesSecondPrecision() {
+        var now = LocalDateTime.of(2026, 10, 30, 21, 0);
+        var qIds = List.of("Q_1");
+        when(courseService.getActiveById(1L)).thenReturn(courseOwnedBy(2L));
+        when(questionBankService.listQidsByCourse(1L)).thenReturn(qIds);
+        when(practiceRecordMapper.aggregateByUser(eq(qIds), any(), any())).thenReturn(List.of(
+                agg(5L, 1, 0, 0, 12.0, now.plusNanos(500)),
+                agg(4L, 3, 1, 1, 25.0, null), agg(3L, 2, 1, 1, 11.0, now)));
+        try (var stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
+            var page = service.page(1L, 1, 2, "lastActiveDesc");
+            assertEquals(3, page.total());
+            assertEquals(List.of(3L, 5L), page.records().stream().map(TeacherStudentViews.StudentItem::userId).toList());
+        }
+        verify(practiceRecordMapper).aggregateByUserKp(eq(qIds), eq(List.of(3L, 5L)), eq(30.0), any(), any());
+    }
+
+    @Test
     void pageAggregatesAndMasksNames() {
         when(courseService.getActiveById(1L)).thenReturn(courseOwnedBy(2L));
         List<String> qIds = List.of("Q_1", "Q_2");
@@ -414,16 +455,15 @@ class TeacherStudentServiceTest {
         when(questionBankService.listQidsByCourse(1L)).thenReturn(qIds);
         when(practiceRecordMapper.aggregateByUser(eq(qIds), any(), any())).thenReturn(List.of(
                 agg(2L, 2, 1, 1, 20.0, LocalDateTime.of(2026, 10, 30, 20, 0))));
-        when(practiceRecordMapper.aggregateByUserKp(eq(qIds), any(), eq(30.0), any(), any())).thenReturn(List.of(
-                kp(2L, "KP01", 2, 1.0, 1)));
-        when(studyPlanMapper.aggregateProgress(any(), any(), any())).thenReturn(List.of());
-        when(userQueryService.findDisplayNames(any())).thenReturn(Map.of(2L, "张三"));
 
         try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
             stp.when(StpUtil::getLoginIdAsLong).thenReturn(2L);
             TeacherStudentViews.Page result = service.page(1L, Integer.MAX_VALUE, 20, "lastActiveDesc");
             assertEquals(1, result.total());
             assertTrue(result.records().isEmpty());
+            verify(practiceRecordMapper, never()).aggregateByUserKp(any(), any(), eq(30.0), any(), any());
+            verify(studyPlanMapper, never()).aggregateProgress(any(), any(), any());
+            verify(userQueryService, never()).findDisplayNames(any());
         }
     }
 
