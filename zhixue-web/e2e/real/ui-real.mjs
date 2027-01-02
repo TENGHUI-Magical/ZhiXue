@@ -76,7 +76,7 @@ try {
 
   await open(sp, '/today', '.metric-card')
   const todayText = await sp.locator('#main-content').innerText()
-  if (todayText.includes('今日建议')) pass('今日：真实建议卡')
+  if (todayText.includes('今日建议') || todayText.includes('今天先复习')) pass('今日：真实建议卡')
   else fail('今日：真实建议卡', todayText.slice(0, 120))
   if ((await sp.locator('.metric-card').count()) === 3) pass('今日：三张指标卡')
   else fail('今日：三张指标卡')

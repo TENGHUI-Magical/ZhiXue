@@ -50,7 +50,7 @@ cp .env.example .env
 #    合并种子由 scripts/build-seed-all.ps1 生成；任何一章 seed-*.sql 改动后必须重跑再提交
 #    若 seed-demo-all.sql 不存在：先 pwsh -ExecutionPolicy Bypass -File scripts/build-seed-all.ps1
 #    自检生成文件是否过期：pwsh -ExecutionPolicy Bypass -File scripts/verify-seed-all-up-to-date.ps1
-#    预期：8 章 / 222 题（当前种子快照；以实际输出为准，不要把 222 当门禁）
+#    当前种子为 8 章 / 81 个知识点 / 233 道题 / 88 条先修关系；执行脚本核对实际结果
 docker compose up -d
 docker compose ps
 
